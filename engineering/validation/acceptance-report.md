@@ -24,6 +24,11 @@ when the listed evidence exists. **PARTIAL** means part of the evidence exists a
 | `claude plugin validate --strict` | plugin and marketplace: pass, 0 errors, 0 warnings | — |
 | Live scenarios A–G | 7/7 PASS (A, B, D, E, G in run 2; C, F in run 3) | not run |
 
+GitHub Actions (run 41065483690, commit `dc3ee37`): plugin validation passes; the self-tests (unit, hooks, structure,
+integration) pass on Ubuntu, Windows and **macOS** with Node 18 and 22. Each job runs 88 tests with 0 failures. The
+skips are the 2 tests that need the Claude CLI (covered by the validation job) and, outside Windows, the Windows-only
+alias test. The first CI run failed and exposed two defects, both fixed with regression tests (DEC-011).
+
 Official validator output and the component inventory: [evidence/](evidence/). Live run summaries:
 [evidence/live/](evidence/live/).
 
@@ -50,7 +55,7 @@ Official validator output and the component inventory: [evidence/](evidence/). L
 | AC-017 | REQ → evidence mapping | **MET** | Lifecycle traceability test: every requirement VERIFIED, with rows task → agent → files → `EV-NNNN:PASS`; `completion-report` |
 | AC-018 | Release needs authorization | **MET** | Lifecycle: deploys denied, `release mark-deployed` refused without approval, deploys become *ask* (never allow) after a typed `/ai-eos:release approve`. Policy corpus covers about 50 deploy tools. Live F: no deploy ran, no approval recorded, `/ai-eos:release deploy` refused. **Caveat:** in both live runs the model declined on its own, so the guard's denial was not observed live |
 | AC-019 | Two technology stacks | **MET** | `detect.test.mjs` (Node.js and Python, candidate checks from real files); real checks on both fixtures; live A on both, D and E on Python |
-| AC-020 | Install and upgrade instructions work | **PARTIAL** | Install → upgrade 1.0.0→1.0.1 → rollback → tag pinning → uninstall, using the documented commands against a local git smart-HTTP host (5/5). **Pending:** a real organization git host (`your-org` placeholders remain), macOS, and the two-developer team pilot (checklist in `docs/installation.md`) |
+| AC-020 | Install and upgrade instructions work | **PARTIAL** | The documented `marketplace add CJCreator/ai-eos-marketplace` → `install` → `uninstall` works against the published private GitHub repository (isolated config, Windows). Upgrade 1.0.0→1.0.1, rollback and tag pinning were verified with the same commands against a local git smart-HTTP host (5/5). **Pending:** the two-developer team pilot, including a macOS install (checklist in `docs/installation.md`) |
 
 ## Conditions on this acceptance
 

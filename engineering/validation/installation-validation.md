@@ -26,9 +26,19 @@ the same mechanism as an internal git host.
 | Settings template loads in a session (`claude -p … --settings templates/claude-settings.project.json`) | Loaded without errors; Claude Code warns that the sandbox is inactive on native Windows (documented) |
 | Headless isolation (`--setting-sources project,local`) | Only built-in plugins load; used for live scenarios |
 
+## Published repository (github.com/CJCreator/ai-eos-marketplace, private)
+
+Run 2026-10-30 on Windows 11 in an isolated `CLAUDE_CONFIG_DIR`, with the commands exactly as documented:
+
+| Step | Observed |
+|---|---|
+| `claude plugin marketplace add CJCreator/ai-eos-marketplace` | Cloned the private repository through the git credential helper; marketplace validated and added |
+| `claude plugin install ai-eos@ai-eos-marketplace --scope user` | Installed; `plugin list` shows `ai-eos@ai-eos-marketplace 1.0.0`, enabled |
+| Installed copy | Contains `LICENSE`, the CJCreator install docs and the DEC-011 fixes; no `tests/` |
+| `claude plugin uninstall ai-eos@ai-eos-marketplace --scope user` | Uninstalled; `plugin list` empty |
+
 ## Not verified (pending human action)
 
-- Installation from the organization's real git host (repository not yet published; `your-org` placeholders remain in
-  docs and the settings template).
-- macOS installation. CI includes a macOS runner for the self-tests, but it has not been run yet.
+- Installation by a second developer. It needs read access to the private repository.
+- macOS installation. CI runs the self-tests on macOS, but nobody has installed the plugin there.
 - Team pilot with two developers (checklist in docs/installation.md).

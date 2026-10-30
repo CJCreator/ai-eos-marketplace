@@ -59,8 +59,8 @@ completion, traceability, release, and invalidation.
 
 ## Not verified
 
-- macOS (no machine available). The code is POSIX-safe and CI includes `macos-latest`, but that CI has not run,
-  because the repository has not been pushed.
+- Live scenarios on macOS or Linux. The deterministic suites pass on macOS and Ubuntu in GitHub Actions (Node 18 and
+  22); the live model scenarios ran on Windows only.
 - Several developers on one repository at once. The engine serializes writes inside one checkout; there is no
   cross-machine coordination (by design: one workflow per working copy).
 - Git worktree isolation per agent (v1.1 backlog). Parallel agents share one working tree, protected by locks and

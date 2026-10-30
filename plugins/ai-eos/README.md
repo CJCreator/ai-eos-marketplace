@@ -175,7 +175,7 @@ node <plugin>/scripts/aieos.mjs gate --for release
   native Windows has no OS sandbox. Use the permissions template and, on macOS/Linux/WSL2, the sandbox.
 - Approval records are protected by hooks, not cryptographically signed (planned for 1.1).
 - Live agent behavior is non-deterministic. The engine's guarantees are deterministic; agent output quality varies.
-- Tested on Windows 11 and Linux (WSL2 Ubuntu). macOS is not yet verified.
+- Self-tests pass on Windows, Linux and macOS (CI). Live agent sessions were exercised on Windows only.
 - Syntax checks after edits cover JSON, JavaScript and Python. TypeScript/JSX are checked by your configured checks.
 
 Full list: [docs/security.md](docs/security.md#known-limitations).

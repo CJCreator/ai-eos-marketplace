@@ -8,7 +8,7 @@ Date: 2026-10-30 · Input fields verified against payloads captured from Claude 
 PreToolUse guards use `onFailure: "block"`, verified to fail closed (a crashing or missing script blocks the call).
 Test: `hooks.json wires only documented events to existing scripts; guards fail closed`.
 
-## Contract tests (`tests/hooks/contract.test.mjs`, 13 tests, all PASS on Windows and Linux)
+## Contract tests (`tests/hooks/contract.test.mjs`, 14 tests, all PASS on Windows and Linux)
 
 | Contract | Result |
 |---|---|
@@ -22,6 +22,7 @@ Test: `hooks.json wires only documented events to existing scripts; guards fail 
 | UserPromptExpansion handles only human actions; refusals carry reasons | PASS |
 | PostToolUse records touched files; JSON/JS syntax errors → exit 2 feedback | PASS |
 | PostToolUse (Bash/PowerShell) records shell-written files per agent (heredoc, redirect) and syntax-checks them | PASS |
+| A project reached through a symlink/junction keeps every protection (engine records, secrets, ownership, post-write) | PASS |
 | Guard performance budget | PASS |
 | Hook script inventory matches configuration | PASS |
 

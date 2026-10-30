@@ -104,3 +104,18 @@ Append-only record of significant decisions made while building AI-EOS v1.0.
 - `LICENSE` at the repository root and a copy in `plugins/ai-eos/`, because only the plugin folder is installed;
   `license: "MIT"` in `plugin.json`, the marketplace entry and `package.json`. Strict validation still passes; the
   install test checks that installed copies include `LICENSE`.
+
+## DEC-011: Defects found by the first CI run
+- Date: 2026-10-30 · Status: accepted
+- The first GitHub Actions run (Linux, Windows, macOS × Node 18/22) failed on two real defects that the local Windows
+  and WSL runs had not exposed:
+  1. **Aliased project roots.** Guards canonicalize the target path (real path), but the project root kept its alias
+     form (macOS `/var/folders` → `/private/var/folders`; Windows runner temp `RUNNER~1` short name). In-project files
+     looked outside the project: agents were denied, and for the main session engine records such as `approvals.json`
+     lost their protection. Fix: `relToRoot` retries the comparison on the real paths of both sides. Regression test:
+     hook contract "a project reached through a symlink or junction keeps every protection" (fails before the fix).
+  2. **Stale Python bytecode.** Python trusts `__pycache__` when a source keeps its size and whole-second mtime. A
+     same-size edit within one second ran the old code. Reproduced as a **false PASS** on broken code. Fix: checks run
+     with an empty per-run `PYTHONPYCACHEPREFIX` and `PYTHONDONTWRITEBYTECODE=1`. Regression test: recovery suite
+     "checks never run stale Python bytecode…" (fails before the fix).
+- Both fixed before the `v1.0.0` tag, so the version stays 1.0.0.

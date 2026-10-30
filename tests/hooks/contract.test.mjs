@@ -175,6 +175,25 @@ EOF` }, ...actor });
   assert.deepEqual(touched, ['ai-eos:frontend-engineer src/frontend/badge.js', 'ai-eos:frontend-engineer src/frontend/broken.js']);
 });
 
+test('a project reached through a symlink or junction keeps every protection', () => {
+  // CI temp dirs are aliases (macOS /var -> /private/var, Windows RUNNER~1 short names); so are symlinked checkouts.
+  const dir = tempProject('node-web');
+  const parent = tempDir();
+  dirs.push(dir, parent);
+  const alias = path.join(parent, 'alias');
+  fs.symlinkSync(dir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const at = (rel) => path.join(alias, ...rel.split('/'));
+  const guard = (rel, extra = {}) => hook('guard-write', { cwd: alias, tool_name: 'Write', tool_input: { file_path: at(rel) }, ...extra });
+  assert.equal(decisionOf(guard('engineering/.ai-eos/approvals.json')), 'deny', 'engine records stay protected');
+  assert.equal(decisionOf(guard('.env')), 'deny');
+  const fe = { agent_type: 'ai-eos:frontend-engineer', agent_id: 'fe-alias' };
+  assert.doesNotMatch(guard('src/frontend/x.js', fe).stdout, /outside/, 'in-project files are not treated as outside the project');
+  write(dir, 'src/server/broken.js', 'export const = ;\n');
+  const post = hook('post-write', { cwd: alias, tool_name: 'Write', tool_input: { file_path: at('src/server/broken.js') } });
+  assert.equal(post.code, 2, 'syntax check still runs');
+  assert.deepEqual(readJson(dir, 'engineering/.ai-eos/touched.json').entries.map((e) => e.path), ['src/server/broken.js']);
+});
+
 test('each guard hook finishes quickly (performance budget)', () => {
   const dir = tempProject('node-web');
   dirs.push(dir);

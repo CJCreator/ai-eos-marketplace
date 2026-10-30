@@ -34,6 +34,8 @@ Date: 2026-10-30
 | — | Formatter quoting allowed `$(…)` in file names; repo config can run formatter commands | Warning | Quoting **fixed**; trust model documented (comparable to project hooks) |
 | — | Case-sensitive matching on macOS | Warning | **Fixed** |
 | — | Settings template lacked `PowerShell(...)` rules | Warning | **Fixed** |
+| CI | Project root reached through an alias (symlink, junction, 8.3 name, macOS `/private/var`): in-project paths treated as outside, so engine records lost write protection for the main session and agents were wrongly denied | High | **Fixed** (DEC-011); regression test through a real junction/symlink |
+| CI | Stale Python bytecode after a same-size edit within one second: a check reported PASS on broken code | High (false evidence) | **Fixed** (DEC-011); regression test reproduces the false PASS |
 
 ## Residual risks (documented in plugins/ai-eos/docs/security.md)
 

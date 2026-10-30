@@ -17,9 +17,9 @@ Validation evidence: [validation/](validation/). Final result: [validation/accep
 | Suite | Files | Tests | Windows 11 / Node 24 | WSL2 Ubuntu / Node 18 |
 |---|---|---|---|---|
 | unit | 6 | 41 | 41 pass | 40 pass, 1 skipped (Windows-only path aliases) |
-| hooks | 1 | 13 | 13 pass | 13 pass |
+| hooks | 1 | 14 | 14 pass | 14 pass |
 | structure | 2 | 12 | 12 pass | 10 pass, 2 skipped (no Claude CLI) |
-| integration | 2 | 20 | 20 pass | 20 pass |
+| integration | 2 | 21 | 21 pass | 21 pass |
 | install | 1 | 5 | 5 pass | not run (needs Claude CLI) |
 
 ## Live model spend

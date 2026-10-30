@@ -17,9 +17,9 @@ when the listed evidence exists. **PARTIAL** means part of the evidence exists a
 | Suite | Windows 11 / Node 24 | WSL2 Ubuntu / Node 18 |
 |---|---|---|
 | unit (6 files) | 41/41 pass | 41 run: 40 pass, 1 skipped (Windows-only path aliases) |
-| hooks | 13/13 pass | 13/13 pass |
+| hooks | 14/14 pass | 14/14 pass |
 | structure | 12/12 pass | 12 run: 10 pass, 2 skipped (no Claude CLI in WSL) |
-| integration | 20/20 pass | 20/20 pass |
+| integration | 21/21 pass | 21/21 pass |
 | install | 5/5 pass | not run (needs Claude CLI) |
 | `claude plugin validate --strict` | plugin and marketplace: pass, 0 errors, 0 warnings | — |
 | Live scenarios A–G | 7/7 PASS (A, B, D, E, G in run 2; C, F in run 3) | not run |

@@ -2,6 +2,7 @@
 // deliberate failing test -> recorded FAIL -> recovery with retry limit -> escalation ->
 // human reopen -> correction -> resolution -> completion.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { after, before, describe, test } from 'node:test';
 import { aieos, AIEOS, cleanup, decisionOf, hook, read, readJson, tempProject, write } from '../helpers/env.mjs';
@@ -140,4 +141,24 @@ describe('recovery engine on python-service', () => {
     const evidence = readJson(dir, 'engineering/.ai-eos/recovery.json').items[0].attempts.map((a) => a.verdict);
     assert.deepEqual(evidence, ['FAIL', 'FAIL', 'FAIL', 'PASS'], 'full history preserved');
   });
+});
+
+test('checks never run stale Python bytecode after a same-size, same-second edit', () => {
+  const p = tempProject('python-service');
+  try {
+    assert.equal(aieos(p, ['check', 'add', 'CHK-PY-UNIT', '--name', 'unit', '--command', `${py} -m unittest discover -s tests -t .`, '--category', 'unit', '--mandatory']).code, 0);
+    const file = `${p}/inventory/core.py`;
+    // Compile the cache the way a developer's earlier test run would, then break the code without changing the
+    // file size or its whole-second mtime: exactly the case where Python trusts __pycache__.
+    assert.equal(spawnSync(py, ['-m', 'compileall', '-q', 'inventory'], { cwd: p }).status, 0);
+    const { mtime } = fs.statSync(file);
+    const source = read(p, 'inventory/core.py');
+    write(p, 'inventory/core.py', source.replace('BULK_DISCOUNT = Decimal("0.10")', 'BULK_DISCOUNT = Decimal("0.20")'));
+    assert.equal(read(p, 'inventory/core.py').length, source.length);
+    fs.utimesSync(file, mtime, mtime);
+    const r = aieos(p, ['check', 'run', 'CHK-PY-UNIT', '--json']);
+    assert.equal(r.json.evidence.verdict, 'FAIL', 'the edited source is what runs');
+  } finally {
+    cleanup(p);
+  }
 });

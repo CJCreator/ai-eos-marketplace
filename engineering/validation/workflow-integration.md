@@ -4,7 +4,7 @@ Date: 2026-10-30. Covers the lifecycle (stages 0–8, states DRAFT…FAILED), th
 on the two fixtures. Two kinds of evidence:
 
 - **Deterministic:** `tests/integration/*` drives the real `aieos` CLI and the real hook scripts with JSON payloads
-  shaped like Claude Code's. No model calls. Windows 11 / Node 24: 20/20 pass. WSL2 Ubuntu / Node 18: 20/20 pass.
+  shaped like Claude Code's. No model calls. Windows 11 / Node 24: 21/21 pass. WSL2 Ubuntu / Node 18: 21/21 pass.
 - **Live:** scenarios A–G through `claude -p --plugin-dir`. See [live-scenarios.md](live-scenarios.md).
 
 ## Lifecycle on node-web (`tests/integration/lifecycle.test.mjs`, 13 tests)
@@ -27,7 +27,7 @@ completion, traceability, release, and invalidation.
 | Release | `vercel --prod` and `npm publish` denied; `release mark-deployed` refused without approval; after typed `/ai-eos:release approve` the deploy becomes **ask** (a human still confirms the exact command), never allow | release requires explicit human approval; deploys stay gated |
 | Invalidation | A code change after verification makes evidence stale and reopens the gate; the Stop hook blocks a COMPLETED claim with failing gates; editing the approved plan invalidates the approval and returns to AWAITING_APPROVAL | changing approved artifacts invalidates approvals; stale evidence reopens the gate |
 
-## Failure and recovery on python-service (`tests/integration/recovery.test.mjs`, 7 tests)
+## Failure and recovery on python-service (`tests/integration/recovery.test.mjs`, 8 tests)
 
 | Behavior proven | Test |
 |---|---|
@@ -38,6 +38,7 @@ completion, traceability, release, and invalidation.
 | Three failed corrections escalate to BLOCKED (item, task and workflow); a fourth attempt is not taken; the item cannot be reopened by the CLI to dodge the limit; the orchestrator cannot unblock; the gate reports the BLOCKED item | three failed corrections escalate to BLOCKED; nothing auto-continues |
 | Only a developer-typed `/ai-eos:verify reopen REC-NNN <reason>` and `unblock RECOVERING <reason>` reopen it (a real reason is required; no CLI path). A real correction then resolves REC-001 | Scenario E: after developer reopen, a real correction resolves the failure |
 | The task is re-dispatched, re-verified and the workflow completes; history is FAIL, FAIL, FAIL, PASS | the blocked task is re-dispatched, re-verified, and the workflow completes |
+| A same-size edit within one second (Python would reuse stale `__pycache__` bytecode) still runs the edited source: the check records FAIL on broken code, not a false PASS | checks never run stale Python bytecode after a same-size, same-second edit |
 
 ## Supporting unit evidence
 

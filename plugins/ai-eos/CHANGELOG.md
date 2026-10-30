@@ -33,5 +33,9 @@ versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **
 - The engine is auto-approved only for an exact invocation of this installation's CLI; subagents cannot run
   state-changing engine commands.
 - Check logs are redacted; secret scan findings never include values.
+- Projects reached through an alias (symlink, Windows junction or 8.3 short name; macOS `/var` → `/private/var`) keep
+  every protection: in-project paths are compared on real paths when the plain comparison misses.
+- Python checks always compile from source (empty per-run `PYTHONPYCACHEPREFIX`), so stale `__pycache__` bytecode
+  can never produce a false PASS or FAIL after a same-size edit within one second.
 - Hardened after independent plugin-validation, skill and adversarial security reviews (all reported payloads are
   regression tests).

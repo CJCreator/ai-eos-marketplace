@@ -60,15 +60,22 @@ function sameOrInside(child, parent) {
   return c === p || c.startsWith(p.endsWith('/') ? p : p + '/');
 }
 
+function relInside(abs, absRoot) {
+  if (!sameOrInside(abs, absRoot)) return null;
+  return abs === absRoot ? '' : abs.slice(absRoot.length + 1);
+}
+
 /**
  * Project-relative POSIX path for an absolute or relative path, or null when the
- * path lies outside the project root.
+ * path lies outside the project root. Guards pass canonical paths while the root may
+ * be an alias (symlink, junction, 8.3 short name), so a miss is retried on real paths.
  */
 export function relToRoot(p, root) {
   const absRoot = normalizeAbs(root);
   const abs = normalizeAbs(path.isAbsolute(String(p)) ? p : path.join(absRoot, String(p)));
-  if (!sameOrInside(abs, absRoot)) return null;
-  return abs === absRoot ? '' : abs.slice(absRoot.length + 1);
+  const rel = relInside(abs, absRoot);
+  if (rel !== null || isUncPath(String(p))) return rel;
+  return relInside(canonicalPath(abs), canonicalPath(absRoot));
 }
 
 function findUp(start, predicate) {

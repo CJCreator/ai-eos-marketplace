@@ -1,6 +1,7 @@
 // Quality-gate check catalog, execution and evidence.
 // PASS/FAIL come only from a real command's exit code; logs are redacted and hashed.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadConfig } from './config.mjs';
@@ -104,6 +105,10 @@ export function expandCommand(command) {
 export function checkEnv(base = process.env) {
   const env = { ...base, CI: base.CI || '1', NO_COLOR: '1', FORCE_COLOR: '0' };
   for (const key of LEAKY_ENV) delete env[key];
+  // Python reuses __pycache__ bytecode when a source keeps its size and whole-second mtime, so an edit made in the
+  // same second can run stale code (a false verdict). An empty per-run cache prefix forces compiling from source.
+  env.PYTHONPYCACHEPREFIX = path.join(os.tmpdir(), `aieos-nopyc-${process.pid}-${Date.now()}`);
+  env.PYTHONDONTWRITEBYTECODE = '1';
   return env;
 }
 

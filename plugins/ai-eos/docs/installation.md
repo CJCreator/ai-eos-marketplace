@@ -7,20 +7,20 @@ All commands below were exercised by `tests/install/install.test.mjs` against a 
 
 - Claude Code **2.1.314 or newer** (`claude --version`).
 - Node.js **18+** on `PATH` (`node --version`). Hooks fail closed without it.
-- git, with credentials for your organization's git host (private repositories use your git credential helper; there
+- git, with read access to the private repository github.com/CJCreator/ai-eos-marketplace (git uses your credential helper; there
   are no interactive prompts).
 - Windows: Git for Windows (Claude Code runs hooks with Git Bash).
 
 ## Install (each developer)
 
 ```bash
-claude plugin marketplace add your-org/ai-eos-marketplace          # GitHub shorthand
-# or: claude plugin marketplace add https://git.example.com/your-org/ai-eos-marketplace.git
+claude plugin marketplace add CJCreator/ai-eos-marketplace          # GitHub shorthand
+# or the full URL: claude plugin marketplace add https://github.com/CJCreator/ai-eos-marketplace.git
 claude plugin install ai-eos@ai-eos-marketplace --scope user
 claude plugin list                                                  # ai-eos@ai-eos-marketplace 1.0.0
 ```
 
-In a session: `/plugin marketplace add your-org/ai-eos-marketplace`, then `/plugin install ai-eos@ai-eos-marketplace`.
+In a session: `/plugin marketplace add CJCreator/ai-eos-marketplace`, then `/plugin install ai-eos@ai-eos-marketplace`.
 Restart Claude Code after installing or updating.
 
 Scopes: `user` (all your projects), `project` (recorded in `.claude/settings.json` for the team), `local` (this
@@ -34,7 +34,7 @@ permissions and sandbox, is `templates/claude-settings.project.json`:
 ```json
 {
   "extraKnownMarketplaces": {
-    "ai-eos-marketplace": { "source": { "source": "github", "repo": "your-org/ai-eos-marketplace" } }
+    "ai-eos-marketplace": { "source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace" } }
   },
   "enabledPlugins": { "ai-eos@ai-eos-marketplace": true }
 }
@@ -48,7 +48,7 @@ Then initialize the workspace in the project: run `/ai-eos:analyze` (it calls `a
 ## Local development of the plugin
 
 ```bash
-git clone <marketplace repo> && cd ai-eos-marketplace
+git clone https://github.com/CJCreator/ai-eos-marketplace.git && cd ai-eos-marketplace
 claude --plugin-dir ./plugins/ai-eos          # loads the working copy for one session (shown as ai-eos@inline)
 npm test                                      # self-tests (no dependencies to install)
 npm run validate                              # claude plugin validate --strict (plugin + marketplace)
@@ -73,10 +73,10 @@ Third-party marketplaces do not auto-update by default. Enable it per marketplac
 Pin the marketplace to a release tag (`#ref`):
 
 ```bash
-claude plugin marketplace add your-org/ai-eos-marketplace#v1.0.0
+claude plugin marketplace add CJCreator/ai-eos-marketplace#v1.0.0
 ```
 
-or in settings: `"source": { "source": "github", "repo": "your-org/ai-eos-marketplace", "ref": "v1.0.0" }`.
+or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v1.0.0" }`.
 Removing a marketplace uninstalls its plugins. To re-pin: `marketplace remove` → `marketplace add …#vX` → `install`.
 
 ## Rollback
@@ -96,8 +96,8 @@ Workspace files in your projects (`engineering/`) are untouched.
 
 ## Pilot checklist (first team rollout)
 
-- [ ] Publish the marketplace repository (internal git host) and tag `v1.0.0`
-- [ ] Replace `your-org/ai-eos-marketplace` in `templates/claude-settings.project.json` and these docs
+- [x] Publish the marketplace repository (github.com/CJCreator/ai-eos-marketplace, private) and tag `v1.0.0`
+- [ ] Give each pilot developer read access to the private repository
 - [ ] Two developers (one Windows, one macOS/Linux) install with the commands above
 - [ ] Run `/ai-eos:analyze` → `/ai-eos:release` on a small real change in a non-critical repository
 - [ ] Tune `guards` (noise vs. safety) and `mandatory_categories` per repository; record decisions

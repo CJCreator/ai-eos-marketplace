@@ -5,7 +5,7 @@ requirement-to-release workflow with specialized agents, deterministic quality g
 approval gates and guardrail hooks.
 
 ```bash
-claude plugin marketplace add your-org/ai-eos-marketplace
+claude plugin marketplace add CJCreator/ai-eos-marketplace
 claude plugin install ai-eos@ai-eos-marketplace --scope user
 ```
 

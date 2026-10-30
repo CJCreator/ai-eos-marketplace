@@ -76,13 +76,13 @@ Details: [docs/architecture.md](docs/architecture.md).
 ## Installation
 
 ```bash
-# 1. Add the team marketplace (replace with your organization's repository)
-claude plugin marketplace add your-org/ai-eos-marketplace
+# 1. Add the team marketplace (private: you need read access)
+claude plugin marketplace add CJCreator/ai-eos-marketplace
 # 2. Install
 claude plugin install ai-eos@ai-eos-marketplace --scope user
 ```
 
-Inside Claude Code the equivalent is `/plugin marketplace add your-org/ai-eos-marketplace` and
+Inside Claude Code the equivalent is `/plugin marketplace add CJCreator/ai-eos-marketplace` and
 `/plugin install ai-eos@ai-eos-marketplace`. For local development: `claude --plugin-dir ./plugins/ai-eos`.
 Team auto-setup, upgrades, pinning and rollback: [docs/installation.md](docs/installation.md).
 

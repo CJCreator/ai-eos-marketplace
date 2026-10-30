@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ai-eos/workflow-state.schema.json",
+  "title": "AI-EOS workflow state (engineering/.ai-eos/state.json)",
+  "type": "object",
+  "required": ["schema_version", "workflow_id", "state", "created_at", "updated_at", "history", "tasks", "release"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "workflow_id": { "type": "string", "pattern": "^WF-[0-9A-Za-z-]+$" },
+    "state": { "$ref": "#/$defs/workflowState" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["at", "from", "to", "actor", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "type": "string", "format": "date-time" },
+          "from": { "anyOf": [{ "$ref": "#/$defs/workflowState" }, { "type": "null" }] },
+          "to": { "$ref": "#/$defs/workflowState" },
+          "actor": { "type": "string", "minLength": 2 },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["state", "updated_at", "history"],
+        "additionalProperties": false,
+        "properties": {
+          "state": { "enum": ["PENDING", "READY", "IN_PROGRESS", "REPORTED", "VERIFIED", "BLOCKED", "FAILED"] },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "report_captured_at": { "type": ["string", "null"] },
+          "report_invalid": { "type": "boolean" },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["at", "from", "to", "actor", "reason"],
+              "additionalProperties": false,
+              "properties": {
+                "at": { "type": "string" },
+                "from": { "type": ["string", "null"] },
+                "to": { "type": "string" },
+                "actor": { "type": "string" },
+                "reason": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "release": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["NOT_STARTED", "PREPARED", "AWAITING_APPROVAL", "APPROVED", "DEPLOYED", "VALIDATED"] },
+        "version": { "type": ["string", "null"] },
+        "updated_at": { "type": ["string", "null"] }
+      }
+    },
+    "counters": { "type": "object", "additionalProperties": { "type": "integer" } }
+  },
+  "$defs": {
+    "workflowState": {
+      "enum": [
+        "DRAFT", "ANALYZING", "PLANNING", "AWAITING_APPROVAL", "READY", "IN_PROGRESS", "INTEGRATING",
+        "VERIFYING", "RECOVERING", "BLOCKED", "COMPLETED", "FAILED"
+      ]
+    }
+  }
+}

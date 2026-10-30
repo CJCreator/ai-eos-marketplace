@@ -1,0 +1,6 @@
+[project]
+name = "inventory-service-fixture"
+version = "1.2.0"
+description = "AI-EOS test fixture: inventory pricing service (Python standard library only)"
+requires-python = ">=3.9"
+dependencies = []

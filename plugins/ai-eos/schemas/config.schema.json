@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ai-eos/config.schema.json",
+  "title": "AI-EOS project configuration (engineering/ai-eos.config.json)",
+  "description": "Team-shared, committed configuration. Guard lists here EXTEND the built-in defaults; they cannot remove them (use exempt_paths / allow_commands for explicit, reviewable exceptions). Release approval is always required and is not configurable.",
+  "type": "object",
+  "required": ["schema_version"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "require_plan_approval": { "type": "boolean" },
+    "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "regulated": {
+      "description": "Enable additional privacy, auditability and data-handling review (e.g. healthcare). Never implies compliance.",
+      "type": "boolean"
+    },
+    "mandatory_categories": {
+      "type": "array", "uniqueItems": true,
+      "items": { "$ref": "#/$defs/category" }
+    },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+    "guards": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extra_protected_paths": { "$ref": "#/$defs/stringList" },
+        "extra_secret_paths": { "$ref": "#/$defs/stringList" },
+        "extra_sensitive_paths": { "$ref": "#/$defs/stringList" },
+        "exempt_paths": { "$ref": "#/$defs/stringList" },
+        "extra_blocked_commands": { "$ref": "#/$defs/stringList" },
+        "extra_sensitive_commands": { "$ref": "#/$defs/stringList" },
+        "extra_deploy_commands": { "$ref": "#/$defs/stringList" },
+        "allow_commands": { "$ref": "#/$defs/stringList" },
+        "protected_branches": { "$ref": "#/$defs/stringList" }
+      }
+    },
+    "format": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "commands": {
+          "description": "Map of glob -> command template; {file} is replaced with the quoted file path.",
+          "type": "object", "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 60 }
+      }
+    },
+    "syntax_checks": { "type": "boolean" },
+    "deploy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commands": { "$ref": "#/$defs/stringList" },
+        "post_deploy_checks": { "type": "array", "items": { "type": "string", "pattern": "^CHK-[A-Z0-9][A-Z0-9-]{1,40}$" } }
+      }
+    }
+  },
+  "$defs": {
+    "stringList": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "category": {
+      "enum": ["build", "lint", "typecheck", "unit", "integration", "e2e", "regression", "security", "dependency", "accessibility", "performance", "documentation", "other"]
+    },
+    "check": {
+      "type": "object",
+      "required": ["check_id", "name", "command", "category", "mandatory"],
+      "additionalProperties": false,
+      "properties": {
+        "check_id": { "type": "string", "pattern": "^CHK-[A-Z0-9][A-Z0-9-]{1,40}$" },
+        "name": { "type": "string", "minLength": 3 },
+        "command": { "type": "string", "minLength": 1 },
+        "category": { "$ref": "#/$defs/category" },
+        "requirement_ids": { "type": "array", "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" } },
+        "mandatory": { "type": "boolean" },
+        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      }
+    }
+  }
+}

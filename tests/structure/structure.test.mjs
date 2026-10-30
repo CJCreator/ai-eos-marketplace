@@ -1,0 +1,161 @@
+// Plugin structure, manifests, agent/skill definitions, templates and official validation.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+import { loadSchema, validate } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
+import { frontmatter, PLUGIN, REPO } from '../helpers/env.mjs';
+import { claudeAvailable, runClaude } from '../helpers/claude.mjs';
+
+const AGENTS = [
+  'requirement-analyst', 'repository-analyst', 'architecture-analyst', 'frontend-engineer', 'backend-engineer',
+  'qa-engineer', 'security-engineer', 'code-reviewer', 'release-engineer',
+];
+const IMPLEMENTATION = ['frontend-engineer', 'backend-engineer', 'qa-engineer', 'release-engineer'];
+const PROCEDURES = [
+  'requirement-intelligence', 'repository-intelligence', 'architecture-analysis', 'engineering-planning',
+  'multi-agent-execution', 'test-strategy', 'quality-assurance', 'security-assessment', 'code-review',
+  'failure-recovery', 'documentation-management', 'release-management',
+];
+const COMMANDS = ['analyze', 'plan', 'run', 'verify', 'review', 'release'];
+const SECTIONS = ['Objective', 'Required inputs', 'Execution workflow', 'Rules and constraints', 'Expected outputs', 'Validation requirements', 'Failure handling'];
+const TOOLS = new Set(['Read', 'Grep', 'Glob', 'Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch']);
+const IGNORED_FOR_PLUGIN_AGENTS = ['hooks', 'mcpServers', 'permissionMode', 'initialPrompt'];
+const claude = claudeAvailable();
+
+const readText = (...p) => fs.readFileSync(path.join(...p), 'utf8');
+
+test('manifests: plugin and marketplace agree on name and version', () => {
+  const plugin = JSON.parse(readText(PLUGIN, '.claude-plugin', 'plugin.json'));
+  const market = JSON.parse(readText(REPO, '.claude-plugin', 'marketplace.json'));
+  assert.equal(plugin.name, 'ai-eos');
+  assert.match(plugin.version, /^\d+\.\d+\.\d+$/);
+  const entry = market.plugins.find((p) => p.name === 'ai-eos');
+  assert.ok(entry, 'marketplace lists ai-eos');
+  assert.equal(entry.version, plugin.version, 'marketplace entry version matches plugin.json');
+  assert.ok(fs.existsSync(path.join(REPO, entry.source, '.claude-plugin', 'plugin.json')), 'relative source resolves');
+  assert.ok(plugin.author?.name && plugin.description);
+  const changelog = readText(PLUGIN, 'CHANGELOG.md');
+  assert.match(changelog, new RegExp(`## \\[?${plugin.version.replace(/\./g, '\\.')}`), 'CHANGELOG has an entry for the current version');
+});
+
+test('agents: nine least-privilege definitions with the report contract', () => {
+  const files = fs.readdirSync(path.join(PLUGIN, 'agents')).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort();
+  assert.deepEqual(files, [...AGENTS].sort());
+  const skillDirs = fs.readdirSync(path.join(PLUGIN, 'skills'));
+  for (const name of AGENTS) {
+    const { data, body } = frontmatter(readText(PLUGIN, 'agents', `${name}.md`));
+    assert.equal(data.name, name, `${name}: name matches file`);
+    assert.ok(data.description.length > 80 && data.description.length < 450, `${name}: description length`);
+    assert.equal(data.model, 'inherit', `${name}: model inherit`);
+    const tools = String(data.tools).split(',').map((t) => t.trim());
+    for (const t of tools) assert.ok(TOOLS.has(t), `${name}: unexpected tool ${t}`);
+    assert.ok(!tools.includes('Agent'), `${name}: subagents must not delegate`);
+    for (const f of IGNORED_FOR_PLUGIN_AGENTS) assert.ok(!(f in data), `${name}: ${f} is ignored for plugin agents`);
+    for (const s of data.skills || []) {
+      assert.ok(s.startsWith('ai-eos:') && skillDirs.includes(s.slice(7)), `${name}: unknown skill ${s}`);
+    }
+    if (['code-reviewer'].includes(name)) assert.ok(!tools.includes('Write') && !tools.includes('Edit'), 'reviewer is read-only');
+    if (IMPLEMENTATION.includes(name)) assert.match(body, /claim/, `${name}: claim instruction`);
+    assert.match(body, /untrusted/i, `${name}: untrusted-content rule`);
+    assert.match(body, /Report contract/, `${name}: report contract section`);
+    const example = /```json\n([\s\S]*?)```/.exec(body);
+    if (example) {
+      const report = JSON.parse(example[1].replace(/<aieos>/g, 'aieos'));
+      assert.deepEqual(validate(loadSchema('agent-report'), report), [], `${name}: report example is schema-valid`);
+      assert.equal(report.agent, name);
+    }
+  }
+});
+
+test('skills: 12 procedures with all required sections, 6 human-only commands', () => {
+  const dirs = fs.readdirSync(path.join(PLUGIN, 'skills')).sort();
+  assert.deepEqual(dirs, [...PROCEDURES, ...COMMANDS].sort());
+  for (const name of PROCEDURES) {
+    const text = readText(PLUGIN, 'skills', name, 'SKILL.md');
+    const { data, body } = frontmatter(text);
+    assert.equal(data.name, name);
+    assert.ok(data.description.length > 80 && data.description.length < 500, `${name}: description`);
+    assert.equal(data['user-invocable'], false, `${name}: hidden from the slash menu`);
+    for (const s of SECTIONS) assert.match(body, new RegExp(`^## ${s}`, 'm'), `${name}: missing section ${s}`);
+    for (const [, link] of body.matchAll(/\]\((references\/[^)]+)\)/g)) {
+      assert.ok(fs.existsSync(path.join(PLUGIN, 'skills', name, link)), `${name}: broken reference ${link}`);
+    }
+  }
+  for (const name of COMMANDS) {
+    const { data, body } = frontmatter(readText(PLUGIN, 'skills', name, 'SKILL.md'));
+    assert.equal(data.name, name);
+    assert.equal(data['disable-model-invocation'], true, `${name}: only the developer can start it`);
+    assert.ok(data['argument-hint'], `${name}: argument-hint`);
+    assert.match(body, /\$ARGUMENTS/, `${name}: uses arguments`);
+    assert.match(body, /\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/aieos\.mjs/, `${name}: portable CLI path`);
+  }
+  for (const name of ['plan', 'release']) {
+    assert.match(readText(PLUGIN, 'skills', name, 'SKILL.md'), /Never try to record|Never record, simulate/, `${name}: approval rule`);
+  }
+});
+
+test('templates: engineering artifacts carry the spec-required fields', () => {
+  const t = (n) => readText(PLUGIN, 'templates', 'engineering', n);
+  const req = t('requirements.md');
+  for (const field of ['REQ-', 'Priority', 'Status', 'Business value', 'Verification method', 'Dependencies', 'Risks', 'Description', 'Functional expectations', 'Acceptance criteria']) {
+    assert.ok(req.includes(field), `requirements.md: ${field}`);
+  }
+  assert.match(t('repo-analysis.md'), /COMPLETE.*PARTIAL.*MISSING.*UNVERIFIED/s);
+  assert.match(t('checks.md'), /ai-eos:begin summary[\s\S]*ai-eos:begin history/);
+  assert.match(t('recovery-log.md'), /Append-only/);
+  assert.match(t('release-notes.md'), /Rollback plan[\s\S]*Deployment checklist|Deployment checklist[\s\S]*Rollback plan/);
+  for (const n of ['requirements.md', 'repo-analysis.md', 'architecture.md', 'plan.md', 'progress.md', 'checks.md', 'review-report.md', 'recovery-log.md', 'decisions.md', 'risks.md', 'release-notes.md']) {
+    assert.ok(t(n).length > 100, `${n} exists`);
+  }
+  const config = JSON.parse(readText(PLUGIN, 'templates', 'ai-eos.config.json'));
+  assert.deepEqual(validate(loadSchema('config'), config), []);
+  const settings = JSON.parse(readText(PLUGIN, 'templates', 'claude-settings.project.json'));
+  assert.deepEqual(Object.keys(settings).sort(), ['enabledPlugins', 'extraKnownMarketplaces', 'permissions', 'sandbox']);
+  assert.ok(settings.enabledPlugins['ai-eos@ai-eos-marketplace']);
+  const example = JSON.parse(readText(PLUGIN, 'templates', 'agent-report.example.json'));
+  assert.deepEqual(validate(loadSchema('agent-report'), example), []);
+});
+
+test('schemas: the six schemas load and use only supported keywords', () => {
+  for (const name of ['task', 'agent-report', 'evidence', 'workflow-state', 'approval', 'config']) {
+    const schema = loadSchema(name);
+    assert.ok(schema.$id && schema.title, `${name}: $id/title`);
+    assert.doesNotThrow(() => validate(schema, {}), `${name}: validator accepts schema`);
+  }
+});
+
+test('no placeholders or unfinished markers in shipped plugin files', () => {
+  const offenders = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(md|mjs|json)$/.test(e.name)) {
+        const text = fs.readFileSync(p, 'utf8');
+        // Mentions such as "TODO/FIXME stubs" (things analysts detect) are fine; markers are not.
+        if (/\b(TODO|FIXME)\s*:|\bTBD\b|lorem ipsum/i.test(text)) offenders.push(path.relative(PLUGIN, p));
+      }
+    }
+  };
+  walk(PLUGIN);
+  assert.deepEqual(offenders, []);
+});
+
+test('official validator: plugin and marketplace pass in strict mode', { skip: !claude && 'claude CLI not available' }, () => {
+  for (const target of [path.join(REPO, 'plugins', 'ai-eos'), REPO]) {
+    const r = runClaude(['plugin', 'validate', target, '--strict', '--json']);
+    assert.equal(r.status, 0, `${target}: ${r.stdout}${r.stderr}`);
+    const json = JSON.parse(r.stdout);
+    assert.equal(json.success, true);
+  }
+});
+
+test('official discovery: claude plugin details lists every component', { skip: !claude && 'claude CLI not available' }, () => {
+  const r = runClaude(['--plugin-dir', path.join(REPO, 'plugins', 'ai-eos'), 'plugin', 'details', 'ai-eos']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills \(18\)/);
+  assert.match(r.stdout, /Agents \(9\)/);
+  assert.match(r.stdout, /Hooks \(7\)\s+SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStop, Stop, PreCompact/);
+});

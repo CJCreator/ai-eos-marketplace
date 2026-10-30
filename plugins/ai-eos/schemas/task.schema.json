@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ai-eos/task.schema.json",
+  "title": "AI-EOS plan file (engineering/.ai-eos/tasks.json)",
+  "description": "The approved plan. Immutable after approval: its SHA-256 is bound to the approval record. Live task status is tracked in state.json, not here.",
+  "type": "object",
+  "required": ["schema_version", "plan_id", "tasks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "plan_id": { "type": "string", "pattern": "^PLAN-[0-9]{3,}$" },
+    "summary": { "type": "string" },
+    "tasks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/task" } }
+  },
+  "$defs": {
+    "taskId": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,}$" },
+    "category": {
+      "enum": ["build", "lint", "typecheck", "unit", "integration", "e2e", "regression", "security", "dependency", "accessibility", "performance", "documentation", "other"]
+    },
+    "validation": {
+      "type": "object",
+      "required": ["check_id", "name", "command", "category"],
+      "additionalProperties": false,
+      "properties": {
+        "check_id": { "type": "string", "pattern": "^CHK-[A-Z0-9][A-Z0-9-]{1,40}$" },
+        "name": { "type": "string", "minLength": 3 },
+        "command": { "type": "string", "minLength": 1 },
+        "category": { "$ref": "#/$defs/category" },
+        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      }
+    },
+    "task": {
+      "type": "object",
+      "required": [
+        "task_id", "requirement_ids", "title", "description", "agent", "priority", "depends_on",
+        "files_owned", "acceptance_criteria", "validation", "expected_outputs", "complexity", "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": { "$ref": "#/$defs/taskId" },
+        "requirement_ids": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" }
+        },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 10 },
+        "agent": {
+          "enum": [
+            "requirement-analyst", "repository-analyst", "architecture-analyst", "frontend-engineer",
+            "backend-engineer", "qa-engineer", "security-engineer", "code-reviewer", "release-engineer"
+          ]
+        },
+        "priority": { "enum": ["critical", "high", "medium", "low"] },
+        "depends_on": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/taskId" } },
+        "files_owned": {
+          "description": "Root-anchored globs this task may modify. Required (non-empty) for implementation agents.",
+          "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "files_read": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "acceptance_criteria": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 5 } },
+        "validation": { "type": "array", "items": { "$ref": "#/$defs/validation" } },
+        "validation_waiver": { "type": "string", "minLength": 10 },
+        "expected_outputs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 3 } },
+        "complexity": { "enum": ["XS", "S", "M", "L", "XL"] },
+        "status": {
+          "description": "Planned status; must be PENDING in the plan file.",
+          "enum": ["PENDING", "READY", "IN_PROGRESS", "REPORTED", "VERIFIED", "BLOCKED", "FAILED"]
+        },
+        "permission_level": { "enum": ["P1", "P2"] },
+        "risks": { "type": "array", "items": { "type": "string" } },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

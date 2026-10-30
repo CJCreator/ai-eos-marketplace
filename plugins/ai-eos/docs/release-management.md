@@ -1,0 +1,56 @@
+# Release management
+
+This page covers two things: releasing **your project** with AI-EOS, and releasing **AI-EOS itself** to your team.
+
+## Releasing a project with AI-EOS
+
+1. Finish verification: `/ai-eos:verify` until the gate reports `COMPLETED`.
+2. Include version files and `CHANGELOG.md` in the plan as a `release-engineer` task, so the bump is verified with
+   everything else (a later bump would make evidence stale).
+3. `/ai-eos:release <version>`: readiness gate, release notes (changes by requirement with evidence IDs, known issues,
+   security findings, deployment checklist, rollback plan, post-deploy validation). Release → `AWAITING_APPROVAL`.
+4. Review `engineering/release-notes.md`, then type `/ai-eos:release approve`. Editing the notes afterwards
+   invalidates the approval.
+5. `/ai-eos:release deploy` runs `deploy.commands` from `ai-eos.config.json`. The guard asks you to confirm the exact
+   command. Without an approval, deploy/publish/infra commands are denied.
+6. `/ai-eos:release verify-deploy` runs `deploy.post_deploy_checks` and records `VALIDATED`.
+
+Configure deployment per project:
+
+```json
+"deploy": {
+  "commands": ["npm run deploy:prod"],
+  "post_deploy_checks": ["CHK-SMOKE-PROD"]
+}
+```
+
+Unknown deploy scripts should be declared in `guards.extra_deploy_commands` (regular expressions) so they are gated.
+
+## Releasing AI-EOS itself
+
+1. Make changes on a branch; run `npm test` and `npm run validate`.
+2. Optional: `npm run test:e2e` for live scenarios (spends model tokens; each run is budget-capped).
+3. Update `plugins/ai-eos/CHANGELOG.md`. Bump the version (semver) in **both**
+   `plugins/ai-eos/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` (a structure test enforces that
+   they match and that the changelog has the entry).
+4. Merge to the default branch and tag `vX.Y.Z`.
+5. Announce: developers run `claude plugin marketplace update ai-eos-marketplace` and
+   `claude plugin update ai-eos@ai-eos-marketplace` (or enable `autoUpdate` for the marketplace).
+6. Rollback: revert the default branch to the previous release (developers' next update downgrades), or publish a
+   fix-forward release. Teams that pin `#vX.Y.Z` move only when they change the pin.
+
+### Versioning rules
+
+| Change | Bump |
+|---|---|
+| Breaking: removed/renamed command, artifact format change requiring migration, stricter default gates | major |
+| New command option, agent, skill, check, guard rule (non-breaking) | minor |
+| Fixes, docs, rule tuning without behavior change for compliant workflows | patch |
+
+Artifact schemas carry `schema_version`. Any change to `engineering/.ai-eos` formats must keep reading older files or
+ship a migration in `aieos init`.
+
+### CI for the marketplace repository
+
+`.github/workflows/ci.yml` runs the self-tests on Linux and Windows and validates the manifests with the Claude Code
+CLI. Adapt it to your git host's CI if you do not use GitHub.

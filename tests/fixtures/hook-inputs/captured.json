@@ -1,0 +1,65 @@
+{
+  "subagent_pre_tool_write": {
+    "session_id": "a951877b-8471-493e-ac99-605375ad9821",
+    "transcript_path": "{{ROOT}}\\.transcript.jsonl",
+    "cwd": "{{ROOT}}",
+    "prompt_id": "4a624a10-e9a7-4167-8eaa-7cd798a40b53",
+    "permission_mode": "acceptEdits",
+    "agent_id": "af357f6c193a216f7",
+    "agent_type": "ai-eos:backend-engineer",
+    "effort": { "level": "medium" },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": { "file_path": "{{ROOT}}\\src\\server\\health.js", "content": "export const x = 1;\n" },
+    "tool_use_id": "toolu_01W2xaR7qszPcq2XbHUe2dJq"
+  },
+  "user_prompt_expansion": {
+    "session_id": "777ed9e5-dddc-4567-bf0c-02f000cafdfb",
+    "transcript_path": "{{ROOT}}\\.transcript.jsonl",
+    "cwd": "{{ROOT}}",
+    "prompt_id": "p-1",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptExpansion",
+    "expansion_type": "slash_command",
+    "command_name": "ai-eos:plan",
+    "command_args": "approve",
+    "command_source": "plugin",
+    "prompt": "/ai-eos:plan approve"
+  },
+  "subagent_stop": {
+    "session_id": "a951877b-8471-493e-ac99-605375ad9821",
+    "transcript_path": "{{ROOT}}\\.transcript.jsonl",
+    "cwd": "{{ROOT}}",
+    "prompt_id": "4a624a10-e9a7-4167-8eaa-7cd798a40b53",
+    "permission_mode": "acceptEdits",
+    "agent_id": "af357f6c193a216f7",
+    "agent_type": "ai-eos:backend-engineer",
+    "effort": { "level": "medium" },
+    "hook_event_name": "SubagentStop",
+    "stop_hook_active": false,
+    "agent_transcript_path": "{{ROOT}}\\subagents\\agent-af357f6c193a216f7.jsonl",
+    "last_assistant_message": "",
+    "background_tasks": [],
+    "session_crons": []
+  },
+  "stop": {
+    "session_id": "a951877b-8471-493e-ac99-605375ad9821",
+    "transcript_path": "{{ROOT}}\\.transcript.jsonl",
+    "cwd": "{{ROOT}}",
+    "prompt_id": "p-2",
+    "permission_mode": "default",
+    "effort": { "level": "medium" },
+    "hook_event_name": "Stop",
+    "stop_hook_active": false,
+    "last_assistant_message": "Done.",
+    "background_tasks": [],
+    "session_crons": []
+  },
+  "session_start": {
+    "session_id": "ed4a3711-a216-4302-ae27-6d4182175c93",
+    "transcript_path": "{{ROOT}}\\.transcript.jsonl",
+    "cwd": "{{ROOT}}",
+    "hook_event_name": "SessionStart",
+    "source": "startup"
+  }
+}

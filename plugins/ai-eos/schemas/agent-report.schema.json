@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ai-eos/agent-report.schema.json",
+  "title": "AI-EOS agent report",
+  "description": "The communication contract every AI-EOS agent emits as the last fenced ```json block of its final message. Captured and validated by the SubagentStop hook.",
+  "type": "object",
+  "required": [
+    "task_id", "agent", "status", "requirements_addressed", "files_inspected", "files_created",
+    "files_modified", "implementation_summary", "tests_executed", "evidence", "blockers", "risks", "handoff"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "task_id": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,}$" },
+    "agent": {
+      "enum": [
+        "requirement-analyst", "repository-analyst", "architecture-analyst", "frontend-engineer",
+        "backend-engineer", "qa-engineer", "security-engineer", "code-reviewer", "release-engineer"
+      ]
+    },
+    "status": { "enum": ["completed", "partial", "blocked", "failed"] },
+    "requirements_addressed": {
+      "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" }
+    },
+    "files_inspected": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "files_created": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "files_modified": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "implementation_summary": { "type": "string", "minLength": 10 },
+    "tests_executed": {
+      "description": "Only tests that were actually run in this session. Proposed tests go in tests_proposed.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "command", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "command": { "type": "string", "minLength": 1 },
+          "result": { "enum": ["passed", "failed", "error"] },
+          "evidence_id": { "type": "string", "pattern": "^EV-[0-9]{4,}$" },
+          "output_excerpt": { "type": "string", "maxLength": 2000 }
+        }
+      }
+    },
+    "tests_proposed": { "type": "array", "items": { "type": "string", "minLength": 3 } },
+    "evidence": {
+      "description": "Evidence IDs (EV-0001), log paths or file:line references supporting the summary.",
+      "type": "array", "items": { "type": "string", "minLength": 1 }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "title"],
+        "additionalProperties": false,
+        "properties": {
+          "severity": { "enum": ["blocker", "major", "minor", "info"] },
+          "title": { "type": "string", "minLength": 3 },
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "requirement_ids": { "type": "array", "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" } },
+          "recommendation": { "type": "string" }
+        }
+      }
+    },
+    "questions": {
+      "description": "Clarification questions for the developer (analysts).",
+      "type": "array", "items": { "type": "string", "minLength": 5 }
+    },
+    "blockers": { "type": "array", "items": { "type": "string", "minLength": 3 } },
+    "risks": { "type": "array", "items": { "type": "string", "minLength": 3 } },
+    "handoff": { "type": "string" }
+  }
+}

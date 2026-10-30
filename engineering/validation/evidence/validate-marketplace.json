@@ -1,0 +1,16 @@
+{
+  "success": true,
+  "strict": true,
+  "target": "C:\\Users\\HP\\ai-eos-marketplace\\.claude-plugin\\marketplace.json",
+  "manifest": {
+    "file": "C:\\Users\\HP\\ai-eos-marketplace\\.claude-plugin\\marketplace.json",
+    "type": "marketplace",
+    "errors": [],
+    "warnings": [],
+    "notes": [],
+    "gatingHooks": []
+  },
+  "contents": [],
+  "advice": [],
+  "directory": null
+}

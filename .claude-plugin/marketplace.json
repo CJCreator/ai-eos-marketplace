@@ -1,0 +1,19 @@
+{
+  "name": "ai-eos-marketplace",
+  "owner": {
+    "name": "Techgramam Engineering",
+    "email": "saravanakumar@techgramam.com"
+  },
+  "description": "Internal marketplace for AI-EOS, the AI Engineering Operating System for Claude Code",
+  "plugins": [
+    {
+      "name": "ai-eos",
+      "source": "./plugins/ai-eos",
+      "description": "AI Engineering Operating System: requirement-to-release workflow with specialized agents, deterministic quality gates, evidence, approvals and guardrail hooks",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "development",
+      "tags": ["workflow", "multi-agent", "quality-gates", "governance", "sdlc"]
+    }
+  ]
+}

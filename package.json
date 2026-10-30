@@ -1,0 +1,21 @@
+{
+  "name": "ai-eos-marketplace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI-EOS Claude Code plugin marketplace (zero runtime dependencies)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node tests/run-all.mjs",
+    "test:unit": "node tests/run-all.mjs unit",
+    "test:hooks": "node tests/run-all.mjs hooks",
+    "test:structure": "node tests/run-all.mjs structure",
+    "test:integration": "node tests/run-all.mjs integration",
+    "test:install": "node tests/run-all.mjs install",
+    "test:e2e": "node tests/e2e/run-scenarios.mjs",
+    "validate": "claude plugin validate ./plugins/ai-eos --strict && claude plugin validate . --strict"
+  }
+}

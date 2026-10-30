@@ -1,0 +1,64 @@
+// Project configuration: engineering/ai-eos.config.json merged over safe defaults.
+import { readJson } from './io.mjs';
+import { workspace } from './paths.mjs';
+import { validateWith } from './schema.mjs';
+
+export const CATEGORIES = [
+  'build', 'lint', 'typecheck', 'unit', 'integration', 'e2e', 'regression', 'security',
+  'dependency', 'accessibility', 'performance', 'documentation', 'other',
+];
+
+export const DEFAULTS = Object.freeze({
+  schema_version: 1,
+  require_plan_approval: true,
+  max_recovery_attempts: 3,
+  max_parallel_agents: 3,
+  regulated: false,
+  mandatory_categories: ['build', 'lint', 'typecheck', 'unit'],
+  checks: [],
+  guards: {
+    extra_protected_paths: [],
+    extra_secret_paths: [],
+    extra_sensitive_paths: [],
+    exempt_paths: [],
+    extra_blocked_commands: [],
+    extra_sensitive_commands: [],
+    extra_deploy_commands: [],
+    allow_commands: [],
+    protected_branches: ['main', 'master', 'production', 'prod', 'release/*'],
+  },
+  format: { enabled: false, commands: {}, timeout_s: 15 },
+  syntax_checks: true,
+  deploy: { commands: [], post_deploy_checks: [] },
+});
+
+/**
+ * Load config for a project root. Returns { config, errors }. Invalid config never
+ * throws inside hooks: callers fall back to defaults and surface the errors.
+ */
+export function loadConfig(root) {
+  const ws = workspace(root);
+  let raw;
+  try {
+    raw = readJson(ws.config, null);
+  } catch (err) {
+    return { config: structuredClone(DEFAULTS), errors: [err.message], present: true };
+  }
+  if (raw === null) return { config: structuredClone(DEFAULTS), errors: [], present: false };
+  const errors = validateWith('config', raw);
+  if (errors.length) return { config: structuredClone(DEFAULTS), errors, present: true };
+  const config = structuredClone(DEFAULTS);
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === '$schema') continue;
+    if (['guards', 'format', 'deploy'].includes(key)) {
+      config[key] = { ...config[key], ...value };
+    } else {
+      config[key] = value;
+    }
+  }
+  // protected_branches extends the defaults rather than replacing them.
+  config.guards.protected_branches = [
+    ...new Set([...DEFAULTS.guards.protected_branches, ...(raw.guards?.protected_branches || [])]),
+  ];
+  return { config, errors: [], present: true };
+}

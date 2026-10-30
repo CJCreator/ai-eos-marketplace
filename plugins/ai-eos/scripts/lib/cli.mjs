@@ -1,0 +1,128 @@
+// Argument parsing and command dispatch for the aieos CLI.
+import { RuleError, UsageError } from './errors.mjs';
+import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
+
+const BOOLEAN_FLAGS = new Set([
+  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help',
+]);
+
+export function parseArgs(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) {
+      positional.push(arg);
+      continue;
+    }
+    const body = arg.slice(2);
+    const eq = body.indexOf('=');
+    if (eq !== -1) {
+      flags[body.slice(0, eq)] = body.slice(eq + 1);
+    } else if (BOOLEAN_FLAGS.has(body)) {
+      flags[body] = true;
+    } else if (i + 1 < argv.length) {
+      flags[body] = argv[++i];
+    } else {
+      flags[body] = true;
+    }
+  }
+  return { positional, flags };
+}
+
+// command -> module exporting run({ root, args, flags, out }) -> exit code
+const COMMANDS = {
+  init: '../cmd/init.mjs',
+  state: '../cmd/state.mjs',
+  config: '../cmd/config.mjs',
+  detect: '../cmd/detect.mjs',
+  plan: '../cmd/plan.mjs',
+  tasks: '../cmd/tasks.mjs',
+  task: '../cmd/task.mjs',
+  lock: '../cmd/lock.mjs',
+  claim: '../cmd/claim.mjs',
+  report: '../cmd/report.mjs',
+  integrate: '../cmd/integrate.mjs',
+  check: '../cmd/check.mjs',
+  gate: '../cmd/gate.mjs',
+  recovery: '../cmd/recovery.mjs',
+  finding: '../cmd/finding.mjs',
+  trace: '../cmd/trace.mjs',
+  scan: '../cmd/scan.mjs',
+  approval: '../cmd/approval.mjs',
+  release: '../cmd/release.mjs',
+  checkpoint: '../cmd/checkpoint.mjs',
+  'completion-report': '../cmd/completion.mjs',
+};
+
+const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config']);
+
+export const HELP = `aieos <command> [args] [--root <dir>] [--json]
+
+Workspace   init · state get | state set <STATE> --reason <text> · config validate | config settings-template
+Analysis    detect · trace · scan secrets [--fail-on-findings]
+Planning    plan check [--submit] · plan render · plan hash · tasks ready · tasks waves
+Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
+            lock acquire|release <TASK> · lock list · claim <TASK> · report validate <file> · integrate check
+Quality     check list · check run <CHK> · check record <CHK> --verdict <V> --reason <text> [--category <c>]
+            check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…]
+            gate [--for release] [--complete]
+Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>
+            recovery attempt <REC> · recovery list · finding add|resolve|list
+Release     release prepare --version <v> · release status · release mark-deployed · release mark-validated
+            approval status [plan|release]
+Context     checkpoint · completion-report
+Human-only  typed by the developer in Claude Code (never available to the model or this CLI):
+            /ai-eos:plan approve · /ai-eos:release approve · /ai-eos:verify reopen REC-NNN <reason>
+            /ai-eos:verify unblock RECOVERING|PLANNING|ANALYZING <reason> · /ai-eos:review accept F-NNN <reason>`;
+
+export function makeOut(json) {
+  return {
+    json,
+    print(text, data) {
+      if (this.json) process.stdout.write(JSON.stringify(data ?? { message: text }, null, 2) + '\n');
+      else if (text) process.stdout.write(text.endsWith('\n') ? text : text + '\n');
+    },
+  };
+}
+
+export async function main(argv) {
+  const { positional, flags } = parseArgs(argv);
+  const [command, ...args] = positional;
+  const out = makeOut(Boolean(flags.json));
+  if (!command || command === 'help' || flags.help) {
+    process.stdout.write(HELP + '\n');
+    return 0;
+  }
+  const modulePath = COMMANDS[command];
+  if (!modulePath) {
+    process.stderr.write(`Unknown command "${command}".\n\n${HELP}\n`);
+    return 2;
+  }
+  const root = resolveProjectRoot({ explicit: flags.root });
+  if (!NO_WORKSPACE_NEEDED.has(command) && !hasWorkspace(root)) {
+    process.stderr.write(`No AI-EOS workspace at ${root}. Run \`aieos init\` (or /ai-eos:analyze) first.\n`);
+    return 1;
+  }
+  try {
+    const mod = await import(new URL(modulePath, import.meta.url));
+    const code = await mod.run({ root, args, flags, out });
+    return code ?? 0;
+  } catch (err) {
+    if (err instanceof UsageError) {
+      process.stderr.write(`${err.message}\n`);
+      return 2;
+    }
+    if (err instanceof RuleError) {
+      if (out.json) {
+        process.stdout.write(JSON.stringify({ ok: false, error: err.message, details: err.details ?? null }, null, 2) + '\n');
+      } else {
+        process.stderr.write(`✗ ${err.message}\n`);
+        if (Array.isArray(err.details)) for (const d of err.details) process.stderr.write(`  - ${d}\n`);
+      }
+      return 1;
+    }
+    process.stderr.write(`aieos ${command} failed: ${err.stack || err.message}\n`);
+    return 2;
+  }
+}

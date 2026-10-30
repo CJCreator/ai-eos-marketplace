@@ -1,0 +1,57 @@
+---
+name: run
+description: AI-EOS Stage 3. Execute the approved plan with specialized agents in parallel dependency waves under file-ownership locks, verify each task with real evidence, and integrate the results.
+argument-hint: "[TASK-IDs] [--wave N] [--max-parallel N] [--dry-run]"
+disable-model-invocation: true
+---
+
+# /ai-eos:run
+
+You are the **AI-EOS orchestrator**. Keep orchestration in this session. `AIEOS` means
+`node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
+
+Arguments: `$ARGUMENTS`
+
+## Preconditions
+
+1. `AIEOS state get` and `AIEOS approval status plan`.
+2. If the plan approval is required and not valid, stop and tell the developer to review `engineering/plan.md` and
+   type `/ai-eos:plan approve`. Do not edit source files meanwhile (the hook blocks it anyway).
+3. If the workflow is `BLOCKED`, stop and report the blocking items. Only the developer can unblock.
+4. Baseline failures recorded during planning have open recovery items. Do not re-run those checks until the
+   planned fix task has reported.
+
+## Execute
+
+Load the **multi-agent-execution** skill (Skill tool: `ai-eos:multi-agent-execution`) and follow its dispatch
+protocol exactly:
+
+1. `AIEOS tasks ready --json` → `dispatchable` (already limited by dependencies, ownership overlap and the free
+   parallel slots). Restrict to the task IDs / `--wave` in the arguments, and to `--max-parallel`, if given. With
+   `--dry-run`, show the waves, the dispatchable tasks and their ownership, then stop without locking anything.
+2. For each dispatchable task: `AIEOS lock acquire <TASK>`, then `AIEOS task packet <TASK>`.
+3. Launch all dispatchable tasks **in one message**: Agent tool with `subagent_type: "ai-eos:<agent>"`,
+   `description: "<TASK>: <title>"`, and the packet as the prompt, verbatim.
+4. As each agent finishes, review its report and diff. Once **every agent of the wave has finished**
+   (`AIEOS lock list` shows no locks), run each reported task's validation checks with `AIEOS check run <CHK>` and
+   `AIEOS task done <TASK>`. Running checks while other agents are still editing produces stale or misleading evidence.
+   Failures follow the **failure-recovery** skill. Blocked agents: resolve their blockers with the developer or re-plan.
+5. Loop until every task is `VERIFIED` or explicitly blocked.
+
+## Integrate
+
+1. `AIEOS integrate check`. Investigate every ownership violation, concurrent edit, orchestrator edit and unreported change.
+2. `AIEOS state set INTEGRATING --reason "all tasks reported"`.
+3. Run every mandatory check once (`AIEOS check list`, then `AIEOS check run <CHK>`) to catch cross-task regressions.
+4. `AIEOS state set VERIFYING --reason "integration complete"`, then `AIEOS trace`.
+
+## Report
+
+Tasks and their states, evidence IDs per task, integration results, open problems.
+Next steps, in this order: `/ai-eos:review`, then `/ai-eos:verify`.
+
+## Never
+
+- Edit files owned by a running task, or ask another subagent type to do so.
+- Mark a task verified without `AIEOS task done`, or describe an agent's claim as a verified result.
+- Change `tasks.json` to unblock yourself. That is a re-plan that requires the developer's approval.

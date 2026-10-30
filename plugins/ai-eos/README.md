@@ -1,0 +1,213 @@
+# AI-EOS: AI Engineering Operating System
+
+AI-EOS is a Claude Code plugin that runs the software lifecycle as one governed workflow. It covers
+requirements, repository analysis, planning, parallel implementation by specialized agents, review, quality
+gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
+fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
+
+- **Version:** 1.0.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
+  Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
+
+## Contents
+
+[Overview](#overview) · [Architecture](#architecture) · [Features](#features) · [Prerequisites](#prerequisites) ·
+[Installation](#installation) · [Commands](#commands) · [Agents](#agents) · [Workflow](#workflow) ·
+[Configuration](#configuration) · [Usage examples](#usage-examples) · [Known limitations](#known-limitations) ·
+[Troubleshooting](#troubleshooting) · [Contributing](#contributing) · [Documentation](#documentation) ·
+[License](#license)
+
+## Overview
+
+| You type | AI-EOS does |
+|---|---|
+| `/ai-eos:analyze FEATURE_REQUEST.md` | Structured requirements (REQ-NNN), evidence-based repository analysis, architecture map, risks, focused questions |
+| `/ai-eos:plan` | Dependency-ordered tasks with agents, file ownership and validation commands, checked by the engine |
+| `/ai-eos:plan approve` | **You** approve. The approval is recorded by a hook and bound to the plan's SHA-256 |
+| `/ai-eos:run` | Specialized agents implement tasks in parallel waves, each confined to its own files |
+| `/ai-eos:verify` | Real commands run; evidence (exit code, log, hash) recorded; failures recovered in ≤ 3 attempts |
+| `/ai-eos:review` | Code, security and architecture review of the actual diff, with findings |
+| `/ai-eos:release` → `/ai-eos:release approve` → `/ai-eos:release deploy` | Release notes, checklist, rollback plan; deployment only after your approval and confirmation |
+
+All artifacts live in your repository under `engineering/` (Markdown for people, JSON for the engine) and give
+end-to-end traceability: **Requirement → Task → Agent → Implementation → Test → Evidence → Verdict**.
+
+## Architecture
+
+```
+Developer ── /ai-eos:<command> ──► Main session = orchestrator (command + procedure skills)
+                                     │ Agent tool (parallel waves)        │ node aieos.mjs <cmd>
+                                     ▼                                    ▼
+                               9 specialized agents ──report──► aieos engine (state machine, plan check,
+                                     │                                    locks, check runner, recovery,
+                                     ▼                                    gates, trace, approvals)
+                               project files ◄── guarded by hooks (PreToolUse/PostToolUse/SubagentStop/
+                                                 Stop/PreCompact/SessionStart/UserPromptExpansion)
+                               engineering/*.md  +  engineering/.ai-eos/*.json (schema-validated)
+```
+
+Details: [docs/architecture.md](docs/architecture.md).
+
+## Features
+
+- **Human approval gates** for plans and releases, recorded only from a developer-typed command and invalidated
+  automatically if the approved artifact changes.
+- **Evidence-only verdicts:** PASS/FAIL come from real exit codes; logs are redacted and hashed; evidence is
+  write-protected; stale evidence (code changed afterwards) is rejected.
+- **Safe parallelism:** non-overlapping file ownership per task, locks, agent-instance binding (`claim`), and a hook
+  that blocks every edit outside the claimed task's files.
+- **Controlled recovery:** failures are recorded with diagnostics; unchanged retries are refused; the third failed
+  attempt blocks the workflow until a developer intervenes.
+- **Guardrails:** secrets never read or printed; catastrophic commands denied; P2 changes (dependencies, migrations,
+  auth, CI) require confirmation; deployments denied until release approval. Guards fail closed.
+- **Report contract:** every agent ends with a schema-validated JSON report. Invalid reports are sent back automatically.
+- **Zero dependencies:** Node.js standard library only; nothing to `npm install`.
+
+## Prerequisites
+
+| Requirement | Why |
+|---|---|
+| Claude Code **2.1.314+** | Uses `UserPromptExpansion`, `SubagentStop` agent fields and `onFailure` hook options |
+| Node.js **18+** on `PATH` | Hooks and the `aieos` engine. Without Node the guards fail closed and block tool calls |
+| git | Diffs, fingerprints (stale-evidence detection), marketplace installation |
+| Git Bash (Windows) | Claude Code runs hook commands with Git Bash on Windows |
+| Optional: macOS/Linux/WSL2 sandbox | OS-level sandboxing (not available on native Windows) |
+
+## Installation
+
+```bash
+# 1. Add the team marketplace (replace with your organization's repository)
+claude plugin marketplace add your-org/ai-eos-marketplace
+# 2. Install
+claude plugin install ai-eos@ai-eos-marketplace --scope user
+```
+
+Inside Claude Code the equivalent is `/plugin marketplace add your-org/ai-eos-marketplace` and
+`/plugin install ai-eos@ai-eos-marketplace`. For local development: `claude --plugin-dir ./plugins/ai-eos`.
+Team auto-setup, upgrades, pinning and rollback: [docs/installation.md](docs/installation.md).
+
+## Commands
+
+| Command | Arguments (all optional) | Purpose |
+|---|---|---|
+| `/ai-eos:analyze` | request text or spec path, `--repo-only`, `--requirements-only` | Stages 0–1: requirements and repository/architecture analysis |
+| `/ai-eos:plan` | REQ IDs to scope · `approve` · `status` | Stage 2: task plan; `approve` records **your** approval |
+| `/ai-eos:run` | task IDs, `--wave N`, `--max-parallel N`, `--dry-run` | Stage 3: parallel execution by agents |
+| `/ai-eos:verify` | check IDs, `--mandatory`, `--all`, `--no-recover` | Stages 5–6: quality gates and recovery |
+| `/ai-eos:review` | base ref or files, `--security`, `--architecture` | Stage 4: code/security/architecture review |
+| `/ai-eos:release` | version · `approve` · `deploy` · `verify-deploy` | Stage 8: release preparation and gated deployment |
+
+All six are developer-initiated (`disable-model-invocation`), so Claude cannot start a run or a release on its own.
+
+## Agents
+
+| Agent | Role | Writes |
+|---|---|---|
+| `requirement-analyst` | Structured, testable requirements and questions | `engineering/requirements.md` |
+| `repository-analyst` | Evidence-based codebase analysis, COMPLETE/PARTIAL/MISSING/UNVERIFIED | `engineering/repo-analysis.md` |
+| `architecture-analyst` | Boundaries, contracts, data, risks; architectural review | `engineering/architecture.md` |
+| `frontend-engineer` | UI tasks within claimed ownership | claimed files only |
+| `backend-engineer` | API/logic/data tasks within claimed ownership | claimed files only |
+| `qa-engineer` | Tests and coverage, actual results only | claimed test files |
+| `security-engineer` | Security/privacy review, never exposes secrets | findings only |
+| `code-reviewer` | Diff review with severity-rated findings | nothing (read-only tools) |
+| `release-engineer` | Release notes, checklist, rollback plan; never deploys | `engineering/release-notes.md`, claimed version files |
+
+Details: [docs/agent-guide.md](docs/agent-guide.md). Skills: [docs/skills-guide.md](docs/skills-guide.md).
+
+## Workflow
+
+```
+DRAFT → ANALYZING → PLANNING → AWAITING_APPROVAL ─(you: /ai-eos:plan approve)→ READY → IN_PROGRESS
+      → INTEGRATING → VERIFYING ⇄ RECOVERING → COMPLETED ─(you: /ai-eos:release approve)→ deploy
+                      BLOCKED (3 failed attempts; only a developer unblocks) · FAILED (manual)
+```
+
+Every transition is validated by the engine and appended to `engineering/.ai-eos/state.json`. See
+[docs/governance.md](docs/governance.md).
+
+## Configuration
+
+`engineering/ai-eos.config.json` is committed and shared by the team (schema: `schemas/config.schema.json`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `require_plan_approval` | `true` | Plans need `/ai-eos:plan approve` before implementation |
+| `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
+| `max_parallel_agents` | `3` | Agents dispatched at once |
+| `regulated` | `false` | Adds privacy/audit review (e.g. healthcare). Never implies compliance |
+| `mandatory_categories` | build, lint, typecheck, unit | Each needs a fresh PASS or a justified NOT APPLICABLE |
+| `checks` | `[]` | Project-wide checks (`aieos check add …`) |
+| `guards.*` | — | Extra protected/secret/sensitive paths and commands, exemptions, protected branches |
+| `format` | disabled | Per-glob formatter run on edited files |
+| `deploy` | — | Deploy commands and post-deploy checks |
+
+Permissions and sandbox settings cannot be shipped by a plugin. Merge
+[templates/claude-settings.project.json](templates/claude-settings.project.json) into your project's
+`.claude/settings.json` (see [docs/security.md](docs/security.md)).
+
+## Usage examples
+
+```text
+/ai-eos:analyze docs/specs/health-endpoint.md
+/ai-eos:plan
+/ai-eos:plan approve
+/ai-eos:run --dry-run
+/ai-eos:run
+/ai-eos:verify
+/ai-eos:review --security
+/ai-eos:release 1.4.0
+/ai-eos:release approve
+/ai-eos:release deploy
+```
+
+The engine is also usable directly (for example in CI). The path is printed in each session's AI-EOS context:
+
+```bash
+node <plugin>/scripts/aieos.mjs state get
+node <plugin>/scripts/aieos.mjs check run CHK-NODE-UNIT
+node <plugin>/scripts/aieos.mjs gate --for release
+```
+
+## Known limitations
+
+- **Hooks are guardrails, not a security boundary.** Command analysis can be evaded by deliberate obfuscation, and
+  native Windows has no OS sandbox. Use the permissions template and, on macOS/Linux/WSL2, the sandbox.
+- Approval records are protected by hooks, not cryptographically signed (planned for 1.1).
+- Live agent behavior is non-deterministic. The engine's guarantees are deterministic; agent output quality varies.
+- Tested on Windows 11 and Linux (WSL2 Ubuntu). macOS is not yet verified.
+- Syntax checks after edits cover JSON, JavaScript and Python. TypeScript/JSX are checked by your configured checks.
+
+Full list: [docs/security.md](docs/security.md#known-limitations).
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Every tool call blocked with "AI-EOS … hook error" or `node: command not found` | Install Node.js 18+ and restart Claude Code (guards fail closed) |
+| "plan is not approved" | Review `engineering/plan.md`, then type `/ai-eos:plan approve` yourself |
+| "outside … file ownership" | The plan's ownership is wrong for the change. Re-plan rather than editing around it |
+| Gate says evidence is "stale" | Code changed after the check ran. Re-run the check |
+| Workflow `BLOCKED` | Investigate `engineering/recovery-log.md`, then type `/ai-eos:verify reopen REC-NNN <reason>` |
+
+More: [docs/troubleshooting.md](docs/troubleshooting.md).
+
+## Contributing
+
+1. Develop with `claude --plugin-dir ./plugins/ai-eos` in a scratch project.
+2. Keep zero runtime dependencies; scripts are Node ESM using the standard library.
+3. Run `npm test` (unit, hooks, structure, integration, install) and `npm run validate` from the repository root.
+   Live scenarios: `npm run test:e2e` (spends model tokens; budget-capped).
+4. Update `CHANGELOG.md`, bump `version` in `plugin.json` **and** `.claude-plugin/marketplace.json`.
+5. Follow [docs/release-management.md](docs/release-management.md) to publish.
+
+## Documentation
+
+[Architecture](docs/architecture.md) · [Installation](docs/installation.md) · [Developer guide](docs/developer-guide.md) ·
+[Agents](docs/agent-guide.md) · [Skills](docs/skills-guide.md) · [Hooks](docs/hooks-guide.md) ·
+[Governance](docs/governance.md) · [Security](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) ·
+[Release management](docs/release-management.md) · [Changelog](CHANGELOG.md)
+
+## License
+
+[MIT](LICENSE) © 2026 Techgramam Engineering.

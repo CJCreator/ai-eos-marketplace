@@ -1,0 +1,86 @@
+import { loadConfig } from '../lib/config.mjs';
+import { RuleError, UsageError } from '../lib/errors.mjs';
+import { table, writeSection } from '../lib/markers.mjs';
+import { workspace } from '../lib/paths.mjs';
+import { planCheck, planHash } from '../lib/plan.mjs';
+import { renderApprovalSection } from '../lib/preconditions.mjs';
+import { loadState, setWorkflowState, taskState } from '../lib/state.mjs';
+
+function renderPlan(root, check) {
+  const state = loadState(root);
+  const file = workspace(root).md('plan.md');
+  const tasks = check.plan?.tasks || [];
+  const summary = table(
+    ['ID', 'Title', 'Agent', 'Requirements', 'Depends on', 'Priority', 'Complexity', 'Status'],
+    tasks.map((t) => [t.task_id, t.title, t.agent, t.requirement_ids.join(', '), t.depends_on.join(', '), t.priority, t.complexity, taskState(state, t.task_id)]),
+  );
+  const details = tasks.map((t) => [
+    `### ${t.task_id} — ${t.title}`,
+    '',
+    t.description,
+    '',
+    `- **Requirements:** ${t.requirement_ids.join(', ')} · **Agent:** ${t.agent} · **Priority:** ${t.priority} · **Complexity:** ${t.complexity}${t.permission_level === 'P2' ? ' · **P2 (sensitive)**' : ''}`,
+    `- **Depends on:** ${t.depends_on.join(', ') || 'none'}`,
+    `- **File ownership:** ${t.files_owned.map((g) => `\`${g}\``).join(', ') || 'none (read-only)'}`,
+    '- **Acceptance criteria:**',
+    ...t.acceptance_criteria.map((a) => `  - ${a}`),
+    '- **Validation commands:**',
+    ...(t.validation.length ? t.validation.map((v) => `  - ${v.check_id} (${v.category}): \`${v.command}\``) : [`  - waived: ${t.validation_waiver}`]),
+    '- **Expected outputs:**',
+    ...t.expected_outputs.map((o) => `  - ${o}`),
+    `- **Execution status:** ${taskState(state, t.task_id)}`,
+  ].join('\n'));
+  writeSection(file, 'tasks', tasks.length ? `${summary}\n\n${details.join('\n\n')}` : '_No tasks._');
+  const waves = check.waves.map((w, i) => `- Wave ${i + 1}: ${w.join(', ')}`);
+  const warn = check.warnings.map((w) => `- ⚠ ${w}`);
+  writeSection(file, 'waves', [...waves, ...(warn.length ? ['', ...warn] : [])].join('\n') || '_No waves (plan invalid)._');
+}
+
+export async function run({ root, args, flags, out }) {
+  const [sub = 'check'] = args;
+  const { config } = loadConfig(root);
+  if (sub === 'hash') {
+    const hash = planHash(root);
+    out.print(hash || 'no plan', { hash });
+    return hash ? 0 : 1;
+  }
+  if (sub === 'render') {
+    const check = planCheck(root, config);
+    if (!check.schemaValid) throw new RuleError('tasks.json does not match task.schema.json; run `aieos plan check`', check.errors);
+    renderPlan(root, check);
+    out.print(`Rendered plan.md (${check.plan?.tasks?.length || 0} tasks)`, { ok: true });
+    return 0;
+  }
+  if (sub !== 'check') throw new UsageError('Usage: aieos plan check [--submit] | plan render | plan hash');
+
+  const check = planCheck(root, config);
+  if (check.plan && check.schemaValid) renderPlan(root, check);
+  const report = [
+    check.ok ? `✓ Plan is valid: ${check.plan.tasks.length} task(s) in ${check.waves.length} wave(s)` : `✗ Plan has ${check.errors.length} error(s)`,
+    ...check.errors.map((e) => `  error: ${e}`),
+    ...check.warnings.map((w) => `  warning: ${w}`),
+    ...check.waves.map((w, i) => `  wave ${i + 1}: ${w.join(', ')}`),
+  ].join('\n');
+  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, hash: check.hash };
+
+  if (!check.ok) {
+    out.print(report, data);
+    return 1;
+  }
+  if (flags.submit) {
+    const state = loadState(root);
+    if (!['PLANNING', 'AWAITING_APPROVAL'].includes(state.state)) {
+      throw new RuleError(`Workflow is ${state.state}; plans are submitted from PLANNING (run \`aieos state set PLANNING --reason ...\` first)`);
+    }
+    if (config.require_plan_approval) {
+      if (state.state === 'PLANNING') setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'plan submitted for approval' });
+      renderApprovalSection(root, 'plan');
+      data.next = 'AWAITING_APPROVAL: the developer must type /ai-eos:plan approve';
+    } else {
+      setWorkflowState(root, 'READY', { actor: 'engine:plan', reason: 'plan valid; approval not required by config' });
+      data.next = 'READY (require_plan_approval is false)';
+    }
+  }
+  out.print(`${report}${data.next ? `\n→ ${data.next}` : ''}`, data);
+  return 0;
+}

@@ -1,0 +1,122 @@
+// Shared test helpers: temp projects from fixtures, CLI and hook runners.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const PLUGIN = path.join(REPO, 'plugins', 'ai-eos');
+export const AIEOS = path.join(PLUGIN, 'scripts', 'aieos.mjs');
+export const HOOKS = path.join(PLUGIN, 'hooks', 'scripts');
+export const FIXTURES = path.join(REPO, 'tests', 'fixtures');
+
+// Child processes must not inherit a real session's project dir.
+function cleanEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  delete env.CLAUDE_PROJECT_DIR;
+  delete env.CLAUDE_PLUGIN_ROOT;
+  return env;
+}
+
+export function tempDir(prefix = 'aieos-test-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+/** Copy a fixture into a fresh temp dir, git-init it (no commits) and return its path. */
+export function tempProject(fixture = 'node-web', { git = true, init = true } = {}) {
+  const dir = tempDir(`aieos-${fixture}-`);
+  if (fixture) fs.cpSync(path.join(FIXTURES, fixture), dir, { recursive: true });
+  if (git) {
+    spawnSync('git', ['init', '-q'], { cwd: dir });
+    spawnSync('git', ['config', 'user.name', 'AI-EOS Test'], { cwd: dir });
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  }
+  if (init) {
+    const r = aieos(dir, ['init']);
+    if (r.code !== 0) throw new Error(`aieos init failed: ${r.stderr}`);
+  }
+  return dir;
+}
+
+export function cleanup(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  } catch { /* best effort on Windows */ }
+}
+
+export function aieos(cwd, args, { env } = {}) {
+  const r = spawnSync(process.execPath, [AIEOS, ...args], { cwd, encoding: 'utf8', env: cleanEnv(env), timeout: 120000 });
+  let json = null;
+  if (args.includes('--json')) {
+    try { json = JSON.parse(r.stdout); } catch { /* not json */ }
+  }
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, json };
+}
+
+/** Run a hook script with a JSON payload on stdin. */
+export function hook(name, input, { env } = {}) {
+  const r = spawnSync(process.execPath, [path.join(HOOKS, `${name}.mjs`)], {
+    input: typeof input === 'string' ? input : JSON.stringify(input),
+    encoding: 'utf8',
+    env: cleanEnv(env),
+    timeout: 60000,
+  });
+  let json = null;
+  if (r.stdout.trim()) {
+    try { json = JSON.parse(r.stdout); } catch { /* not json */ }
+  }
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, json };
+}
+
+export function decisionOf(result) {
+  return result.json?.hookSpecificOutput?.permissionDecision ?? null;
+}
+
+export function write(dir, rel, content) {
+  const file = path.join(dir, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
+  return file;
+}
+
+export function read(dir, rel) {
+  return fs.readFileSync(path.join(dir, rel), 'utf8');
+}
+
+export function readJson(dir, rel) {
+  return JSON.parse(read(dir, rel));
+}
+
+/** Minimal YAML frontmatter parser (scalars, quoted strings, inline/block lists, booleans). */
+export function frontmatter(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  if (!m) return { data: null, body: text };
+  const data = {};
+  let key = null;
+  for (const line of m[1].split(/\r?\n/)) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const item = /^\s+-\s+(.*)$/.exec(line);
+    if (item && key) {
+      if (!Array.isArray(data[key])) data[key] = [];
+      data[key].push(unquote(item[1]));
+      continue;
+    }
+    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+    if (kv) {
+      key = kv[1];
+      const v = kv[2].trim();
+      if (v === '') data[key] = '';
+      else if (v.startsWith('[') && v.endsWith(']')) data[key] = v.slice(1, -1).split(',').map((s) => unquote(s.trim())).filter(Boolean);
+      else if (v === 'true' || v === 'false') data[key] = v === 'true';
+      else data[key] = unquote(v);
+    } else if (key && typeof data[key] === 'string' && /^\s+/.test(line)) {
+      data[key] = `${data[key]} ${line.trim()}`.trim();
+    }
+  }
+  return { data, body: m[2] };
+}
+
+function unquote(s) {
+  return /^(['"]).*\1$/.test(s) ? s.slice(1, -1) : s;
+}

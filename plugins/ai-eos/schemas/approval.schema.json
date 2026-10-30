@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ai-eos/approval.schema.json",
+  "title": "AI-EOS approvals (engineering/.ai-eos/approvals.json)",
+  "description": "Written only by the UserPromptExpansion hook (human-typed /ai-eos:plan approve, /ai-eos:release approve) or the human-only CLI. Write-protected against agents.",
+  "type": "object",
+  "required": ["approvals", "last_attempt"],
+  "additionalProperties": false,
+  "properties": {
+    "approvals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "artifact_sha256", "approver", "approved_at", "session_id", "source", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^APR-[0-9]{3,}$" },
+          "type": { "enum": ["plan", "release"] },
+          "artifact_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "approver": { "type": "string", "minLength": 1 },
+          "approved_at": { "type": "string", "format": "date-time" },
+          "session_id": { "type": ["string", "null"] },
+          "source": { "enum": ["UserPromptExpansion", "human-cli"] },
+          "status": { "enum": ["active", "superseded", "revoked"] },
+          "version": { "type": ["string", "null"] },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "last_attempt": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["at", "type", "ok", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "at": { "type": "string", "format": "date-time" },
+            "type": { "enum": ["plan", "release"] },
+            "ok": { "type": "boolean" },
+            "reason": { "type": "string" }
+          }
+        }
+      ]
+    }
+  }
+}

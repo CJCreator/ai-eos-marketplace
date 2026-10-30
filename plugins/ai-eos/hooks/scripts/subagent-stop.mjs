@@ -1,0 +1,44 @@
+// SubagentStop: enforce the agent report contract for AI-EOS agents and capture reports.
+import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
+import { updateJson } from '../../scripts/lib/io.mjs';
+import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
+import { PLUGIN_PREFIX } from '../../scripts/lib/plan.mjs';
+import { extractReport, normalizeReportPaths, storeReport, validateReport } from '../../scripts/lib/reports.mjs';
+
+const FIELDS = 'task_id, agent, status, requirements_addressed, files_inspected, files_created, files_modified, implementation_summary, tests_executed, evidence, blockers, risks, handoff';
+
+runHook('subagent-stop', async (input) => {
+  const agentType = input.agent_type || '';
+  if (!agentType.startsWith(PLUGIN_PREFIX)) return;
+  const root = hookRoot(input);
+  const ws = hasWorkspace(root);
+
+  const { report, error } = extractReport(input.last_assistant_message);
+  const normalized = report ? normalizeReportPaths(root, report) : null;
+  const errors = normalized ? validateReport(normalized, agentType) : [error];
+
+  if (errors.length) {
+    if (!input.stop_hook_active) {
+      emit({
+        decision: 'block',
+        reason: `AI-EOS report contract not met for ${agentType}:\n- ${errors.slice(0, 8).join('\n- ')}\n` +
+          `End your final message with ONE fenced \`\`\`json block matching agent-report.schema.json (${FIELDS}). ` +
+          'Report only tests you actually ran.',
+      });
+      return;
+    }
+    if (ws && report?.task_id) {
+      updateJson(workspace(root).state, null, (state) => {
+        if (state?.tasks?.[report.task_id]) state.tasks[report.task_id].report_invalid = true;
+      });
+    }
+    emit({ systemMessage: `AI-EOS: ${agentType} stopped without a valid report (${errors[0]}). Its task stays unverified.` });
+    return;
+  }
+  if (!ws) return;
+  const result = storeReport(root, normalized, { agentId: input.agent_id, agentType });
+  const parts = [`AI-EOS captured ${normalized.task_id} report (${normalized.status})`];
+  if (result.transition) parts.push(`task ${result.transition}`);
+  if (result.findings_added.length) parts.push(`findings ${result.findings_added.join(', ')}`);
+  emit({ systemMessage: parts.join(' · ') });
+});

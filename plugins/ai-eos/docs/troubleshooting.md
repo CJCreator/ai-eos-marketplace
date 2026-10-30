@@ -1,0 +1,35 @@
+# Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Every Bash/Write/Read is blocked: `node: command not found` or `AI-EOS … hook error` | Guards fail closed when Node is missing or a guard crashes | Install Node.js 18+ and make sure it is on the `PATH` **Claude Code** sees. On macOS a GUI/IDE launch with nvm/fnm/volta often lacks it: start Claude Code from a shell, or install Node system-wide. Restart. Report crashes with the error text |
+| `/ai-eos:*` commands missing | Plugin not installed/enabled, or session not restarted | `claude plugin list`; `claude plugin enable ai-eos@ai-eos-marketplace`; restart |
+| "Plugin not found in marketplace" | Stale marketplace clone | `claude plugin marketplace update ai-eos-marketplace` |
+| Marketplace add fails for a private repo | No non-interactive git credentials | Configure your credential helper (`gh auth login`, Keychain, `git-credential-store`) or SSH key |
+| "No AI-EOS workspace" | Project not initialized | `/ai-eos:analyze` (runs `aieos init`) |
+| "plan is not approved (or changed after approval)" | Approval missing or invalidated by an edit | Review `engineering/plan.md`; type `/ai-eos:plan approve` |
+| `/ai-eos:plan approve` says "refused: Workflow is PLANNING" | Plan not submitted | Run `/ai-eos:plan` to finish and submit the plan first |
+| Agent edit denied "outside … file ownership" | The plan's ownership does not cover the file | Re-plan with correct ownership (requires re-approval). Do not work around it |
+| Agent edit denied "has not claimed a task" | Agent skipped the `claim` step | The orchestrator re-dispatches with the task packet; the agent's first command must be the claim |
+| Main session edit denied "being modified by the agent running …" | A running agent owns that file | Wait for its report, or `aieos lock release <TASK>` if the agent died |
+| Agent sent back with "report contract not met" | Final message lacked a valid JSON report | Automatic; the agent re-emits. A second failure leaves the task unverified for re-dispatch |
+| `task done` refuses: "predates the agent's report" / "stale" | Evidence older than the report or the code | `aieos check run <CHK>` again |
+| Gate: "category typecheck has no …" | Mandatory category without a check | Add a real check (`aieos check add …`) or record `NOT APPLICABLE` with a specific reason |
+| Recovery: "no code change since …" | Unchanged retry refused by design | Analyze the failure, change code, then re-run |
+| Workflow `BLOCKED` | 3 failed correction attempts | Investigate `recovery-log.md`; then type `/ai-eos:verify reopen REC-NNN <reason>` and `/ai-eos:verify unblock RECOVERING <reason>` |
+| `npm test` check passes with 0 tests in CI | Inherited test-runner variables | The runner strips `NODE_TEST_CONTEXT`, `JEST_WORKER_ID`, `VITEST*`, `PYTEST_CURRENT_TEST`. Report other leaks |
+| Check commands behave differently on Windows | Commands run in Git Bash when available, otherwise `cmd.exe` | Install Git for Windows or set `CLAUDE_CODE_GIT_BASH_PATH` |
+| Too many P2 prompts | Default sensitive paths are conservative | Tune `guards.exempt_paths` in `ai-eos.config.json` (reviewed by the team) |
+| Stop hook blocks with "has no recovery record" | A mandatory check failed and was not recorded | `aieos recovery open --check <CHK> --category <c>` or report the workflow as not complete |
+
+## Diagnostics
+
+```bash
+node <aieos> state get --json            # full status
+node <aieos> config validate             # config errors (defaults are used when invalid)
+node <aieos> approval status             # why an approval is (in)valid
+node <aieos> lock list                   # running tasks and bindings
+claude --debug --plugin-dir ./plugins/ai-eos   # hook execution details
+```
+
+The CLI path appears in the AI-EOS context at session start (`aieos CLI: node "…/scripts/aieos.mjs"`).

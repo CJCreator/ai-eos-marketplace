@@ -1,0 +1,46 @@
+AI-EOS (ai-eos) 1.0.0
+  Description: AI Engineering Operating System: requirement-to-release workflow with specialized agents, deterministic quality gates, traceable evidence, human approval gates and guardrail hooks
+  Source: ai-eos@inline
+
+Component inventory
+  Skills (18)  analyze, architecture-analysis, code-review, documentation-management, engineering-planning, failure-recovery, multi-agent-execution, plan, quality-assurance, release, release-management, repository-intelligence, requirement-intelligence, review, run, security-assessment, test-strategy, verify
+  Agents (9)  architecture-analyst, backend-engineer, code-reviewer, frontend-engineer, qa-engineer, release-engineer, repository-analyst, requirement-analyst, security-engineer
+  Hooks (7)  SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStop, Stop, PreCompact  (harness-only — no model context cost)
+  MCP servers (0)
+  LSP servers (0)
+
+Projected token cost
+  Always-on:   ~3,450 tok   added to every session
+
+Per-component (rounded)
+  component                 always-on  on-invoke
+  analyze                         ~80      ~1.4k
+  architecture-analysis          ~150        ~1k
+  code-review                    ~160       ~870
+  documentation-management       ~150      ~1.1k
+  engineering-planning           ~140        ~2k
+  failure-recovery               ~150      ~1.4k
+  multi-agent-execution          ~150      ~1.4k
+  plan                            ~90      ~1.1k
+  quality-assurance              ~140      ~1.3k
+  release                         ~90      ~1.1k
+  release-management             ~140      ~1.3k
+  repository-intelligence        ~150      ~1.2k
+  requirement-intelligence       ~150      ~1.5k
+  review                          ~90      ~1.2k
+  run                             ~70      ~1.1k
+  security-assessment            ~170      ~1.1k
+  test-strategy                  ~150      ~1.1k
+  verify                          ~70      ~1.1k
+  architecture-analyst           ~140       ~890
+  backend-engineer               ~140       ~980
+  code-reviewer                  ~120        ~1k
+  frontend-engineer              ~120       ~980
+  qa-engineer                    ~120      ~1.1k
+  release-engineer               ~150      ~1.2k
+  repository-analyst             ~130      ~1.1k
+  requirement-analyst            ~120      ~1.1k
+  security-engineer              ~140        ~1k
+
+  On-invoke cost is paid each time a skill or agent fires.
+  Token counts are estimates and may differ from actual usage.

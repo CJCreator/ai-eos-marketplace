@@ -1,0 +1,60 @@
+import { approvalStatus } from '../lib/approvals.mjs';
+import { loadConfig } from '../lib/config.mjs';
+import { RuleError, UsageError } from '../lib/errors.mjs';
+import { addLock, loadLocks, removeLock } from '../lib/locks.mjs';
+import { loadPlan, taskById } from '../lib/plan.mjs';
+import { syncApprovalState } from '../lib/preconditions.mjs';
+import { loadState, setTaskState, setWorkflowState, taskState } from '../lib/state.mjs';
+
+const RUNNABLE_WORKFLOW = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
+const LOCKABLE_TASK = ['PENDING', 'READY', 'FAILED', 'REPORTED', 'VERIFIED'];
+
+export async function run({ root, args, out }) {
+  const [sub, taskId] = args;
+  if (sub === 'list') {
+    const { locks } = loadLocks(root);
+    out.print(locks.map((l) => `${l.task_id} ${l.agent_type} ${l.agent_id ? `bound ${l.agent_id}` : 'unclaimed'} owns ${l.files_owned.join(', ')}`).join('\n') || 'no active locks', { locks });
+    return 0;
+  }
+  if (!taskId || !['acquire', 'release'].includes(sub)) throw new UsageError('Usage: aieos lock acquire|release <TASK> · aieos lock list');
+  const { plan } = loadPlan(root);
+  const task = taskById(plan, taskId);
+  if (!task) throw new RuleError(`Unknown task ${taskId}`);
+
+  if (sub === 'release') {
+    const removed = removeLock(root, taskId);
+    const state = loadState(root);
+    if (removed && taskState(state, taskId) === 'IN_PROGRESS') {
+      setTaskState(root, taskId, 'READY', { actor: 'orchestrator', reason: 'lock released without a report' });
+    }
+    out.print(removed ? `Released ${taskId}` : `${taskId} was not locked`, { ok: true, removed });
+    return 0;
+  }
+
+  syncApprovalState(root);
+  const { config } = loadConfig(root);
+  const state = loadState(root);
+  const unmet = [];
+  if (!RUNNABLE_WORKFLOW.includes(state.state)) unmet.push(`Workflow is ${state.state}; tasks run only in ${RUNNABLE_WORKFLOW.join(', ')}`);
+  if (config.require_plan_approval) {
+    const approval = approvalStatus(root, 'plan');
+    if (!approval.valid) unmet.push(`Plan approval: ${approval.reason}`);
+  }
+  const current = taskState(state, taskId);
+  if (!LOCKABLE_TASK.includes(current)) unmet.push(`${taskId} is ${current}`);
+  for (const dep of task.depends_on) {
+    const s = taskState(state, dep);
+    if (s !== 'VERIFIED') unmet.push(`Dependency ${dep} is ${s}, not VERIFIED`);
+  }
+  if (unmet.length) throw new RuleError(`Cannot start ${taskId}`, unmet);
+  let lock;
+  try {
+    lock = addLock(root, task);
+  } catch (err) {
+    throw new RuleError(err.message);
+  }
+  setTaskState(root, taskId, 'IN_PROGRESS', { actor: 'orchestrator', reason: 'lock acquired' });
+  if (state.state === 'READY') setWorkflowState(root, 'IN_PROGRESS', { actor: 'orchestrator', reason: `${taskId} dispatched` });
+  out.print(`Locked ${taskId} for ${lock.agent_type}: ${lock.files_owned.join(', ')}`, { ok: true, lock });
+  return 0;
+}

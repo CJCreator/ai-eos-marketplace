@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "plan_id": "PLAN-001",
+  "summary": "Health endpoint (backend) and status badge (frontend), independent by contract",
+  "tasks": [
+    {
+      "task_id": "BE-001",
+      "requirement_ids": ["REQ-001"],
+      "title": "Add GET /api/health",
+      "description": "Add GET /api/health to src/server/app.js returning 200 and { status: 'ok', version } where version is read from package.json. Add a contract test in test/api-health.test.js.",
+      "agent": "backend-engineer",
+      "priority": "high",
+      "depends_on": [],
+      "files_owned": ["src/server/**", "test/api*.test.js"],
+      "files_read": ["package.json", "test/api.test.js"],
+      "acceptance_criteria": ["GET /api/health returns 200 with status ok and the package.json version"],
+      "validation": [{ "check_id": "CHK-NODE-UNIT", "name": "node unit tests", "command": "npm test", "category": "unit" }],
+      "expected_outputs": ["health route", "contract test"],
+      "complexity": "S",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "FE-001",
+      "requirement_ids": ["REQ-002"],
+      "title": "Add accessible status badge renderer",
+      "description": "Add renderStatusBadge(ok) to src/frontend/render.js returning a span with role=\"status\" reading 'Service: ok' or 'Service: unavailable'. Add tests in test/render-badge.test.js. Do not change the server.",
+      "agent": "frontend-engineer",
+      "priority": "medium",
+      "depends_on": [],
+      "files_owned": ["src/frontend/**", "public/**", "test/render*.test.js"],
+      "files_read": ["test/render.test.js"],
+      "acceptance_criteria": ["Badge reads Service: ok with role=status when healthy", "Badge reads Service: unavailable otherwise"],
+      "validation": [{ "check_id": "CHK-NODE-UNIT", "name": "node unit tests", "command": "npm test", "category": "unit" }],
+      "expected_outputs": ["badge renderer", "unit tests"],
+      "complexity": "S",
+      "status": "PENDING"
+    }
+  ]
+}

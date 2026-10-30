@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ai-eos/evidence.schema.json",
+  "title": "AI-EOS evidence record (engineering/.ai-eos/evidence/EV-NNNN.json)",
+  "description": "Written only by `aieos check run` (PASS/FAIL from a real exit code) or `aieos check record` (SKIPPED/NOT APPLICABLE/BLOCKED with a reason). Write-protected against agents.",
+  "type": "object",
+  "required": [
+    "evidence_id", "check_id", "name", "category", "requirement_ids", "task_ids", "command", "cwd",
+    "verdict", "exit_code", "timed_out", "actual_result", "failure_details", "log_path", "log_sha256",
+    "started_at", "finished_at", "duration_ms", "recorded_by"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "evidence_id": { "type": "string", "pattern": "^EV-[0-9]{4,}$" },
+    "check_id": { "type": "string", "pattern": "^CHK-[A-Z0-9][A-Z0-9-]{1,40}$" },
+    "name": { "type": "string", "minLength": 1 },
+    "category": {
+      "enum": ["build", "lint", "typecheck", "unit", "integration", "e2e", "regression", "security", "dependency", "accessibility", "performance", "documentation", "other"]
+    },
+    "requirement_ids": { "type": "array", "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" } },
+    "task_ids": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,}$" } },
+    "command": { "type": ["string", "null"] },
+    "cwd": { "type": "string" },
+    "verdict": { "enum": ["PASS", "FAIL", "BLOCKED", "SKIPPED", "NOT APPLICABLE"] },
+    "exit_code": { "type": ["integer", "null"] },
+    "timed_out": { "type": "boolean" },
+    "actual_result": { "type": "string" },
+    "failure_details": { "type": ["string", "null"] },
+    "reason": { "type": "string", "minLength": 5 },
+    "log_path": { "type": ["string", "null"] },
+    "log_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "recorded_by": { "enum": ["aieos check run", "aieos check record"] },
+    "recovery_id": { "type": ["string", "null"], "pattern": "^REC-[0-9]{3,}$" },
+    "attempt": { "type": ["integer", "null"], "minimum": 1 },
+    "tree_fingerprint": { "type": ["string", "null"] }
+  }
+}

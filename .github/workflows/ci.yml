@@ -1,0 +1,43 @@
+name: ai-eos-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  self-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [18, 22]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure git identity for fixture repositories
+        run: |
+          git config --global user.name "ai-eos-ci"
+          git config --global user.email "ci@example.com"
+      - name: Unit, hook, structure and integration tests
+        run: node tests/run-all.mjs unit hooks structure integration
+
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Claude Code CLI
+        run: npm install -g @anthropic-ai/claude-code@2.1.314
+      - name: Validate plugin and marketplace manifests
+        run: |
+          claude plugin validate ./plugins/ai-eos --strict
+          claude plugin validate . --strict

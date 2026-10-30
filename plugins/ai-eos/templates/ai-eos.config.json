@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "require_plan_approval": true,
+  "max_recovery_attempts": 3,
+  "max_parallel_agents": 3,
+  "regulated": false,
+  "mandatory_categories": ["build", "lint", "typecheck", "unit"],
+  "checks": [],
+  "guards": {
+    "extra_protected_paths": [],
+    "extra_secret_paths": [],
+    "extra_sensitive_paths": [],
+    "exempt_paths": [],
+    "extra_blocked_commands": [],
+    "extra_sensitive_commands": [],
+    "extra_deploy_commands": [],
+    "allow_commands": [],
+    "protected_branches": []
+  },
+  "format": { "enabled": false, "commands": {}, "timeout_s": 15 },
+  "syntax_checks": true,
+  "deploy": { "commands": [], "post_deploy_checks": [] }
+}

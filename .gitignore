@@ -1,0 +1,9 @@
+node_modules/
+*.tmp
+*.log
+!tests/fixtures/**/*.log
+.DS_Store
+Thumbs.db
+# local test output
+tests/.tmp/
+tests/e2e/results/

@@ -1,0 +1,78 @@
+---
+name: engineering-planning
+description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Builds the executable, approvable plan by mapping requirements to tasks with IDs, agents, dependencies, file ownership, acceptance criteria, validation commands, outputs and complexity in tasks.json and plan.md, validated by `aieos plan check`. Used by /ai-eos:plan (Stage 2).
+user-invocable: false
+---
+
+# Engineering planning (Stage 2)
+
+`aieos` below means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`. **Role:** orchestrator (main session) only.
+
+## Objective
+
+Turn approved requirements into a dependency-ordered set of small tasks that specialized agents can execute in
+parallel without touching the same files, each with objective validation.
+
+## Required inputs
+
+- `engineering/requirements.md` (active requirements), `repo-analysis.md`, `architecture.md`, `risks.md`.
+- `engineering/ai-eos.config.json` (mandatory categories, existing checks) and `aieos detect` candidate checks.
+- Existing `engineering/.ai-eos/tasks.json`, if re-planning (keep IDs of unchanged tasks).
+
+## Execution workflow
+
+1. **Scope.** `aieos plan check` requires every *active* requirement (status not `deferred`/`rejected`) to be covered
+   by a task. To scope the plan, set out-of-scope or unresolved requirements to `Status | deferred` **with the
+   developer's agreement**, and list them as out of scope in `plan.md`.
+2. **Decompose** per [references/task-decomposition.md](references/task-decomposition.md): one agent, one
+   coherent change, complexity ≤ L. Plan task ID prefixes: `BE-`, `FE-`, `QA-`, `REL-`, `DOC-` (never the prefixes
+   reserved for ad-hoc dispatches: `REQAN-`, `REPO-`, `ARCHAN-`, `ARCHREV-`, `REVIEW-`, `SEC-`, `QAREV-`, `RELNOTE-`).
+3. **Ownership.** Give each implementation task root-anchored `files_owned` globs covering exactly the files it will
+   create or change, including its tests and the docs it must update. Tasks in the same wave must not overlap.
+   Shared files (routers, registries, `package.json`) belong to one task; others depend on it.
+4. **Dependencies.** `depends_on` only for real ordering needs (interfaces, shared files, data).
+5. **Validation.** Each task lists checks that prove its acceptance criteria: `{ check_id, name, command, category }`
+   with real project commands. Prefer **task-scoped commands** (e.g. `node --test test/api-health.test.js`) with
+   distinct check IDs, so one task's check does not run another task's half-finished work. The same `check_id`
+   must use the same command everywhere. Acceptance criteria that cannot be automated go in
+   `validation_waiver` (≥ 10 characters describing the manual verification), never into `validation`.
+6. **Project-wide gates.** For each mandatory category (`config.mandatory_categories`) that **applies**, register
+   one real check: `aieos check add <ID> --name … --command … --category … --mandatory` (skip IDs already listed by
+   `aieos check list`). Also register `aieos check add CHK-SECRETS --name "secret scan" --command "aieos scan secrets
+   --fail-on-findings" --category security --mandatory`. Do **not** register a check for a category that does not
+   apply (e.g. typecheck for plain JavaScript), and never register placeholder commands such as `echo` or `true`.
+   Note the category in plan.md's Test strategy; it is recorded as NOT APPLICABLE at verification.
+   Post-deployment smoke checks are added **without** `--mandatory` (they cannot pass before deployment).
+7. **Baseline.** Run each registered check once (`aieos check run <ID>`). For a pre-existing failure: plan a fix task,
+   record it in `risks.md`, and `aieos recovery open --check <ID> --category <c> --note "baseline failure; fix planned
+   in <TASK>"`. Do not re-run that check until the fix task reports.
+8. **Releases.** If the work will be released, include a `release-engineer` task (`REL-NNN`) owning version files and
+   `CHANGELOG.md` (P2 for manifests), so the bump is verified with everything else.
+9. **P2 work.** Mark tasks touching migrations, dependencies, auth/security or CI with `"permission_level": "P2"`.
+10. **Write** `engineering/.ai-eos/tasks.json` (schema `task.schema.json`, every task `status: "PENDING"`) and the
+    narrative sections of `engineering/plan.md` (Scope, Approach, Test strategy, Risks). Never edit generated sections.
+11. **Validate.** `aieos plan check`. Fix every error; review warnings about serialized tasks.
+
+## Rules and constraints
+
+- Never plan work that is not traceable to a requirement. Discovered necessities become requirements first (ask).
+- Tasks never own `.env*`, keys, `.git/**`, `engineering/.ai-eos/**`, `engineering/checks.md` or `engineering/recovery-log.md`.
+- Read-only agents (analysts, security engineer, code reviewer) own nothing outside `engineering/`.
+- Acceptance criteria are copied or refined from requirements, never weakened.
+- After approval the plan is frozen. Any edit invalidates approval and needs `/ai-eos:plan approve` again.
+
+## Expected outputs
+
+- `engineering/.ai-eos/tasks.json` and `engineering/plan.md` (tasks and waves rendered by `aieos plan check`).
+- Registered project-wide checks in `ai-eos.config.json` and baseline evidence.
+
+## Validation requirements
+
+- `aieos plan check` exits 0: dependencies exist and are acyclic, requirements exist and are covered, ownership is
+  present and non-overlapping within waves, and every task has validation or a waiver.
+
+## Failure handling
+
+- Requirement too ambiguous to plan: ask; if it stays open, defer it with the developer's agreement.
+- Unavoidable shared file: assign it to one task and make the others depend on it.
+- Plan check errors you cannot resolve: present them to the developer with options.

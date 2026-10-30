@@ -1,0 +1,86 @@
+# Task decomposition guide
+
+## Sizing
+
+| Complexity | Typical scope |
+|---|---|
+| XS | One function or config value plus a test |
+| S | One endpoint/component plus tests |
+| M | A feature slice across 3–6 files in one layer |
+| L | A cross-cutting change in one layer; consider splitting |
+| XL | Too big. Split it. |
+
+## Agent assignment
+
+| Work | Agent |
+|---|---|
+| UI components, client state, styling, accessibility, frontend tests | `frontend-engineer` |
+| APIs, business logic, data access, validation, auth, backend tests | `backend-engineer` |
+| Cross-cutting test suites, E2E, regression packs, test infrastructure | `qa-engineer` |
+| Version files, CHANGELOG, release scripts | `release-engineer` |
+| Analysis/review deliverables (no code) | analysts, `security-engineer`, `code-reviewer` |
+
+## Ownership patterns (root-anchored globs)
+
+- Backend feature: `["src/server/health/**", "test/server/health*.test.js"]`
+- Frontend feature: `["src/frontend/components/StatusBadge*", "test/frontend/status-badge*.test.js"]`
+- Shared router file owned by one task: `["src/server/routes.js"]`; other backend tasks depend on it.
+- Avoid `src/**` unless the task truly spans everything (it serializes every other task).
+
+## Example tasks.json
+
+```json
+{
+  "schema_version": 1,
+  "plan_id": "PLAN-001",
+  "summary": "Health endpoint and status badge (OPS-42)",
+  "tasks": [
+    {
+      "task_id": "BE-001",
+      "requirement_ids": ["REQ-001"],
+      "title": "Add GET /api/health",
+      "description": "Return { status: 'ok', version } using the package.json version read at startup.",
+      "agent": "backend-engineer",
+      "priority": "high",
+      "depends_on": [],
+      "files_owned": ["src/server/**", "test/api*.test.js"],
+      "files_read": ["package.json"],
+      "acceptance_criteria": ["GET /api/health returns 200 and { status: 'ok', version: <package.json version> }"],
+      "validation": [{ "check_id": "CHK-BE-001-UNIT", "name": "health contract tests", "command": "node --test test/api-health.test.js", "category": "unit" }],
+      "expected_outputs": ["route handler", "contract test"],
+      "complexity": "S",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "FE-001",
+      "requirement_ids": ["REQ-002"],
+      "title": "Status badge",
+      "description": "Render 'Service: ok' / 'Service: unavailable' with role=status from /api/health.",
+      "agent": "frontend-engineer",
+      "priority": "medium",
+      "depends_on": [],
+      "files_owned": ["src/frontend/**", "public/**", "test/render*.test.js"],
+      "acceptance_criteria": ["Badge shows Service: ok when /api/health returns ok", "Badge has role=status"],
+      "validation": [{ "check_id": "CHK-FE-001-UNIT", "name": "badge tests", "command": "node --test test/render-badge.test.js", "category": "unit" }],
+      "expected_outputs": ["badge renderer", "unit tests"],
+      "complexity": "S",
+      "status": "PENDING"
+    }
+  ]
+}
+```
+
+`FE-001` does not depend on `BE-001`: it is built and tested against the agreed contract. That lets both run in
+wave 1. If the frontend needed the backend running for its tests, it would depend on `BE-001`.
+
+Each task's check runs only its own tests, so one task's result never depends on another agent's unfinished work.
+The full suite (`npm test`) is a project-wide mandatory check (`CHK-NODE-UNIT`) run during integration and
+verification.
+
+## Task ID prefixes
+
+| Plan tasks | Reserved for ad-hoc dispatches (never in tasks.json) |
+|---|---|
+| `BE-`, `FE-`, `QA-`, `REL-`, `DOC-` | `REQAN-`, `REPO-`, `ARCHAN-`, `ARCHREV-`, `REVIEW-`, `SEC-`, `QAREV-`, `RELNOTE-` |
+
+For ad-hoc dispatches, NNN is the next number not yet present in `engineering/.ai-eos/reports/`.

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "plan_id": "PLAN-001",
+  "summary": "Maintain the bulk pricing rule",
+  "tasks": [
+    {
+      "task_id": "BE-001",
+      "requirement_ids": ["REQ-001"],
+      "title": "Bulk pricing rule",
+      "description": "Keep inventory/core.py line_total applying exactly a 10% discount for 10 or more units, with tests in tests/.",
+      "agent": "backend-engineer",
+      "priority": "high",
+      "depends_on": [],
+      "files_owned": ["inventory/**", "tests/**"],
+      "acceptance_criteria": ["10 units at 2.50 total 22.50", "9 units at 2.50 total 22.50"],
+      "validation": [{ "check_id": "CHK-PY-UNIT", "name": "python unit tests", "command": "{{PY}} -m unittest discover -s tests -t . -v", "category": "unit" }],
+      "expected_outputs": ["pricing code", "unit tests"],
+      "complexity": "S",
+      "status": "PENDING"
+    }
+  ]
+}

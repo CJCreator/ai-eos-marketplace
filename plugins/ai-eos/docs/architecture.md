@@ -1,0 +1,83 @@
+# Architecture
+
+## Principles
+
+1. **The main session orchestrates.** Command skills turn the main Claude Code session into the orchestrator.
+   Orchestration is never delegated to a subagent (agents have no `Agent` tool).
+2. **The model reasons, the engine decides.** Anything that must not be fabricated or bypassed is computed by
+   `scripts/aieos.mjs` and enforced by hooks:
+
+   | Concern | Decided by |
+   |---|---|
+   | Check verdict | `aieos check run`: real exit code, redacted log, SHA-256 |
+   | Plan validity | `aieos plan check`: schema, DAG, requirement coverage, ownership overlap |
+   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:plan approve` / `/ai-eos:release approve` |
+   | Task verified | `aieos task done`: valid report + fresh PASS evidence for its validation checks |
+   | Retry limit | `aieos` recovery engine (≤ 3 attempts, refuses unchanged retries) |
+   | Completion | `aieos gate --complete` (+ Stop hook) |
+   | Concurrent edits | locks + PreToolUse ownership check |
+   | Destructive/secret operations | PreToolUse guards (+ your permissions/sandbox) |
+
+3. **Artifacts in the repository.** `engineering/*.md` for people, `engineering/.ai-eos/*.json` for the engine,
+   all versioned with the code.
+
+## Components
+
+| Component | Location | Role |
+|---|---|---|
+| Command skills (6) | `skills/{analyze,plan,run,verify,review,release}` | Developer entry points; orchestration playbooks |
+| Procedure skills (12) | `skills/<procedure>` | Reusable stage procedures loaded on demand |
+| Agents (9) | `agents/*.md` | Focused workers with least-privilege tools |
+| Engine | `scripts/aieos.mjs`, `scripts/cmd/*`, `scripts/lib/*` | State machine, plans, locks, checks, recovery, gates, trace |
+| Hooks | `hooks/hooks.json`, `hooks/scripts/*` | Guards, report capture, approvals, checkpoints, context |
+| Schemas | `schemas/*.schema.json` | task, agent-report, evidence, workflow-state, approval, config |
+| Templates | `templates/` | engineering artifacts, config, settings, task packet |
+
+## Workspace layout (per project)
+
+```
+engineering/
+  requirements.md  repo-analysis.md  architecture.md  plan.md  progress.md  checks.md
+  review-report.md  recovery-log.md  decisions.md  risks.md  release-notes.md
+  ai-eos.config.json            committed team configuration
+  .ai-eos/
+    state.json                  workflow + task states, append-only history
+    tasks.json                  the plan (frozen after approval)
+    approvals.json              approvals (hook-written, protected)
+    locks.json                  running tasks: ownership + agent binding
+    reports/<TASK>.json         captured agent reports (+ history/)
+    evidence/EV-NNNN.json       evidence records (protected) and logs/EV-NNNN.log
+    recovery.json findings.json touched.json
+    checkpoints/                PreCompact snapshots (git-ignored)
+```
+
+Generated Markdown lives between `<!-- ai-eos:begin X -->` / `<!-- ai-eos:end X -->` markers. Everything outside
+them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` are append-only.
+
+## Execution model
+
+1. `/ai-eos:run` asks the engine for dispatchable tasks (dependencies verified, ownership disjoint within the wave,
+   ≤ `max_parallel_agents`).
+2. For each, the orchestrator acquires a lock and renders a **task packet** (task, ownership, acceptance criteria,
+   validation commands, report contract, claim command).
+3. Agents are launched together. Each agent's first action is `aieos claim <TASK>`. The PreToolUse hook sees the
+   agent's `agent_id` on that call and binds the instance to the task. From then on, every Write/Edit by that
+   instance is checked against the task's globs.
+4. When an agent stops, the SubagentStop hook extracts the JSON report, validates it (sending the agent back once if
+   invalid), stores it, moves the task to `REPORTED`, and releases the lock.
+5. The orchestrator reviews the diff, runs the task's checks, and `aieos task done` verifies it with fresh evidence.
+
+## Traceability
+
+`aieos trace` joins `requirements.md` (REQ IDs), `tasks.json` (requirement_ids, agent, validation), captured reports
+(files), and evidence (verdicts) into the matrix in `progress.md`, and lists gaps (requirements without tasks, tasks
+without checks).
+
+## Extensibility
+
+- **Integrations (GitHub, Jira, GitLab, CI):** opt-in MCP configurations in `integrations/mcp/`. The engine's JSON
+  artifacts and `aieos … --json` output are the integration surface for CI and dashboards.
+- **More agents/skills:** add `agents/<name>.md` / `skills/<name>/SKILL.md`. New implementation agents must be added to
+  `scripts/lib/agents.mjs` and `task.schema.json` so ownership enforcement applies.
+- **Stack-specific add-ons:** separate plugins in the same marketplace (for example `ai-eos-flutter`) contributing skills.
+- Deferred to later versions: per-agent git worktree isolation, signed approvals, metrics dashboards.

@@ -1,0 +1,97 @@
+{
+  "extraKnownMarketplaces": {
+    "ai-eos-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "your-org/ai-eos-marketplace",
+        "ref": "v1.0.0"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "ai-eos@ai-eos-marketplace": true
+  },
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./**/.env)",
+      "Read(./**/*.pem)",
+      "Read(./**/*.key)",
+      "Read(./**/*.p12)",
+      "Read(./**/*.pfx)",
+      "Read(./**/id_rsa*)",
+      "Read(./**/*.tfstate)",
+      "Read(./**/*.tfvars)",
+      "Edit(./engineering/.ai-eos/approvals.json)",
+      "Edit(./engineering/.ai-eos/evidence/**)",
+      "Edit(./.git/**)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -rf ~*)",
+      "Bash(terraform destroy *)",
+      "Bash(kubectl delete *)",
+      "PowerShell(git push --force *)",
+      "PowerShell(git push -f *)",
+      "PowerShell(rm -rf /*)",
+      "PowerShell(rm -rf ~*)",
+      "PowerShell(terraform destroy *)",
+      "PowerShell(kubectl delete *)",
+      "PowerShell(Get-Content .env*)",
+      "PowerShell(Remove-Item -Recurse -Force C:\\*)"
+    ],
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git reset --hard *)",
+      "Bash(git clean *)",
+      "Bash(npm publish *)",
+      "Bash(docker push *)",
+      "Bash(terraform apply *)",
+      "Bash(kubectl *)",
+      "Bash(helm *)",
+      "Edit(./.github/workflows/**)",
+      "Edit(./.claude/**)",
+      "Edit(./engineering/ai-eos.config.json)",
+      "PowerShell(git push *)",
+      "PowerShell(git reset --hard *)",
+      "PowerShell(git clean *)",
+      "PowerShell(npm publish *)",
+      "PowerShell(docker push *)",
+      "PowerShell(terraform apply *)",
+      "PowerShell(kubectl *)",
+      "PowerShell(helm *)"
+    ],
+    "allow": []
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true,
+    "filesystem": {
+      "denyRead": [
+        "~/.ssh",
+        "~/.aws",
+        "~/.config/gcloud",
+        "~/.azure",
+        "~/.kube",
+        "~/.docker/config.json"
+      ]
+    },
+    "network": {
+      "allowedDomains": [
+        "registry.npmjs.org",
+        "registry.yarnpkg.com",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "repo.maven.apache.org",
+        "api.nuget.org",
+        "proxy.golang.org",
+        "packagist.org",
+        "pub.dev",
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com"
+      ]
+    }
+  }
+}

@@ -70,6 +70,12 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
   }
   if (copyInto(ws.config, path.join(dir, 'ai-eos.config.json'))) copied.push('ai-eos.config.json');
   if (copyInto(ws.dot, path.join(dir, '.ai-eos'))) copied.push('.ai-eos/');
+  // Agents' scratch notes belong to the workflow they were written in.
+  const notes = path.join(ws.eng, 'notes');
+  if (copyInto(notes, path.join(dir, 'notes'))) {
+    copied.push('notes/');
+    try { fs.rmSync(notes, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
   atomicWriteJson(path.join(dir, 'archive.json'), {
     workflow_id: id, archived_at: nowIso(), final_state: state.state, reason,
     tasks: Object.fromEntries(Object.entries(state.tasks || {}).map(([k, v]) => [k, v.state])),

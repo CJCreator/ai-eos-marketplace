@@ -138,8 +138,11 @@ describe('unattended workflow on node-web (approval not required)', () => {
     st.state = 'COMPLETED';
     st.tasks['FE-001'] = { state: 'VERIFIED', updated_at: new Date().toISOString(), history: [] };
     fs.writeFileSync(abs('engineering/.ai-eos/state.json'), JSON.stringify(st, null, 2));
+    write(dir, 'engineering/notes/be-001.md', 'scratch notes from the agent');
     const r = aieos(dir, ['archive', '--json']);
     assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.ok(fs.existsSync(abs(`${r.json.archive_dir}/notes/be-001.md`)), 'agent notes archived');
+    assert.ok(!fs.existsSync(abs('engineering/notes/be-001.md')), 'and removed from the live workspace');
     assert.deepEqual(r.json.implemented.sort(), ['REQ-001', 'REQ-002']);
     assert.ok(fs.existsSync(abs(`${r.json.archive_dir}/.ai-eos/reports/BE-001.json`)), 'reports archived');
     assert.ok(fs.existsSync(abs(`${r.json.archive_dir}/plan.md`)));

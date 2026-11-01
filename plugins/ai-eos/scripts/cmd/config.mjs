@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../lib/config.mjs';
 import { spawnSync } from 'node:child_process';
@@ -76,14 +77,28 @@ export async function run({ root, args, flags = {}, out }) {
     const added = Object.fromEntries(['allow', 'ask', 'deny'].map((k) => [k, merged.permissions[k].length - (current.permissions?.[k]?.length || 0)]));
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${JSON.stringify(merged, null, 2)}\n`);
-    out.print(
-      `Merged AI-EOS permissions into ${file}: +${added.allow} allow, +${added.ask} ask, +${added.deny} deny rules. ` +
-      'Restart Claude Code (or /permissions) to apply.',
-      { ok: true, file, added },
-    );
+    const lines = [`Merged AI-EOS permissions into ${file}: +${added.allow} allow, +${added.ask} ask, +${added.deny} deny rules.`];
+    let userFile = null;
+    if (flags.auto) {
+      // Auto mode is honored only from user settings (project settings cannot set defaultMode to auto).
+      userFile = path.join(os.homedir(), '.claude', 'settings.json');
+      let user = {};
+      if (fs.existsSync(userFile)) {
+        try { user = JSON.parse(fs.readFileSync(userFile, 'utf8')); } catch (err) {
+          out.print(`${userFile} is not valid JSON (${err.message}); fix it first. Project settings were written; auto mode was not set.`, { ok: false, file, userFile });
+          return 1;
+        }
+      }
+      user.permissions = { ...(user.permissions || {}), defaultMode: 'auto' };
+      fs.mkdirSync(path.dirname(userFile), { recursive: true });
+      fs.writeFileSync(userFile, `${JSON.stringify(user, null, 2)}\n`);
+      lines.push(`Set permissions.defaultMode = "auto" in ${userFile} (auto mode needs Claude Code 2.1.283+ and a supported model).`);
+    }
+    lines.push('Restart Claude Code (or /permissions) to apply.');
+    out.print(lines.join(' '), { ok: true, file, added, user_file: userFile });
     return 0;
   }
-  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--base <ref>]] | aieos config settings-template | aieos config install-settings [--local]');
+  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--base <ref>]] | aieos config settings-template | aieos config install-settings [--local] [--auto]');
 }
 
 /** Union of permission rules; marketplace/plugin/sandbox entries added only where absent. */

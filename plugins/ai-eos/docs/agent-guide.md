@@ -8,7 +8,9 @@ permission modes; least privilege comes from their `tools` list plus the plugin'
 ## Model routing
 
 Each dispatch runs on the model suited to the work, not on your session's model. The engine decides
-(`scripts/lib/models.mjs`), so the choice is deterministic; the orchestrator passes it as the Agent tool's `model`.
+(`scripts/lib/models.mjs`), so the choice is deterministic; the orchestrator passes it as the Agent tool's `model`
+on every dispatch. Agent files declare `model: inherit`, so a dispatch without an explicit model (routing disabled)
+really runs on your session's model.
 
 | Work | Model | Why |
 |---|---|---|
@@ -39,7 +41,8 @@ changed lines with no sensitive (P2) file → reviewers run on `review_small_mod
 above. `regulated` keeps code and security review on opus.
 
 Values: `haiku`, `sonnet`, `opus`, `fable`, `inherit` (session model) or a full model ID. An `agents` entry wins over
-complexity routing. `"enabled": false` makes every agent use your session model, as before 1.2.0.
+complexity routing. `"enabled": false` makes every agent use your session model. A dispatch after an invalid report
+or a `failed` report steps up one model, like a failed correction.
 
 ## Responsibility matrix
 
@@ -51,7 +54,7 @@ complexity routing. `"enabled": false` makes every agent use your session model,
 | frontend-engineer | 3 | Read, Grep, Glob, Edit, Write, Bash | claimed task files (+ `engineering/*.md` notes) | test-strategy | edit outside ownership; bypass design system |
 | backend-engineer | 3 | Read, Grep, Glob, Edit, Write, Bash | claimed task files | test-strategy, security-assessment | unapproved P2 changes |
 | qa-engineer | 3, 5 | Read, Grep, Glob, Edit, Write, Bash | claimed test files | test-strategy, quality-assurance | report proposed tests as executed |
-| security-engineer | 4, 5 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**` | security-assessment | print secrets; claim compliance |
+| security-engineer | 4, 5 | Read, Grep, Glob, Bash | findings only | security-assessment | print secrets; claim compliance |
 | code-reviewer | 4 | Read, Grep, Glob, Bash | nothing | code-review | approve unread code |
 | release-engineer | 8 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**`, claimed version files | release-management, documentation-management | deploy |
 

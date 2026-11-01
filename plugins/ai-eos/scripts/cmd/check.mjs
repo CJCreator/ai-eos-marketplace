@@ -69,7 +69,15 @@ export async function run({ root, args, flags, out }) {
     const { config } = loadConfig(root);
     const limit = flags.serial ? 1 : Math.max(1, Number(config.parallel_checks) || 1);
     const t0 = Date.now();
-    const results = await runPool([...new Set(ids)], limit, (id) => runChild(root, id, Boolean(flags['if-stale'])));
+    // Checks marked serial (they write shared outputs such as a build directory) run one at a time
+    // after the parallel batch, so they never overlap with anything.
+    const unique = [...new Set(ids)];
+    const parallelIds = unique.filter((id) => !catalog.get(id).serial);
+    const serialIds = unique.filter((id) => catalog.get(id).serial);
+    const results = [
+      ...await runPool(parallelIds, limit, (id) => runChild(root, id, Boolean(flags['if-stale']))),
+      ...await runPool(serialIds, 1, (id) => runChild(root, id, Boolean(flags['if-stale']))),
+    ];
     const lines = results.map((r) => {
       const e = r.json?.evidence;
       if (!e) return `✗ ${r.id} ERROR — ${r.json?.error || (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ')}`;
@@ -79,7 +87,7 @@ export async function run({ root, args, flags, out }) {
       return head + fail + rec;
     });
     const ok = results.every((r) => r.json?.evidence?.verdict === 'PASS');
-    out.print(`${lines.join('\n')}\n${ok ? 'All PASS' : 'NOT ALL PASS'} (${results.length} checks, ${limit > 1 ? `up to ${limit} in parallel` : 'serial'}, ${Math.round((Date.now() - t0) / 100) / 10}s)`, {
+    out.print(`${lines.join('\n')}\n${ok ? 'All PASS' : 'NOT ALL PASS'} (${results.length} checks, ${limit > 1 ? `up to ${limit} in parallel` : 'serial'}${serialIds.length ? `, ${serialIds.length} serial` : ''}, ${Math.round((Date.now() - t0) / 100) / 10}s)`, {
       ok, results: results.map((r) => ({ check_id: r.id, verdict: r.json?.evidence?.verdict ?? 'ERROR', evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
     });
     return ok ? 0 : 1;
@@ -112,8 +120,9 @@ export async function run({ root, args, flags, out }) {
     };
     if (flags.req) entry.requirement_ids = String(flags.req).split(',').map((s) => s.trim()).filter(Boolean);
     if (flags.timeout) entry.timeout_s = Number(flags.timeout);
+    if (flags.serial === true || flags.serial === 'true') entry.serial = true;
     const errors = validateWith('config', { schema_version: 1, checks: [entry] });
-    if (errors.length) throw new UsageError(`Invalid check: ${errors.join('; ')}\nUsage: aieos check add <CHK-ID> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,REQ-002] [--timeout <s>]`);
+    if (errors.length) throw new UsageError(`Invalid check: ${errors.join('; ')}\nUsage: aieos check add <CHK-ID> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,REQ-002] [--timeout <s>] [--serial]`);
     updateJson(workspace(root).config, { schema_version: 1 }, (config) => {
       config.checks = config.checks || [];
       if (config.checks.some((c) => c.check_id === entry.check_id)) {

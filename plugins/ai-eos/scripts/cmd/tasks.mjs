@@ -36,7 +36,7 @@ export async function run({ root, args, out }) {
     const recovery = loadRecovery(root);
     const models = Object.fromEntries(dispatchable.map((id) => {
       const task = taskById(check.plan, id);
-      return [id, resolveModel(config, { agent: task?.agent, task, recoveryLevel: recoveryLevel(recovery, id) })];
+      return [id, resolveModel(config, { agent: task?.agent, task, recoveryLevel: recoveryLevel(recovery, id, state) })];
     }));
     const routing = dispatchable.map((id) => `${id}→${models[id].model}`).join(', ');
     out.print(

@@ -39,7 +39,8 @@ protocol exactly:
    `AIEOS check run-many <CHK>... --if-stale` (parallel; each check once even if several tasks share it), then
    `AIEOS task done <TASK>` for each. Running checks while other agents are still editing produces stale or misleading evidence.
    Failures follow the **failure-recovery** skill. Blocked agents: resolve their blockers with the developer or re-plan.
-5. Loop until every task is `VERIFIED` or explicitly blocked.
+5. Loop until every task is `VERIFIED` or explicitly blocked. A lock that `AIEOS lock list` marks `STALE` belongs to an
+   agent that ended without a report: `AIEOS lock release --stale`, re-dispatch once, then treat a repeat as blocked.
 
 ## Integrate
 

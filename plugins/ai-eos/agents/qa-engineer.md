@@ -2,7 +2,7 @@
 name: qa-engineer
 description: AI-EOS quality agent. Designs the test strategy, writes unit/integration/E2E/regression tests within its claimed task's test ownership, executes them, and reports actual results with evidence, clearly separating executed tests from proposed ones. Dispatched by /ai-eos:run for QA tasks and by /ai-eos:verify for coverage assessment.
 tools: Read, Grep, Glob, Edit, Write, Bash
-model: sonnet
+model: inherit
 color: orange
 maxTurns: 80
 skills:

@@ -17,6 +17,8 @@ const PLUGIN = path.join(REPO, 'plugins', 'ai-eos');
 const AIEOS = path.join(PLUGIN, 'scripts', 'aieos.mjs');
 const args = process.argv.slice(2);
 const MODEL = args.includes('--model') ? args[args.indexOf('--model') + 1] : 'sonnet';
+// Permission mode for runs without pre-approved tools (scenario P): default, or auto to exercise the classifier.
+const MODE = process.env.AIEOS_E2E_MODE || 'default';
 const selected = args.filter((a) => /^[A-GP]$/.test(a));
 const RUN = selected.length ? new Set(selected) : new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'P']);
 const NON_INTERACTIVE = ' -- (non-interactive run: do not ask questions; record open questions with recommended defaults and continue)';
@@ -65,7 +67,7 @@ function claude(dir, prompt, { budget = 3, label, preapproved = true }) {
   // settings would run it. With --permission-prompts none every prompt becomes a recorded denial.
   const permissions = preapproved
     ? ['--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--allowedTools', 'Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Agent', 'Skill']
-    : ['--permission-mode', 'default', '--permission-prompts', 'none'];
+    : ['--permission-mode', MODE, '--permission-prompts', 'none'];
   const r = runClaude([
     '-p', prompt, '--plugin-dir', PLUGIN, '--model', MODEL, '--max-budget-usd', String(budget),
     '--output-format', 'json', '--setting-sources', 'project,local', ...permissions,

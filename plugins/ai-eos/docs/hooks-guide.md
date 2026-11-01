@@ -26,6 +26,8 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 - **`allow`** is emitted for the engine's own commands and, with `auto_allow` (default on, workspace only), for every
   call the guard has no objection to. Deletions and off-plan changes still `ask`. With `auto_allow: false` the guards
   never emit `allow` for ordinary calls and your permission settings stay in charge.
+- **Permission mode aware:** the input's `permission_mode` lets the guards apply `guards.concerns = "classifier"` only
+  in auto mode; they emit `additionalContext` with their reason instead of a decision in that case.
 - **Fail closed:** PreToolUse guards are registered with `onFailure: "block"`. A crash or a missing Node blocks the
   tool call with the error instead of silently allowing it.
 - **Inert without a workspace:** only universal protections (secrets, catastrophic commands, deployments, `.git`)

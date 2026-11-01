@@ -366,3 +366,33 @@ test('check run-many: every check is evaluated; auto-allowed only when all are k
   assert.equal(decide(`node "${AIEOS}" report timing`, { actor: reviewer }), 'allow');
   assert.equal(decide(`node "${AIEOS}" config models --review --json`, { actor: reviewer }), 'allow');
 });
+
+test('a script modified during the workflow asks unless it is a validation command or a test run', () => {
+  const touched = () => new Set(['tools/gen.js', 'scripts/setup.sh', 'src/x.py']);
+  const validationCommands = new Set(['node tools/gen.js --check']);
+  const base = { autoAllow: true, touched, validationCommands };
+  assert.equal(decide('node tools/gen.js', base), 'ask');
+  assert.equal(decide('python src/x.py', base), 'ask');
+  assert.equal(decide('bash scripts/setup.sh', base), 'ask');
+  assert.equal(decide('./scripts/setup.sh', base), 'ask');
+  assert.equal(decide('source scripts/setup.sh', base), 'ask');
+  assert.equal(decide('node tools/gen.js --check', base), 'allow', 'validation command from the plan');
+  assert.equal(decide('node --test tools/gen.js', base), 'allow', 'test runner');
+  assert.equal(decide('node tools/other.js', base), 'allow', 'not modified');
+  assert.equal(decide('node -e "console.log(1)"', base), 'allow', 'inline script: inspected separately');
+  assert.deepEqual(evaluateCommand('node tools/gen.js', ctx(base)).tags, ['script']);
+  assert.equal(decide('node tools/gen.js', { touched, validationCommands }), 'ask', 'even without auto_allow');
+});
+
+test('ask results carry tags so a caller can route them; archive --force and install-settings are governance', () => {
+  const tags = (cmd, extra) => evaluateCommand(cmd, ctx(extra)).tags;
+  assert.deepEqual(tags('rm lib/old.js', { autoAllow: true }), ['removal']);
+  assert.deepEqual(tags('npm install zod', { autoAllow: true }), ['p2']);
+  assert.deepEqual(tags('apt-get install jq', { autoAllow: true }), ['other'], 'system packages are not classifier-safe');
+  assert.deepEqual(tags('git push origin x', { autoAllow: true }), ['other']);
+  assert.deepEqual(tags(`node "${AIEOS}" archive --force --reason "abandon"`), ['governance']);
+  assert.equal(decide(`node "${AIEOS}" archive`), 'allow', 'archiving a COMPLETED workflow is an engine command');
+  assert.equal(decide(`node "${AIEOS}" archive`, { actor: engineer }), 'deny');
+  assert.equal(decide(`node "${AIEOS}" guard explain rm x`, { actor: reviewer }), 'allow');
+  assert.deepEqual(evaluateCommand('npm test', ctx({ autoAllow: true })).tags, []);
+});

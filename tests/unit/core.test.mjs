@@ -122,3 +122,34 @@ test('config install-settings merges permission rules without removing existing 
   assert.deepEqual(mergeSettings(merged, template), merged, 'idempotent');
   assert.equal(mergeSettings({}, template, { local: true }).enabledPlugins, undefined, 'local settings get permissions only');
 });
+
+test('markRequirementsImplemented rewrites only the Status rows of the given requirements', async () => {
+  const { markRequirementsImplemented } = await import('../../plugins/ai-eos/scripts/lib/archive.mjs');
+  const text = [
+    '# Requirements', '', '```markdown', '## REQ-001 — Example', '| Status | approved |', '```', '',
+    '## REQ-001 — Health', '', '| Field | Value |', '|---|---|', '| Status | approved |', '',
+    '## REQ-002 — Badge', '', '| Status | approved |', '',
+    '## REQ-003 — Deferred thing', '', '| Status | deferred |', '',
+  ].join('\n');
+  const r = markRequirementsImplemented(text, ['REQ-001', 'REQ-003']);
+  assert.deepEqual(r.changed, ['REQ-001', 'REQ-003']);
+  assert.match(r.text, /## REQ-001 — Health\n\n\| Field \| Value \|\n\|---\|---\|\n\| Status \| implemented \|/);
+  assert.match(r.text, /## REQ-002 — Badge\n\n\| Status \| approved \|/, 'untouched');
+  assert.match(r.text, /```markdown\n## REQ-001 — Example\n\| Status \| approved \|/, 'fenced example untouched');
+  assert.deepEqual(markRequirementsImplemented(r.text, ['REQ-001']).changed, [], 'idempotent');
+});
+
+test('applyConcernPolicy defers only classifier-safe concerns, only in auto mode, only when configured', async () => {
+  const { applyConcernPolicy } = await import('../../plugins/ai-eos/scripts/lib/guardctx.mjs');
+  const cfg = (concerns) => ({ guards: { concerns } });
+  const ask = (tags) => ({ decision: 'ask', reasons: ['r'], tags });
+  assert.equal(applyConcernPolicy(ask(['removal']), { config: cfg('classifier'), permissionMode: 'auto' }).decision, null);
+  assert.equal(applyConcernPolicy(ask(['p2', 'off_plan']), { config: cfg('classifier'), permissionMode: 'auto' }).deferredToClassifier, true);
+  assert.equal(applyConcernPolicy(ask(['removal', 'other']), { config: cfg('classifier'), permissionMode: 'auto' }).decision, 'ask', 'one human concern keeps the prompt');
+  assert.equal(applyConcernPolicy(ask(['script']), { config: cfg('classifier'), permissionMode: 'auto' }).decision, 'ask');
+  assert.equal(applyConcernPolicy(ask(['governance']), { config: cfg('classifier'), permissionMode: 'auto' }).decision, 'ask');
+  assert.equal(applyConcernPolicy(ask(['replan']), { config: cfg('classifier'), permissionMode: 'auto' }).decision, 'ask');
+  assert.equal(applyConcernPolicy(ask(['removal']), { config: cfg('classifier'), permissionMode: 'default' }).decision, 'ask');
+  assert.equal(applyConcernPolicy(ask(['removal']), { config: cfg('ask'), permissionMode: 'auto' }).decision, 'ask');
+  assert.equal(applyConcernPolicy({ decision: 'deny', reasons: ['x'], tags: ['removal'] }, { config: cfg('classifier'), permissionMode: 'auto' }).decision, 'deny');
+});

@@ -30,7 +30,8 @@ Run `AIEOS approval status` and `AIEOS state get`; report; stop.
 1. `AIEOS state get`, then enter `PLANNING` legally:
    - `PLANNING`: continue. `DRAFT`: stop and ask the developer to run `/ai-eos:analyze` first (you cannot start it).
    - `AWAITING_APPROVAL` or `COMPLETED`: confirm with the developer (it invalidates any approval), then
-     `AIEOS state set PLANNING --reason "re-plan: <why>"`.
+     `AIEOS state set PLANNING --reason "re-plan: <why>"`. For a **new** feature after `COMPLETED`, use
+     `/ai-eos:analyze` instead: it archives the finished workflow first.
    - `READY`, `IN_PROGRESS`, `INTEGRATING`, `VERIFYING`, `RECOVERING`: confirm with the developer and check that
      `AIEOS lock list` shows no running tasks. Then `AIEOS state set AWAITING_APPROVAL --reason "re-plan"` followed
      by `state set PLANNING`.

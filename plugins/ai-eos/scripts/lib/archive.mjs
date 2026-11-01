@@ -1,0 +1,126 @@
+// Close out a workflow: copy every record of it to engineering/archive/<workflow_id>/, mark the
+// requirements it verified as implemented, and reset the live workspace for the next feature.
+// Nothing is deleted from history: the archive keeps evidence, reports, logs, state and approvals.
+import fs from 'node:fs';
+import path from 'node:path';
+import { buildTrace } from './trace.mjs';
+import { ENGINEERING_FILES, initWorkspace } from './init.mjs';
+import { atomicWrite, atomicWriteJson, ensureDir, exists, nowIso, readText } from './io.mjs';
+import { pluginRoot, workspace } from './paths.mjs';
+import { stripNonContent } from './requirements.mjs';
+import { loadState, newState } from './state.mjs';
+
+// Artifacts that describe the repository rather than one workflow: kept for the next feature.
+const KEPT_MARKDOWN = new Set(['requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md']);
+const RUNTIME_JSON = ['approvals', 'locks', 'recovery', 'findings', 'touched'];
+
+/** Rewrite `| Status | <old> |` to `implemented` inside the sections of the given requirement IDs. */
+export function markRequirementsImplemented(text, ids) {
+  const wanted = new Set(ids);
+  const lines = String(text).replace(/\r\n/g, '\n').split('\n');
+  const changed = [];
+  let current = null;
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^(`{3,}|~{3,})/.test(line)) inFence = !inFence;
+    if (inFence) continue;
+    const h = /^#{2,4}\s+(REQ-\d{3,})\b/.exec(line);
+    if (h) {
+      current = h[1];
+      continue;
+    }
+    if (/^#{1,2}\s/.test(line)) {
+      current = null;
+      continue;
+    }
+    if (!current || !wanted.has(current)) continue;
+    const row = /^(\|\s*Status\s*\|\s*)([^|]*?)(\s*\|\s*)$/i.exec(line);
+    if (row && !/^(implemented|verified)$/i.test(row[2].trim())) {
+      lines[i] = `${row[1]}implemented${row[3]}`;
+      changed.push(current);
+    }
+  }
+  return { text: lines.join('\n'), changed: [...new Set(changed)] };
+}
+
+function copyInto(src, dest) {
+  if (!exists(src)) return false;
+  fs.cpSync(src, dest, { recursive: true });
+  return true;
+}
+
+/**
+ * Archive the current workflow. Returns { archive_dir, workflow_id, implemented, kept, reset }.
+ * Preconditions are the caller's (cmd/archive.mjs): COMPLETED, or --force.
+ */
+export function archiveWorkflow(root, { reason = '' } = {}) {
+  const ws = workspace(root);
+  const state = loadState(root);
+  const id = state.workflow_id || `WF-${nowIso().slice(0, 10)}`;
+  const stamp = nowIso().replace(/[:.]/g, '-');
+  let dir = path.join(ws.eng, 'archive', id);
+  if (exists(dir)) dir = `${dir}-${stamp}`;
+  ensureDir(dir);
+
+  // 1. Copy everything: Markdown artifacts, config, and the engine records (including evidence logs).
+  const copied = [];
+  for (const name of ENGINEERING_FILES) {
+    if (copyInto(ws.md(name), path.join(dir, name))) copied.push(name);
+  }
+  if (copyInto(ws.config, path.join(dir, 'ai-eos.config.json'))) copied.push('ai-eos.config.json');
+  if (copyInto(ws.dot, path.join(dir, '.ai-eos'))) copied.push('.ai-eos/');
+  atomicWriteJson(path.join(dir, 'archive.json'), {
+    workflow_id: id, archived_at: nowIso(), final_state: state.state, reason,
+    tasks: Object.fromEntries(Object.entries(state.tasks || {}).map(([k, v]) => [k, v.state])),
+  });
+
+  // 2. Requirements verified by this workflow become `implemented` (closed; new work needs new REQ IDs).
+  const trace = buildTrace(root);
+  const verified = Object.entries(trace.verdicts).filter(([, v]) => v === 'VERIFIED').map(([k]) => k);
+  const reqFile = ws.md('requirements.md');
+  const current = readText(reqFile, null);
+  let implemented = [];
+  if (current !== null && verified.length) {
+    const r = markRequirementsImplemented(current, verified);
+    if (r.changed.length) atomicWrite(reqFile, r.text);
+    implemented = r.changed;
+  }
+
+  // 3. Reset the live workspace: workflow-specific Markdown back to templates, records emptied.
+  const templates = path.join(pluginRoot(), 'templates', 'engineering');
+  const reset = [];
+  for (const name of ENGINEERING_FILES) {
+    if (KEPT_MARKDOWN.has(name)) continue;
+    atomicWrite(ws.md(name), fs.readFileSync(path.join(templates, name), 'utf8'));
+    reset.push(name);
+  }
+  for (const key of RUNTIME_JSON) {
+    try { fs.rmSync(ws[key], { force: true }); } catch { /* ignore */ }
+  }
+  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`]) {
+    try { fs.rmSync(target, { force: true }); } catch { /* ignore */ }
+  }
+  for (const d of [ws.reports, ws.evidence, ws.checkpoints]) {
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+  for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) {
+    try { fs.rmSync(path.join(ws.dot, lock), { force: true }); } catch { /* ignore */ }
+  }
+  atomicWriteJson(ws.state, newState());
+  initWorkspace(root);
+  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, prompts, reports, evidence, checkpoints)');
+
+  return {
+    archive_dir: path.relative(root, dir).replace(/\\/g, '/'),
+    workflow_id: id,
+    final_state: state.state,
+    copied,
+    implemented,
+    kept: [...KEPT_MARKDOWN],
+    reset,
+    new_workflow_id: loadState(root).workflow_id,
+  };
+}
+
+export { stripNonContent };

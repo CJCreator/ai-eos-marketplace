@@ -23,7 +23,7 @@ Requirements: Node.js 18+, git, Claude Code 2.1.314+. There are no npm dependenc
 ```bash
 npm test               # unit, hooks, structure, integration, install suites
 npm run validate       # claude plugin validate --strict for the plugin and the marketplace
-npm run test:e2e       # live scenarios A–G and P (spends model tokens; budget-capped per run)
+npm run test:e2e       # live scenarios A–G and P (spends model tokens; budget-capped per run); AIEOS_E2E_MODE=auto runs P in auto mode
 claude --plugin-dir ./plugins/ai-eos   # try the working copy in any project
 ```
 

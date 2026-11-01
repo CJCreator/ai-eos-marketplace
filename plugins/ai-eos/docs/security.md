@@ -41,9 +41,11 @@ workflow runs without permission prompts. Only these still stop for you:
 
 | Still asks | Examples |
 |---|---|
-| **Deleting things** | `rm file`, `unlink`, `git rm`, `git branch -d`, `find … -delete`, `npm uninstall`, recursive deletes, `prisma migrate reset` |
-| **Leaving the approved plan** | While a plan runs (`READY` … `RECOVERING`), the orchestrator or a non-AI-EOS subagent editing code no task owns; P2 changes (dependencies, migrations, CI, auth) the plan does not cover; system package installs |
-| **Outward-facing / governance** | `git push`, `gh pr merge`, `.claude/` and `ai-eos.config.json` edits, `config install-settings` |
+| **Deleting things** | `rm file`, `unlink`, `git rm`, `git branch -d`, `find … -delete`, `npm uninstall`, recursive deletes, `prisma migrate reset`. Deletions a task lists in `files_deleted` are approved with the plan |
+| **Leaving the approved plan** | While a plan runs (`READY` … `RECOVERING`), the orchestrator or a non-AI-EOS subagent editing code no task owns; P2 changes (dependencies, migrations, CI, auth) the plan does not cover; system package installs. Before a plan exists (`ANALYZING`, `PLANNING`), orchestrator edits to source files |
+| **Changing the plan mid-run** | Orchestrator edits to `engineering/.ai-eos/tasks.json` or `engineering/plan.md` while the plan runs (a re-plan; asked in every permission mode) |
+| **Running modified code** | `node x.js`, `python x.py`, `bash x.sh`, `./x.sh` where the file was written during this workflow (recorded in `touched.json`), unless it is one of the plan's validation commands or a test run (`node --test …`). The guard cannot inspect a file, so a person does |
+| **Outward-facing / governance** | `git push`, `gh pr merge`, `.claude/` and `ai-eos.config.json` edits, `config install-settings`, `archive --force` |
 
 Everything denied before is still denied: secrets, engine records, catastrophic commands, writes outside a task's
 ownership, and deployments without `/ai-eos:release approve`. Implementation agents are confined to their claimed
@@ -58,8 +60,39 @@ What counts as approved by the plan:
 - `aieos check run` / `recovery attempt` for checks defined in the committed config or the approved plan, when the
   check's command itself passes the guard.
 
+"Approved by the plan" also holds when `require_plan_approval` is `false`: the submitted plan is then the agreement.
+
 Set `"auto_allow": false` in `engineering/ai-eos.config.json` to get your normal permission prompts back. Without a
-workspace (`engineering/.ai-eos/`), the guards never auto-allow.
+workspace (`engineering/.ai-eos/`), the guards never auto-allow. `aieos guard explain <command>` and
+`aieos guard explain --write <path>` show exactly what the guards decide and why (`--agent`, `--task` simulate an agent).
+
+## Auto mode
+
+AI-EOS is built for Claude Code's auto mode (`claude --permission-mode auto`, or `permissions.defaultMode: "auto"` in
+`~/.claude/settings.json`; project settings cannot set it). How the pieces combine, from the Claude Code docs:
+
+- A guard `allow` resolves the call: no prompt and no classifier review, so in-plan work runs at full speed.
+- A guard `ask` is shown to **you**, in auto mode as in every other mode. The classifier never answers it. With the
+  defaults those are exactly the prompts listed above.
+- A guard `deny` blocks the call; your own `permissions.deny` rules block in every mode, and your `permissions.ask`
+  rules still prompt even when the guard allows. `aieos config install-settings` therefore installs no `ask` rules:
+  the guards already cover pushes, deployments and sensitive paths, and an `ask` rule would turn every planned CI or
+  dependency edit into a prompt.
+- Calls the guards have no opinion on go to the classifier; after three blocks in a row auto mode pauses and prompts
+  resume. Critical-path removals (`rm -rf` of a project or home directory) are decided by Claude Code itself; the guard
+  denies them anyway.
+- The classifier also reviews each subagent's task description at dispatch and its final report. Task packets
+  describe ordinary engineering work, so this is invisible in practice.
+- Broad `permissions.allow` rules (`Bash(*)`, `Bash(python*)`) are dropped in auto mode; the template keeps only narrow ones.
+
+`"guards": { "concerns": "classifier" }` hands the guards' removal, unplanned-P2 and off-plan concerns to the classifier
+when the session runs in auto mode (the guard then adds its reason as context for the model instead of prompting).
+Governance edits, outward-facing commands, plan changes and modified scripts still ask you. In other modes the
+setting has no effect.
+
+What a fully unattended `/ai-eos:ship` still stops for, with the default config: a deletion the plan does not list,
+an edit outside the plan, a modified script being run, and (only when `commit_on_ship` is false) nothing else; with
+`concerns: "classifier"`, only the modified-script and plan-change prompts remain.
 
 ## Recommended settings (plugins cannot install these)
 
@@ -69,9 +102,10 @@ covers projects before `/ai-eos:analyze` creates the workspace. It includes `Pow
 equivalents of the `Bash(...)` rules, because on Windows the PowerShell tool is enabled by default and Bash rules do not
 cover it:
 
-- `permissions.allow` for the read-only, build and test commands of common stacks, so they never prompt.
+- `permissions.allow` for the read-only, build and test commands of common stacks, so they never prompt (narrow
+  rules only; auto mode drops wildcarded interpreters such as `Bash(node *)`).
 - `permissions.deny` for secret reads, engine records, `.git/**`, force pushes, `rm -rf /*`, destructive infra.
-- `permissions.ask` for pushes, publishing, infra tools, CI and `.claude/` edits.
+- No `permissions.ask` rules: the guards decide those cases with the plan in view (see Auto mode above).
 - `sandbox` (macOS, Linux, **WSL2 only**; native Windows runs unsandboxed): `enabled: true`, `filesystem.denyRead` for
   credential directories, `network.allowedDomains` limited to package registries and your git host.
 

@@ -21,6 +21,10 @@ stop and report status `blocked` with the error text.
 - Priority: {{priority}} · Complexity: {{complexity}} · Permission level: {{permission_level}}
 - Depends on (already verified): {{depends_on}}
 
+## What your dependencies built (read their files before you start)
+
+{{dependency_handoffs}}
+
 ## File ownership (you may modify only these)
 
 {{files_owned}}

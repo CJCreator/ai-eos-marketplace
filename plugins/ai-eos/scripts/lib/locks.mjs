@@ -68,6 +68,27 @@ export function bindAgent(root, taskId, agentId, agentType) {
   });
 }
 
+/**
+ * Locks whose agent shows no activity for longer than `staleMinutes`: the agent most likely ended
+ * without a SubagentStop event (API error, kill). Activity = lock acquisition, claim, or any file the
+ * agent touched (touched.json). Returns every lock annotated with idle_minutes and stale.
+ */
+export function annotateLocks(root, { staleMinutes = 45, now = Date.now() } = {}) {
+  const { locks } = loadLocks(root);
+  const touched = readJson(workspace(root).touched, { entries: [] })?.entries || [];
+  return locks.map((l) => {
+    let last = Date.parse(l.bound_at || l.acquired_at) || now;
+    for (const e of touched) {
+      if ((e.task_id && e.task_id === l.task_id) || (e.agent_id && e.agent_id === l.agent_id)) {
+        const t = Date.parse(e.at);
+        if (t > last) last = t;
+      }
+    }
+    const idle = Math.max(0, Math.round((now - last) / 60000));
+    return { ...l, idle_minutes: idle, stale: idle >= staleMinutes };
+  });
+}
+
 export function lockForAgent(locks, agentId) {
   return locks.locks.find((l) => l.agent_id === agentId) || null;
 }

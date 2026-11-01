@@ -168,3 +168,25 @@ test('read guard and helpers', () => {
   assert.equal(sensitiveKind('src/auth/login.js'), 'authentication/authorization/security code');
   assert.equal(sensitiveKind('src/author.js'), null);
 });
+
+test('plan-definition files ask while the plan runs; main-session source edits ask before a plan exists', () => {
+  const auto = { autoAllow: true, planFiles: ['src/**'] };
+  for (const f of ['engineering/.ai-eos/tasks.json', 'engineering/plan.md']) {
+    assert.equal(decide(f, main, auto), 'ask', `${f} during IN_PROGRESS`);
+    assert.equal(decide(f, main, { ...auto, autoAllow: false }), 'ask', 'regardless of auto_allow (auto mode would otherwise auto-approve the edit)');
+    assert.equal(decide(f, main, { ...auto, workflowState: 'PLANNING' }), 'allow', 'planning writes the plan');
+    assert.equal(decide(f, main, { ...auto, workflowState: 'AWAITING_APPROVAL' }), 'allow', 'revising before approval');
+  }
+  assert.equal(writeDecision({ rel: 'engineering/.ai-eos/tasks.json', abs: `${ROOT}/engineering/.ai-eos/tasks.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'VERIFYING', planApprovalValid: true, locks, planFiles: [], autoAllow: true }).tag, 'replan');
+  assert.equal(decide('src/app.js', main, { ...auto, workflowState: 'ANALYZING' }), 'ask');
+  assert.equal(decide('src/app.js', main, { ...auto, workflowState: 'PLANNING' }), 'ask');
+  assert.equal(decide('engineering/risks.md', main, { ...auto, workflowState: 'ANALYZING' }), 'allow');
+  assert.equal(decide('src/app.js', main, { ...auto, workflowState: 'DRAFT' }), 'allow');
+  assert.equal(decide('src/app.js', main, { ...auto, workflowState: 'COMPLETED' }), 'allow');
+  const off = writeDecision({ rel: 'lib/x.js', abs: `${ROOT}/lib/x.js`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'IN_PROGRESS', planApprovalValid: true, locks, planFiles: ['src/**'], autoAllow: true });
+  assert.equal(off.tag, 'off_plan');
+  const p2 = writeDecision({ rel: 'package.json', abs: `${ROOT}/package.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'DRAFT', planApprovalValid: false, locks, planFiles: [], autoAllow: true });
+  assert.equal(p2.tag, 'p2');
+  const gov = writeDecision({ rel: 'engineering/ai-eos.config.json', abs: `${ROOT}/engineering/ai-eos.config.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'DRAFT', planApprovalValid: false, locks, planFiles: [], autoAllow: true });
+  assert.equal(gov.tag, 'governance');
+});

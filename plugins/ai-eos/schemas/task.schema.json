@@ -26,7 +26,8 @@
         "name": { "type": "string", "minLength": 3 },
         "command": { "type": "string", "minLength": 1 },
         "category": { "$ref": "#/$defs/category" },
-        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 }
+        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "serial": { "description": "Run this check alone (it writes shared outputs such as a build directory).", "type": "boolean" }
       }
     },
     "task": {

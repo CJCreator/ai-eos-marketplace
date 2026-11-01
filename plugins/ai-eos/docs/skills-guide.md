@@ -4,7 +4,8 @@ AI-EOS ships 18 skills in `skills/<name>/SKILL.md`.
 
 ## Command skills (developer entry points)
 
-`analyze`, `plan`, `run`, `verify`, `review`, `release`, and `ship` (run → review → verify in one command). These are invoked as `/ai-eos:<name>`. They use
+`analyze`, `plan`, `run`, `verify`, `review`, `release`, `ship` (run → review → verify in one command) and `status`
+(read-only). These are invoked as `/ai-eos:<name>`. They use
 `disable-model-invocation: true`, verified in Claude Code 2.1.314 to make the Skill tool refuse model-initiated
 calls, so only you can start them. They use `$ARGUMENTS` and call the engine through
 `${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs`, which resolves on every machine.

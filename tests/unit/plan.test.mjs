@@ -88,3 +88,11 @@ test('files_deleted must stay inside the task ownership and is rendered in plan.
   assert.match(md, /Deletions approved with this plan:\*\*\n- 🗑 BE-001 deletes `src\/server\/legacy\.js`/);
   assert.match(md, /Sensitive \(P2\) changes approved with this plan:\*\*\n- ⚑ BE-001 changes `package\.json`/);
 });
+
+test('an ownership glob whose directory does not exist is a warning, not an error', () => {
+  const ONE = '# Requirements\n\n## REQ-001 — Health endpoint\n| Field | Value |\n|---|---|\n| Status | approved |\n';
+  const r = check([task('BE-001', 'backend-engineer', { files_owned: ['src/sever/**', 'src/server/**'] })], ONE);
+  assert.equal(r.ok, true);
+  assert.ok(r.warnings.some((w) => /src\/sever\/ does not exist yet/.test(w)), r.warnings.join('\n'));
+  assert.ok(!r.warnings.some((w) => /src\/server\//.test(w)));
+});

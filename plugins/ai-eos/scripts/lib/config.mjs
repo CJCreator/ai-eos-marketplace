@@ -16,6 +16,10 @@ export const DEFAULTS = Object.freeze({
   max_parallel_agents: 7,
   // Checks `aieos check run-many` runs at the same time (1 = one after another).
   parallel_checks: 4,
+  // A lock older than this with no file activity from its agent counts as stale (agent died silently).
+  stale_lock_minutes: 45,
+  // /ai-eos:ship commits the result when true.
+  commit_on_ship: false,
   // Hooks auto-allow tool calls the guards have no objection to; deletions and changes outside
   // the approved plan still ask, and deny rules always apply. Set false for prompts as usual.
   auto_allow: true,
@@ -32,6 +36,9 @@ export const DEFAULTS = Object.freeze({
     extra_deploy_commands: [],
     allow_commands: [],
     protected_branches: ['main', 'master', 'production', 'prod', 'release/*'],
+    // "ask": deletions, unplanned P2 and off-plan concerns prompt you. "classifier": in auto mode, leave
+    // them to Claude Code's classifier (governance/outward-facing/modified-script concerns still ask).
+    concerns: 'ask',
   },
   format: { enabled: false, commands: {}, timeout_s: 15 },
   syntax_checks: true,

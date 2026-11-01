@@ -29,6 +29,18 @@ preserve it across compaction.
   `/ai-eos:verify unblock RECOVERING|PLANNING|ANALYZING <reason>` (leave BLOCKED),
   `/ai-eos:review accept F-NNN <reason>` (accept a finding as a known risk).
 
+## The next feature
+
+A workflow ends `COMPLETED`. Type `/ai-eos:analyze <next request>`: it runs `aieos archive` first, which copies every
+record of the finished workflow (plan, evidence, logs, reports, approvals, state) to
+`engineering/archive/<workflow_id>/`, marks the requirements it verified `implemented` (closed: new work needs new
+`REQ-` IDs), resets the workflow-specific artifacts, and keeps `requirements.md`, `repo-analysis.md`,
+`architecture.md`, `risks.md`, `decisions.md` and the config with its checks. To change the finished feature instead,
+`/ai-eos:plan` re-plans the same workflow. `aieos archive --force --reason "<why>"` closes an unfinished one.
+
+`/ai-eos:status` shows where everything stands at any time; `aieos report timing` shows where the time went;
+`aieos guard explain <command>` explains a permission decision.
+
 ## The `aieos` CLI
 
 Path: printed in each session's AI-EOS context (`node "<plugin>/scripts/aieos.mjs"`). Add `--json` for machine output.

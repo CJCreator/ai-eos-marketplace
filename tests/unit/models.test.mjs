@@ -72,3 +72,13 @@ test('reviewer models follow the size and sensitivity of the diff', async () => 
   assert.equal(regulated['code-reviewer'], 'opus');
   assert.equal(regulated['architecture-analyst'], 'sonnet');
 });
+
+test('an invalid report or a failed agent steps the next dispatch up one model', () => {
+  const recovery = { items: [] };
+  assert.equal(recoveryLevel(recovery, 'BE-001', { tasks: { 'BE-001': { state: 'IN_PROGRESS', report_invalid: true } } }), 1);
+  assert.equal(recoveryLevel(recovery, 'BE-001', { tasks: { 'BE-001': { state: 'FAILED' } } }), 1);
+  assert.equal(recoveryLevel(recovery, 'BE-001', { tasks: { 'BE-001': { state: 'REPORTED', report_invalid: false } } }), 0);
+  const open = { items: [{ status: 'OPEN', task_ids: ['BE-001'], attempts: [{ verdict: 'FAIL' }] }] };
+  assert.equal(recoveryLevel(open, 'BE-001', { tasks: { 'BE-001': { state: 'FAILED' } } }), 3);
+  assert.equal(m(cfg(), { agent: 'backend-engineer', task: task('XS'), recoveryLevel: 1 }), 'sonnet');
+});

@@ -23,7 +23,7 @@ export async function run({ root, args, flags, out }) {
 
   if (sub === 'packet') {
     const packet = renderPacket(root, task);
-    const { model, reason } = resolveModel(loadConfig(root).config, { agent: task.agent, task, recoveryLevel: recoveryLevel(loadRecovery(root), taskId) });
+    const { model, reason } = resolveModel(loadConfig(root).config, { agent: task.agent, task, recoveryLevel: recoveryLevel(loadRecovery(root), taskId, state) });
     // Plain output is the packet only (it is passed verbatim as the agent prompt); the model is in --json.
     out.print(packet, { task_id: taskId, agent: task.agent, model, model_reason: reason, packet });
     return 0;

@@ -9,6 +9,9 @@
 | **P2 Sensitive** | Dependency manifests/lockfiles and installs, DB migrations, auth/security code, CI/infra files, `.claude/` and AI-EOS config | Covered by `/ai-eos:plan approve` when the task owns the file (listed in plan.md); otherwise `ask` |
 | **P3 Critical** | Destructive operations, production deploys/infra/data, force-push to protected branches | `deny`. Deploys become `ask` only after `/ai-eos:release approve`; catastrophic commands are always denied |
 
+Requirements with status `implemented`, `verified`, `deferred` or `rejected` are closed: `plan check` does not
+require tasks for them, and `aieos archive` sets `implemented` on the ones a finished workflow verified.
+
 An agent's presence never implies permission. The engine and hooks check the actor, the workflow state, the
 approval and ownership on every call.
 

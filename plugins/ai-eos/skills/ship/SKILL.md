@@ -60,12 +60,24 @@ Failures → **failure-recovery**. Then `AIEOS gate --complete`, `AIEOS trace`, 
 
 Report what is done, what is left and the exact command to continue (`/ai-eos:ship` resumes).
 
+## Agents that never report
+
+If a completion notification never arrives and `AIEOS lock list` marks a lock `STALE` (no file activity for
+`stale_lock_minutes`), the agent ended without a report (API error, interruption): `AIEOS lock release --stale`, then
+re-dispatch the task once (`lock acquire`, packet, Agent). A second silent death is a blocker for the developer.
+
+## 4. Commit (only when `commit_on_ship` is true in `engineering/ai-eos.config.json`)
+
+After a passing gate: `git add -A` and `git commit -m "<type>: <one line from the requirement titles>" -m "AI-EOS
+<workflow_id>: REQ-… verified; evidence EV-…"`. Commit on the current branch only; never push, never amend.
+
 ## Report
 
 1. Tasks and states with evidence IDs; review findings by severity and what was corrected; check verdicts.
 2. Gate result: **COMPLETED** only if `gate --complete` passed; otherwise **NOT COMPLETE** with every unmet item.
 3. `AIEOS report timing` (where the time went).
-4. Next: `/ai-eos:release <version>` when you want to ship it. This command never releases or deploys.
+4. Next: `/ai-eos:release <version>` when you want to ship it, or `/ai-eos:analyze <next request>` for the next
+   feature (it archives this workflow first). This command never releases or deploys.
 
 ## Never
 

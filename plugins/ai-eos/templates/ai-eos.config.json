@@ -4,6 +4,8 @@
   "max_recovery_attempts": 3,
   "max_parallel_agents": 7,
   "parallel_checks": 4,
+  "stale_lock_minutes": 45,
+  "commit_on_ship": false,
   "auto_allow": true,
   "models": {
     "enabled": true,
@@ -26,7 +28,8 @@
     "extra_sensitive_commands": [],
     "extra_deploy_commands": [],
     "allow_commands": [],
-    "protected_branches": []
+    "protected_branches": [],
+    "concerns": "ask"
   },
   "format": { "enabled": false, "commands": {}, "timeout_s": 15 },
   "syntax_checks": true,

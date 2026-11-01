@@ -17,7 +17,12 @@ Arguments: `$ARGUMENTS`
 1. Read `CLAUDE.md` if present (project rules apply on top of these steps).
 2. `AIEOS init`. It creates missing workspace files and never overwrites existing ones. Then `AIEOS state get`.
 3. Enter `ANALYZING` legally:
-   - From `DRAFT`, `PLANNING`, `AWAITING_APPROVAL` or `COMPLETED`: `AIEOS state set ANALYZING --reason "<request summary>"`.
+   - From `DRAFT`, `PLANNING` or `AWAITING_APPROVAL`: `AIEOS state set ANALYZING --reason "<request summary>"`.
+   - From `COMPLETED`: the previous feature is finished. Run `AIEOS archive` (its records move to
+     `engineering/archive/<workflow_id>/`, requirements it verified become `implemented`, and the workspace resets;
+     requirements, repo analysis, architecture, risks, decisions and the config with its checks are kept), then
+     `AIEOS state set ANALYZING --reason "<request summary>"`. To change the finished feature instead of starting a
+     new one, the developer runs `/ai-eos:plan` (a re-plan of the same workflow).
    - From `READY`, `IN_PROGRESS`, `INTEGRATING`, `VERIFYING` or `RECOVERING`: re-analysis changes an approved plan.
      Confirm with the developer (AskUserQuestion) and check that `AIEOS lock list` shows no running tasks. Then
      `AIEOS state set AWAITING_APPROVAL --reason "re-analysis requested"` followed by `state set ANALYZING`.

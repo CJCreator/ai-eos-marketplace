@@ -92,14 +92,20 @@ export function resolveModel(config, { agent, task = null, recoveryLevel = 0 }) 
   return { model, reason };
 }
 
-/** Recovery level for a task: 1 once a check of it failed and is under recovery, +1 per failed correction. */
-export function recoveryLevel(recovery, taskId) {
+/**
+ * Recovery level for a task: 1 once a check of it failed and is under recovery, +1 per failed
+ * correction; +1 when the previous agent ended without a valid report or reported `failed`
+ * (the model did not manage the task, so the next dispatch steps up).
+ */
+export function recoveryLevel(recovery, taskId, state = null) {
   let level = 0;
   for (const item of recovery?.items || []) {
     if (item.status !== 'OPEN' || !(item.task_ids || []).includes(taskId)) continue;
     const failed = (item.attempts || []).filter((a) => a.verdict !== 'PASS').length;
     level = Math.max(level, 1 + failed);
   }
+  const t = state?.tasks?.[taskId];
+  if (t && (t.report_invalid === true || t.state === 'FAILED')) level += 1;
   return level;
 }
 

@@ -3,7 +3,7 @@ import { approvalStatus } from './approvals.mjs';
 import { latestByCheck, listEvidence } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { openBlockers } from './findings.mjs';
-import { loadLocks } from './locks.mjs';
+import { annotateLocks } from './locks.mjs';
 import { writeSection } from './markers.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
@@ -26,7 +26,7 @@ export function buildStatus(root, { sync = true } = {}) {
   const state = loadState(root);
   const { config, errors: configErrors } = loadConfig(root);
   const { plan } = loadPlan(root);
-  const locks = loadLocks(root);
+  const locks = { locks: annotateLocks(root, { staleMinutes: config.stale_lock_minutes }) };
   const counts = Object.fromEntries(TASK_STATES.map((s) => [s, 0]));
   for (const t of plan?.tasks || []) counts[taskState(state, t.task_id)]++;
   const latest = [...latestByCheck(listEvidence(root)).values()];
@@ -43,7 +43,7 @@ export function buildStatus(root, { sync = true } = {}) {
     plan_approval: plan ? approvalStatus(root, 'plan') : null,
     tasks: counts,
     ready: readyTasks(plan, state, locks),
-    locks: locks.locks.map((l) => ({ task_id: l.task_id, agent: l.agent, bound: Boolean(l.agent_id) })),
+    locks: locks.locks.map((l) => ({ task_id: l.task_id, agent: l.agent, bound: Boolean(l.agent_id), idle_minutes: l.idle_minutes, stale: l.stale })),
     checks: verdicts,
     failing_checks: latest.filter((e) => e.verdict === 'FAIL').map((e) => `${e.check_id} (${e.evidence_id})`),
     recoveries: unresolved(root).map((i) => `${i.id} ${i.status} ${i.check_id} ${i.attempts.length}/${i.max_attempts}`),
@@ -61,7 +61,7 @@ export function renderStatus(s) {
       : 'Plan: none yet',
     `Tasks: ${Object.entries(s.tasks).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ') || '—'}`,
     `Ready to dispatch: ${s.ready.join(', ') || '—'}`,
-    `In progress (locked): ${s.locks.map((l) => `${l.task_id}${l.bound ? '' : ' (unclaimed)'}`).join(', ') || '—'}`,
+    `In progress (locked): ${s.locks.map((l) => `${l.task_id}${l.bound ? '' : ' (unclaimed)'}${l.stale ? ` (STALE: idle ${l.idle_minutes}m; \`aieos lock release --stale\`)` : ''}`).join(', ') || '—'}`,
     `Checks (latest): ${Object.entries(s.checks).map(([k, n]) => `${k} ${n}`).join(', ') || 'none run'}`,
   ];
   if (s.failing_checks.length) lines.push(`Failing: ${s.failing_checks.join(', ')}`);

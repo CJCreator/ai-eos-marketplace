@@ -4,7 +4,7 @@
       "source": {
         "source": "github",
         "repo": "CJCreator/ai-eos-marketplace",
-        "ref": "v1.3.0"
+        "ref": "v1.4.0"
       }
     }
   },
@@ -41,27 +41,7 @@
       "PowerShell(Get-Content .env*)",
       "PowerShell(Remove-Item -Recurse -Force C:\\*)"
     ],
-    "ask": [
-      "Bash(git push *)",
-      "Bash(git reset --hard *)",
-      "Bash(git clean *)",
-      "Bash(npm publish *)",
-      "Bash(docker push *)",
-      "Bash(terraform apply *)",
-      "Bash(kubectl *)",
-      "Bash(helm *)",
-      "Edit(./.github/workflows/**)",
-      "Edit(./.claude/**)",
-      "Edit(./engineering/ai-eos.config.json)",
-      "PowerShell(git push *)",
-      "PowerShell(git reset --hard *)",
-      "PowerShell(git clean *)",
-      "PowerShell(npm publish *)",
-      "PowerShell(docker push *)",
-      "PowerShell(terraform apply *)",
-      "PowerShell(kubectl *)",
-      "PowerShell(helm *)"
-    ],
+    "ask": [],
     "allow": [
       "Read",
       "Glob",
@@ -108,7 +88,6 @@
       "Bash(sort *)",
       "Bash(jq *)",
       "Bash(sed -n *)",
-      "Bash(node *)",
       "Bash(npm test*)",
       "Bash(npm run *)",
       "Bash(npm ci)",
@@ -187,7 +166,6 @@
       "PowerShell(mkdir *)",
       "PowerShell(cp *)",
       "PowerShell(mv *)",
-      "PowerShell(node *)",
       "PowerShell(npm test*)",
       "PowerShell(npm run *)",
       "PowerShell(npm ci)",

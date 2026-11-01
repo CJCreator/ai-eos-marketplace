@@ -19,7 +19,7 @@ const PROCEDURES = [
   'multi-agent-execution', 'test-strategy', 'quality-assurance', 'security-assessment', 'code-review',
   'failure-recovery', 'documentation-management', 'release-management',
 ];
-const COMMANDS = ['analyze', 'plan', 'run', 'verify', 'review', 'release', 'ship'];
+const COMMANDS = ['analyze', 'plan', 'run', 'verify', 'review', 'release', 'ship', 'status'];
 const SECTIONS = ['Objective', 'Required inputs', 'Execution workflow', 'Rules and constraints', 'Expected outputs', 'Validation requirements', 'Failure handling'];
 const TOOLS = new Set(['Read', 'Grep', 'Glob', 'Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch']);
 const IGNORED_FOR_PLUGIN_AGENTS = ['hooks', 'mcpServers', 'permissionMode', 'initialPrompt'];
@@ -49,7 +49,8 @@ test('agents: nine least-privilege definitions with the report contract', () => 
     const { data, body } = frontmatter(readText(PLUGIN, 'agents', `${name}.md`));
     assert.equal(data.name, name, `${name}: name matches file`);
     assert.ok(data.description.length > 80 && data.description.length < 450, `${name}: description length`);
-    assert.equal(data.model, AGENT_DEFAULT_MODELS[name], `${name}: frontmatter model matches the routing table (scripts/lib/models.mjs)`);
+    assert.equal(data.model, 'inherit', `${name}: model inherit (the orchestrator passes the routed model explicitly; models.enabled=false then really means the session model)`);
+    assert.ok(AGENT_DEFAULT_MODELS[name], `${name}: has a routing default`);
     const tools = String(data.tools).split(',').map((t) => t.trim());
     for (const t of tools) assert.ok(TOOLS.has(t), `${name}: unexpected tool ${t}`);
     assert.ok(!tools.includes('Agent'), `${name}: subagents must not delegate`);
@@ -70,7 +71,7 @@ test('agents: nine least-privilege definitions with the report contract', () => 
   }
 });
 
-test('skills: 12 procedures with all required sections, 7 human-only commands', () => {
+test('skills: 12 procedures with all required sections, 8 human-only commands', () => {
   const dirs = fs.readdirSync(path.join(PLUGIN, 'skills')).sort();
   assert.deepEqual(dirs, [...PROCEDURES, ...COMMANDS].sort());
   for (const name of PROCEDURES) {
@@ -158,7 +159,7 @@ test('official validator: plugin and marketplace pass in strict mode', { skip: !
 test('official discovery: claude plugin details lists every component', { skip: !claude && 'claude CLI not available' }, () => {
   const r = runClaude(['--plugin-dir', path.join(REPO, 'plugins', 'ai-eos'), 'plugin', 'details', 'ai-eos']);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Skills \(19\)/);
+  assert.match(r.stdout, /Skills \(20\)/);
   assert.match(r.stdout, /Agents \(9\)/);
   assert.match(r.stdout, /Hooks \(8\)\s+SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStop, Stop, PreCompact, Notification/);
 });

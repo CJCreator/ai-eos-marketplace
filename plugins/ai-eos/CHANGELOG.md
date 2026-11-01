@@ -4,6 +4,45 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.4.0] - 2026-11-01
+
+Built for unattended use in Claude Code's auto mode.
+
+### Added
+- `aieos archive`: closes a finished workflow (records copied to `engineering/archive/<workflow_id>/`, verified
+  requirements marked `implemented`, workspace reset; repository-level artifacts and the config kept).
+  `/ai-eos:analyze` runs it from `COMPLETED`. `implemented`/`verified` requirements are closed for planning.
+- `/ai-eos:status`: read-only status command.
+- `aieos guard explain <command> | --write <path> [--agent <a>] [--task <T>]`: the guards' decision and reason.
+- Modified-script rule: running a file written during the workflow (`node x.js`, `bash x.sh`, `./x.sh` …) asks,
+  unless it is a validation command or a test run.
+- Plan-definition rule: orchestrator edits to `tasks.json`/`plan.md` while the plan runs ask in every mode.
+- Before a plan exists (`ANALYZING`, `PLANNING`), orchestrator source edits ask.
+- `guards.concerns = "classifier"`: in auto mode, removal/unplanned-P2/off-plan concerns go to Claude Code's
+  classifier (reason passed as context) instead of prompting; governance, plan changes and modified scripts still ask.
+- Stale locks: `aieos lock list` reports idle time and `STALE` (`stale_lock_minutes`, default 45);
+  `aieos lock release --stale`; status shows it; skills re-dispatch once.
+- Task packets include the dependencies' reports (summary, files, handoff, risks).
+- `serial: true` on a check (config or task validation; `check add --serial`): runs alone after the parallel batch.
+- `plan check` warns when an ownership glob's directory does not exist (typo that would block every edit).
+- `commit_on_ship` (default false): `/ai-eos:ship` commits after a passing gate.
+- `config install-settings --auto` sets `permissions.defaultMode: "auto"` in user settings.
+- `init` ignores runtime churn (`locks.json`, `touched.json`, `prompts.jsonl`, `checkpoints/`, `evidence/logs/`)
+  via `engineering/.ai-eos/.gitignore`; evidence JSON and reports stay committed.
+
+### Changed
+- Agent files declare `model: inherit`; the orchestrator passes the routed model on every dispatch, so
+  `models.enabled: false` really uses the session model.
+- Plan coverage (P2 files, planned installs/migrations/deletions) also applies when `require_plan_approval` is false.
+- A dispatch after an invalid report or a `failed` report steps the model up one level.
+- `checks.md` rendering is serialized (parallel runs could lose a row).
+- Settings template: no `ask` rules (they prompt even in auto mode and even when the guard allows) and no wildcard
+  interpreter allow rules (auto mode drops them). Pin `v1.4.0`.
+- Guard hooks share one evaluation library (`scripts/lib/guardctx.mjs`) with `guard explain`.
+
+### Fixed
+- Agent guide listed Write/Edit tools for security-engineer; it has none.
+
 ## [1.3.0] - 2026-11-01
 
 ### Added

@@ -172,13 +172,30 @@ function agentMayWriteEngineering(actor, rel) {
 export function writeDecision(ctx) {
   const d = baseWriteDecision(ctx);
   const { rel, actor } = ctx;
-  if (d.decision || !ctx.autoAllow || !ctx.hasWorkspace || ctx.unc || rel === null || rel === undefined) return d;
-  if ((actor.kind === 'main' || actor.kind === 'other-subagent') && PLAN_ACTIVE.includes(ctx.workflowState) &&
-    !/^engineering\//i.test(rel) && !inPlan(rel, ctx.planFiles)) {
-    return { decision: 'ask', reason: `${rel} is outside the approved plan's file ownership; confirm this off-plan change.` };
+  if (d.decision || !ctx.hasWorkspace || ctx.unc || rel === null || rel === undefined) return d;
+  const state = ctx.workflowState;
+  // The plan being executed is defined by tasks.json and plan.md (both under the approval hash).
+  // Changing them mid-run is a re-plan, not an edit: it must reach a person in every permission mode.
+  if (actor.kind === 'main' && PLAN_ACTIVE.includes(state) && PLAN_DEFINITION_FILES.includes(rel)) {
+    return {
+      decision: 'ask', tag: 'replan',
+      reason: `${rel} defines the plan being executed (${state}); changing it now invalidates the approval and returns the workflow to AWAITING_APPROVAL. Confirm this re-plan.`,
+    };
+  }
+  if (!ctx.autoAllow) return d;
+  const inEngineering = /^engineering\//i.test(rel);
+  if ((actor.kind === 'main' || actor.kind === 'other-subagent') && PLAN_ACTIVE.includes(state) && !inEngineering && !inPlan(rel, ctx.planFiles)) {
+    return { decision: 'ask', tag: 'off_plan', reason: `${rel} is outside the approved plan's file ownership; confirm this off-plan change.` };
+  }
+  if (actor.kind === 'main' && ['ANALYZING', 'PLANNING'].includes(state) && !inEngineering) {
+    return { decision: 'ask', tag: 'off_plan', reason: `${rel}: the workflow is ${state} and there is no plan yet; source changes belong to planned tasks. Confirm this change.` };
   }
   return { decision: 'allow', reason: 'within policy and the approved plan (auto_allow)' };
 }
+
+// Files whose content the plan approval hash covers.
+export const PLAN_DEFINITION_FILES = ['engineering/.ai-eos/tasks.json', 'engineering/plan.md'];
+const GOVERNANCE_KINDS = new Set(['Claude Code configuration', 'AI-EOS governance configuration']);
 
 function baseWriteDecision(ctx) {
   const { rel, abs, actor, hasWorkspace, config } = ctx;
@@ -240,7 +257,7 @@ function baseWriteDecision(ctx) {
     // The developer already approved this task's ownership of the file in the plan (plan approval
     // is bound to the plan hash), so a P2 file the task owns needs no second confirmation.
     const kind = exempt ? null : sensitiveKind(rel, guards.extra_sensitive_paths || []);
-    if (kind && !ctx.planApprovalValid) return { decision: 'ask', reason: `P2 sensitive change (${kind}) by ${own.task_id}: ${rel}. Requires your approval.` };
+    if (kind && !ctx.planApprovalValid) return { decision: 'ask', tag: GOVERNANCE_KINDS.has(kind) ? 'governance' : 'p2', reason: `P2 sensitive change (${kind}) by ${own.task_id}: ${rel}. Requires your approval.` };
     return { decision: null };
   }
 
@@ -263,7 +280,7 @@ function baseWriteDecision(ctx) {
   const kind = exempt ? null : sensitiveKind(rel, guards.extra_sensitive_paths || []);
   const plannedP2 = kind !== 'Claude Code configuration' && ctx.planApprovalValid && PLAN_ACTIVE.includes(ctx.workflowState) && inPlan(rel, ctx.planFiles);
   if (kind && !plannedP2 && !(kind === 'Claude Code configuration' && rel === 'CLAUDE.md' && actor.kind === 'main')) {
-    return { decision: 'ask', reason: `P2 sensitive change (${kind}): ${rel}. Requires your approval.` };
+    return { decision: 'ask', tag: GOVERNANCE_KINDS.has(kind) ? 'governance' : 'p2', reason: `P2 sensitive change (${kind}): ${rel}. Requires your approval.` };
   }
   return { decision: null };
 }
@@ -294,6 +311,8 @@ const MUTATORS = new Set([
   'move', 'copy-item', 'cpi', 'copy', 'new-item', 'ni', 'clear-content', 'clc', 'rename-item', 'rni', 'ren', 'rsync',
 ]);
 const INTERPRETERS = new Set(['node', 'nodejs', 'deno', 'bun', 'python', 'python3', 'py', 'pypy', 'perl', 'ruby', 'php', 'lua', 'osascript', 'powershell', 'pwsh']);
+// Everything that executes a script file given as its first argument (for the touched-script rule).
+const SCRIPT_RUNNERS = new Set([...INTERPRETERS, 'tsx', 'ts-node', 'babel-node', 'coffee', 'elixir', 'Rscript']);
 const DB_CLIENTS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'sqlcmd', 'mongo', 'mongosh', 'cqlsh', 'redis-cli']);
 const DOWNLOADERS = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|aria2c|downloadstring|downloadfile|net\.webclient)\b/i;
 const SECRET_FILE_TEXT = /(?<![\w$])\.env(\.[\w-]+)?\b|id_rsa|id_ed25519|credentials\.json|\.npmrc|\.netrc|\.pem\b|\.pgpass|\.git-credentials/i;
@@ -405,13 +424,13 @@ const SUBAGENT_AIEOS = (p, args) => {
   if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
   if (a === 'gate') return !args.includes('--complete');
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
-  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], config: ['validate', 'models', 'settings-template'] };
+  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
 };
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).
 const ORCHESTRATOR_AIEOS = (p) => {
   const [a, b] = p;
-  if (['init', 'checkpoint', 'completion-report', 'integrate'].includes(a)) return true;
+  if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive'].includes(a)) return true;
   const ops = {
     state: ['set'], plan: ['check', 'render', 'hash'], task: ['done', 'set'], lock: ['acquire', 'release'], check: ['record', 'add'],
     recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined],
@@ -784,7 +803,7 @@ export function evaluateCommand(command, ctx = {}) {
   const deployExtra = regexes(guards.extra_deploy_commands);
   const deployConfigured = (config.deploy?.commands || []).map((c) => c.trim()).filter(Boolean);
   const allowList = regexes(guards.allow_commands);
-  const push = (decision, reason) => results.push({ decision, reason });
+  const push = (decision, reason, tag = null) => results.push({ decision, reason, tag });
   // Deletions the guard does not otherwise object to. With ctx.autoAllow they still need a
   // confirmation (auto-allow covers everything except removing things and off-plan changes).
   const removals = [];
@@ -850,7 +869,12 @@ export function evaluateCommand(command, ctx = {}) {
       const flags = strict || words;
       if (p[0] === 'claim' && p[1]) claim = p[1];
       if (p[0] === 'config' && p[1] === 'install-settings' && !sub) {
-        push('ask', 'Installing permission rules into .claude/ settings changes what runs without a prompt; confirm it.');
+        push('ask', 'Installing permission rules into .claude/ settings changes what runs without a prompt; confirm it.', 'governance');
+        aieosOnly = false;
+        continue;
+      }
+      if (p[0] === 'archive' && !sub && flags.includes('--force')) {
+        push('ask', 'Archiving an unfinished workflow closes it (its records move to engineering/archive/); confirm it.', 'governance');
         aieosOnly = false;
         continue;
       }
@@ -901,6 +925,26 @@ export function evaluateCommand(command, ctx = {}) {
       if (idx !== -1) {
         head = baseName(rest[idx].replace(/(?!^)@[^/]*$/, '').replace(/^@[^/]+\//, ''));
         args = rest.slice(idx + 1);
+      }
+    }
+
+    // Scripts written during this workflow: the guard cannot see inside a file, so running one that an
+    // agent or the orchestrator modified asks, unless it is one of the plan's validation commands.
+    if (ctx.touched) {
+      let script = /[\\/]/.test(words[0]) ? words[0] : null;
+      if (!script && (head === 'source' || head === '.')) script = positional(args)[0] || null;
+      if (!script && (SHELLS.has(head) || SCRIPT_RUNNERS.has(head)) && !args.includes('--test') &&
+        !args.some((x) => /^(-c|-e|-m|-p|--eval|--print|-Command|-EncodedCommand)$/i.test(x))) {
+        const fileFlag = args.findIndex((x) => /^-File$/i.test(x));
+        script = fileFlag !== -1 ? args[fileFlag + 1] : positional(args).find((x) => x !== '-' && x !== '--') || null;
+      }
+      if (script) {
+        const r = resolveTarget(script, cwd, ctx);
+        const relScript = r.rel ?? null;
+        const isValidation = ctx.validationCommands?.has(raw.trim()) || ctx.validationCommands?.has(rawAll.trim());
+        if (relScript && !isValidation && ctx.touched().has(relScript)) {
+          push('ask', `${script} was modified during this workflow; running it executes code the guard cannot inspect. Confirm it (the plan's validation commands run without asking).`, 'script');
+        }
       }
     }
 
@@ -1104,7 +1148,7 @@ export function evaluateCommand(command, ctx = {}) {
       }
       if (ctx.writeCheck) {
         const d = ctx.writeCheck(relPath);
-        if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason);
+        if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason, d.tag || null);
       }
     }
 
@@ -1159,7 +1203,7 @@ export function evaluateCommand(command, ctx = {}) {
       const target = `${envSelectorValues(args).join(' ')} ${args.filter((x) => /(host|url|@|:\/\/)/i.test(x)).join(' ')} ${args.find((x) => /^-h$/.test(x)) ? args[args.indexOf('-h') + 1] : ''}`;
       if (PROD.test(target) || PROD.test(raw.replace(/["'][^"']*["']/g, ''))) push('deny', `P3 ${migration} against what looks like production. Not performed.`);
       else if (/\b(reset|drop|flush|clean|truncate|delete|revert|rollback|down|downgrade|undo)\b/i.test(migration)) push('ask', `P2 destructive database change (${migration}): confirm it.`);
-      else if (!planned('database schema/migration')) push('ask', `P2 database change (${migration}): confirm it.`);
+      else if (!planned('database schema/migration')) push('ask', `P2 database change (${migration}): confirm it.`, 'p2');
     }
 
     const allowed = allowList.some((re) => re.test(raw));
@@ -1168,7 +1212,7 @@ export function evaluateCommand(command, ctx = {}) {
       // A dependency change the approved plan covers (the task owns the manifest) runs without a
       // prompt; removals and system-wide package managers always ask.
       if (dep && (/\b(uninstall|remove|rm|un|r|del|purge|-R)$/.test(dep.split(' ')[1] || '') || dep.startsWith('system package') || !planned('dependency manifest/lockfile'))) {
-        push('ask', `P2 dependency change (${dep}): confirm it.`);
+        push('ask', `P2 dependency change (${dep}): confirm it.`, dep.startsWith('system package') ? null : 'p2');
       }
       if (['docker', 'podman'].includes(head) && ((/^(system|volume|image|container|network|builder)$/.test(args[0] || '') && /^(prune|rm)$/.test(args[1] || '')) || (/^(rm|rmi)$/.test(args[0] || '') && (args.includes('-f') || args.includes('--force'))))) {
         push('ask', `Removing ${head} resources.`);
@@ -1189,11 +1233,15 @@ export function evaluateCommand(command, ctx = {}) {
   }
 
   const worst = results.reduce((acc, r) => (SEVERITY[r.decision] > SEVERITY[acc] ? r.decision : acc), null);
-  const reasons = [...new Set(results.filter((r) => r.decision === worst).map((r) => r.reason))];
-  if (!worst && aieosOnly) return { decision: 'allow', reasons: ['AI-EOS engine command'], claim, aieosOnly };
+  const atWorst = results.filter((r) => r.decision === worst);
+  const reasons = [...new Set(atWorst.map((r) => r.reason))];
+  // Tags classify ask-level concerns (removal, p2, off_plan, replan, governance, script, other) so a
+  // caller can decide which of them may be left to Claude Code's auto-mode classifier.
+  const tags = [...new Set(atWorst.map((r) => r.tag || 'other'))];
+  if (!worst && aieosOnly) return { decision: 'allow', reasons: ['AI-EOS engine command'], claim, aieosOnly, tags: [] };
   if (!worst && ctx.autoAllow) {
-    if (removals.length) return { decision: 'ask', reasons: [...new Set(removals)], claim, aieosOnly, removal: true };
-    return { decision: 'allow', reasons: ['no guard concerns (auto_allow)'], claim, aieosOnly };
+    if (removals.length) return { decision: 'ask', reasons: [...new Set(removals)], claim, aieosOnly, removal: true, tags: ['removal'] };
+    return { decision: 'allow', reasons: ['no guard concerns (auto_allow)'], claim, aieosOnly, tags: [] };
   }
-  return { decision: worst, reasons, claim, aieosOnly };
+  return { decision: worst, reasons, claim, aieosOnly, tags: worst ? tags : [] };
 }

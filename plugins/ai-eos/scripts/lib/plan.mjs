@@ -1,5 +1,7 @@
 // Plan loading, hashing, validation and execution-wave computation.
-import { anyOverlap, matchAny } from './glob.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { anyOverlap, matchAny, staticPrefix } from './glob.mjs';
 import { readText, sha256Text } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { INACTIVE_STATUSES, loadRequirements } from './requirements.mjs';
@@ -154,6 +156,11 @@ export function planCheck(root, config) {
       }
     }
     for (const g of owned) {
+      // A typo in an ownership glob means every edit by the agent is denied; catch it at planning time.
+      const prefix = staticPrefix(g);
+      if (prefix && !fs.existsSync(path.join(root, prefix))) {
+        warnings.push(`${where} owns ${g} but ${prefix} does not exist yet (fine if the task creates it; otherwise a typo that would block every edit)`);
+      }
       if (matchAny(String(g).replace(/\*+/g, 'x'), UNOWNABLE) || anyOverlap([g], ['engineering/.ai-eos/**', '.git/**'], ANCHORED)) {
         errors.push(`${where} claims protected path ${g}`);
       }

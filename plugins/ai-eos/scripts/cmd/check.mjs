@@ -71,24 +71,31 @@ export async function run({ root, args, flags, out }) {
     const t0 = Date.now();
     // Checks marked serial (they write shared outputs such as a build directory) run one at a time
     // after the parallel batch, so they never overlap with anything.
-    const unique = [...new Set(ids)];
+    // A check with an open recovery item whose fix task has not reported yet (a pre-existing failure
+    // recorded at planning time) is not re-run: that would burn a correction attempt for nothing.
+    const stateNow = loadState(root);
+    const openItems = loadRecovery(root).items.filter((i) => i.status === 'OPEN');
+    const waiting = new Set(ids.filter((id) => openItems.some((i) => i.check_id === id && i.task_ids.length && i.task_ids.every((t) => ['PENDING', 'READY', 'IN_PROGRESS'].includes(stateNow.tasks?.[t]?.state || 'PENDING')))));
+    const unique = [...new Set(ids)].filter((id) => !waiting.has(id));
     const parallelIds = unique.filter((id) => !catalog.get(id).serial);
     const serialIds = unique.filter((id) => catalog.get(id).serial);
     const results = [
       ...await runPool(parallelIds, limit, (id) => runChild(root, id, Boolean(flags['if-stale']))),
       ...await runPool(serialIds, 1, (id) => runChild(root, id, Boolean(flags['if-stale']))),
+      ...[...waiting].map((id) => ({ id, json: null, stdout: '', stderr: `skipped: open recovery item; its fix task has not reported yet`, skipped: true })),
     ];
     const lines = results.map((r) => {
       const e = r.json?.evidence;
+      if (r.skipped) return `… ${r.id} SKIPPED — ${r.stderr}`;
       if (!e) return `✗ ${r.id} ERROR — ${r.json?.error || (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ')}`;
       const head = `${e.verdict === 'PASS' ? '✓' : '✗'} ${r.id} ${e.verdict} ${r.json.reused ? `— reused ${e.evidence_id}` : `— ${e.evidence_id} (${Math.round(e.duration_ms / 100) / 10}s)`}`;
       const fail = e.verdict !== 'PASS' && e.failure_details ? `\n    ${e.failure_details.split('\n').slice(-8).join('\n    ')}` : '';
       const rec = r.json.recovery ? `\n    recovery: ${r.json.recovery.id} attempt ${r.json.recovery.attempts.length}/${r.json.recovery.max_attempts} → ${r.json.recovery.status}` : '';
       return head + fail + rec;
     });
-    const ok = results.every((r) => r.json?.evidence?.verdict === 'PASS');
+    const ok = results.filter((r) => !r.skipped).every((r) => r.json?.evidence?.verdict === 'PASS') && !results.some((r) => r.skipped);
     out.print(`${lines.join('\n')}\n${ok ? 'All PASS' : 'NOT ALL PASS'} (${results.length} checks, ${limit > 1 ? `up to ${limit} in parallel` : 'serial'}${serialIds.length ? `, ${serialIds.length} serial` : ''}, ${Math.round((Date.now() - t0) / 100) / 10}s)`, {
-      ok, results: results.map((r) => ({ check_id: r.id, verdict: r.json?.evidence?.verdict ?? 'ERROR', evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
+      ok, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
     });
     return ok ? 0 : 1;
   }

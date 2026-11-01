@@ -16,7 +16,7 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 | SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture | once |
 | Stop | all | stop | Blocks once if COMPLETED fails the gate or a mandatory FAIL has no recovery record | once |
 | PreCompact | `manual\|auto` | pre-compact | Writes a checkpoint and refreshes progress.md | never |
-| Notification | `permission_prompt` | notification | Logs each permission prompt to `engineering/.ai-eos/prompts.jsonl` for `aieos report timing` | never |
+| Notification | `permission_prompt` | notification | Logs each permission prompt to `engineering/.ai-eos/prompts.jsonl` for `aieos report timing` (Claude Code fires it only after a prompt has waited a few seconds, so quickly answered prompts are not counted) | never |
 
 ## Contract
 

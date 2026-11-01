@@ -19,15 +19,18 @@ Arguments: `$ARGUMENTS`
 2. Plan approval required and not valid → stop: the developer reviews `engineering/plan.md` and types
    `/ai-eos:plan approve`. `BLOCKED` → report the blocking items and stop.
 3. Resume where the workflow is: `READY`/`IN_PROGRESS` → step 1; `INTEGRATING` → step 1, Integrate; `VERIFYING` or
-   `RECOVERING` → step 2 (or 3 with `--no-review`); `COMPLETED` → report, nothing to do.
+   `RECOVERING` → step 2, unless `engineering/review-report.md` already holds a verdict for the current changes
+   (`AIEOS finding list` shows no unresolved blocker/major and the report is newer than the last code change), in
+   which case step 3; `COMPLETED` → step 4, then report.
 
 ## 1. Execute (as /ai-eos:run)
 
 Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and follow it:
 
-1. Loop: `AIEOS tasks ready --json` → `lock acquire` + `task packet` for each dispatchable task → launch them all
-   **in one message** (Agent tool, `subagent_type: "ai-eos:<agent>"`, `model: <models[TASK].model>` unless
-   `inherit`, prompt = the packet verbatim). Respect `--max-parallel`.
+1. Loop: `AIEOS tasks dispatch --json` (add `--max N` for `--max-parallel`) locks every dispatchable task and returns
+   `dispatches[]` with `subagent_type`, `description`, `model` and `packet`. Launch them all **in one message** (Agent
+   tool, `model` unless `inherit`, prompt = the packet verbatim). If the Agent tool reports an error or abort for a
+   task, `AIEOS lock release <TASK>` at once and re-dispatch it once.
 2. When no agent of the wave is running: review reports and diffs, then
    `AIEOS check run-many <the wave's CHK IDs> --if-stale` and `AIEOS task done <TASK>` per task. Failures follow
    **failure-recovery** (`ai-eos:failure-recovery`).
@@ -51,6 +54,12 @@ Load **quality-assurance** (`ai-eos:quality-assurance`): every mandatory check p
 `AIEOS check run-many <CHK>... --if-stale`. Record genuinely inapplicable mandatory categories with a reason.
 Failures → **failure-recovery**. Then `AIEOS gate --complete`, `AIEOS trace`, `AIEOS completion-report`.
 
+## 4. Commit (only when `commit_on_ship` is true in `engineering/ai-eos.config.json`)
+
+After a passing gate, and only if `git status` shows uncommitted changes: `git add -A` and
+`git commit -m "<type>: <one line from the requirement titles>" -m "AI-EOS <workflow_id>: REQ-… verified; evidence
+EV-…"`. Commit on the current branch only; never push, never amend.
+
 ## Stop and hand over to the developer when
 
 - the workflow becomes `BLOCKED` (3 failed attempts) or an agent reports `blocked`;
@@ -62,14 +71,9 @@ Report what is done, what is left and the exact command to continue (`/ai-eos:sh
 
 ## Agents that never report
 
-If a completion notification never arrives and `AIEOS lock list` marks a lock `STALE` (no file activity for
-`stale_lock_minutes`), the agent ended without a report (API error, interruption): `AIEOS lock release --stale`, then
-re-dispatch the task once (`lock acquire`, packet, Agent). A second silent death is a blocker for the developer.
-
-## 4. Commit (only when `commit_on_ship` is true in `engineering/ai-eos.config.json`)
-
-After a passing gate: `git add -A` and `git commit -m "<type>: <one line from the requirement titles>" -m "AI-EOS
-<workflow_id>: REQ-… verified; evidence EV-…"`. Commit on the current branch only; never push, never amend.
+An Agent tool error is a completion: `AIEOS lock release <TASK>` and re-dispatch once. If no notification and no error
+ever arrive and `AIEOS lock list` marks the lock `STALE` (no file activity for `stale_lock_minutes`),
+`AIEOS lock release --stale` and re-dispatch once. A second silent death is a blocker for the developer.
 
 ## Report
 

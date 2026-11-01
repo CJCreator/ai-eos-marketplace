@@ -61,7 +61,7 @@ export async function run({ root, args, flags = {}, out }) {
   if (sub === 'install-settings') {
     // Merge the template's permissions into the project's Claude Code settings. Existing rules and
     // settings are kept; rules are only added. Run by the developer (the guard asks to confirm it).
-    const local = args.includes('--local');
+    const local = flags.local === true || flags.local === 'true' || args.includes('--local');
     const file = path.join(root, '.claude', local ? 'settings.local.json' : 'settings.json');
     const template = JSON.parse(fs.readFileSync(path.join(pluginRoot(), 'templates', 'claude-settings.project.json'), 'utf8'));
     let current = {};

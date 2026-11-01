@@ -9,7 +9,7 @@ import { appendEntry, table, writeSection } from './markers.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
 import { redact } from './secrets.mjs';
-import { loadState, setTaskState, setWorkflowState } from './state.mjs';
+import { loadState, setTaskState, setWorkflowState, taskState } from './state.mjs';
 
 export const FAILURE_CATEGORIES = ['build', 'test', 'lint', 'type', 'security', 'integration', 'environment', 'flaky', 'other'];
 const EMPTY = { items: [] };
@@ -162,7 +162,10 @@ export function runCheckWithRecovery(root, checkId) {
       setWorkflowState(root, 'VERIFYING', { actor: 'engine:recovery', reason: `${item.id} resolved` });
     }
   } else if (item.status === 'BLOCKED') {
+    const states = loadState(root);
     for (const taskId of item.task_ids) {
+      // Tasks that have not reported yet are not to blame for a shared check's failure; they keep running.
+      if (['PENDING', 'READY', 'IN_PROGRESS'].includes(taskState(states, taskId))) continue;
       try {
         setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} exhausted ${item.max_attempts} attempts` });
       } catch { /* task already in a terminal state */ }
@@ -192,6 +195,13 @@ export function reopen(root, recId, reason) {
     return structuredClone(it);
   });
   log(root, `#### ${recId} · reopened by developer · ${nowIso()}\n- Reason: ${reason}\n- New attempt budget: ${item.max_attempts}`);
+  // The tasks the item blocked become dispatchable again for the correction.
+  const states = loadState(root);
+  for (const taskId of item.task_ids) {
+    if (taskState(states, taskId) === 'BLOCKED') {
+      try { setTaskState(root, taskId, 'READY', { actor: 'human', reason: `${recId} reopened` }); } catch { /* ignore */ }
+    }
+  }
   renderRecovery(root);
   return item;
 }

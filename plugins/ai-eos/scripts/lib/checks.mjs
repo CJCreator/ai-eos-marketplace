@@ -298,7 +298,7 @@ export function recordVerdict(root, checkId, verdict, reason, { category, name }
 /** Regenerate checks.md from evidence files (the only source of rows). */
 export function renderChecks(root) {
   // Parallel check runs render concurrently: serialize the read-modify-write of checks.md.
-  return withLock(`${workspace(root).md('checks.md')}.lock`, () => renderChecksNow(root));
+  return withLock(`${workspace(root).dot}/checks-md.lock`, () => renderChecksNow(root));
 }
 
 function renderChecksNow(root) {

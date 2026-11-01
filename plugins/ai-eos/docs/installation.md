@@ -17,7 +17,7 @@ All commands below were exercised by `tests/install/install.test.mjs` against a 
 claude plugin marketplace add CJCreator/ai-eos-marketplace          # GitHub shorthand
 # or the full URL: claude plugin marketplace add https://github.com/CJCreator/ai-eos-marketplace.git
 claude plugin install ai-eos@ai-eos-marketplace --scope user
-claude plugin list                                                  # ai-eos@ai-eos-marketplace 1.0.0
+claude plugin list                                                  # ai-eos@ai-eos-marketplace <version>
 ```
 
 In a session: `/plugin marketplace add CJCreator/ai-eos-marketplace`, then `/plugin install ai-eos@ai-eos-marketplace`.

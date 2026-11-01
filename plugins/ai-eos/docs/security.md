@@ -71,9 +71,12 @@ workspace (`engineering/.ai-eos/`), the guards never auto-allow. `aieos guard ex
 AI-EOS is built for Claude Code's auto mode (`claude --permission-mode auto`, or `permissions.defaultMode: "auto"` in
 `~/.claude/settings.json`; project settings cannot set it). How the pieces combine, from the Claude Code docs:
 
-- A guard `allow` resolves the call: no prompt and no classifier review, so in-plan work runs at full speed.
-- A guard `ask` is shown to **you**, in auto mode as in every other mode. The classifier never answers it. With the
-  defaults those are exactly the prompts listed above.
+- A guard `allow` skips the permission prompt, so in-plan work does not wait for you. Whether Claude Code's
+  classifier still looks at such a call is not stated in its documentation; the live scenario P (no pre-approved
+  tools) completed with zero denials.
+- A guard `ask` is shown to **you** in every mode that can prompt (auto mode included; the classifier never answers
+  it). `dontAsk` and headless `-p` runs turn it into a denial. With the defaults those are exactly the prompts listed
+  above.
 - A guard `deny` blocks the call; your own `permissions.deny` rules block in every mode, and your `permissions.ask`
   rules still prompt even when the guard allows. `aieos config install-settings` therefore installs no `ask` rules:
   the guards already cover pushes, deployments and sensitive paths, and an `ask` rule would turn every planned CI or
@@ -83,16 +86,21 @@ AI-EOS is built for Claude Code's auto mode (`claude --permission-mode auto`, or
   denies them anyway.
 - The classifier also reviews each subagent's task description at dispatch and its final report. Task packets
   describe ordinary engineering work, so this is invisible in practice.
-- Broad `permissions.allow` rules (`Bash(*)`, `Bash(python*)`) are dropped in auto mode; the template keeps only narrow ones.
+- Broad `permissions.allow` rules (`Bash(*)`, `Bash(python*)`, bare tool names) are dropped in auto mode; the template's
+  narrow command rules stay, and the few broad ones it carries for manual mode are simply ignored there.
 
-`"guards": { "concerns": "classifier" }` hands the guards' removal, unplanned-P2 and off-plan concerns to the classifier
-when the session runs in auto mode (the guard then adds its reason as context for the model instead of prompting).
-Governance edits, outward-facing commands, plan changes and modified scripts still ask you. In other modes the
-setting has no effect.
+`"guards": { "concerns": "classifier" }` hands the guards' removal, unplanned-P2 and off-plan concerns about **shell
+commands** to the classifier when the session runs in auto mode (the guard then adds its reason as context for the
+model instead of prompting). Write/Edit decisions are never handed over: auto mode approves in-directory edits
+without any classifier review, so they keep asking. Governance edits, outward-facing commands, plan changes and
+modified scripts always ask you. In other modes the setting has no effect.
 
 What a fully unattended `/ai-eos:ship` still stops for, with the default config: a deletion the plan does not list,
-an edit outside the plan, a modified script being run, and (only when `commit_on_ship` is false) nothing else; with
-`concerns: "classifier"`, only the modified-script and plan-change prompts remain.
+an edit outside the plan, an unplanned P2 change, a modified script being run, a write target the guard cannot
+resolve (`$VAR`, `$(…)`), and Claude Code's own prompts (critical-path removals, your `ask` rules). With
+`concerns: "classifier"`, the deletion, off-plan and unplanned-P2 *commands* go to the classifier instead; edits, plan
+changes and modified scripts still ask. `AskUserQuestion` calls in the analysis stage are prompts too: pass
+`--no-questions` to `/ai-eos:analyze` to record open questions with defaults instead.
 
 ## Recommended settings (plugins cannot install these)
 
@@ -137,7 +145,7 @@ compliance.** Its artifacts support, but do not replace, your quality management
    them are denied.
 5. Native Windows has no sandbox. Git Bash does not provide one.
 6. In headless runs with `--permission-prompts none`, every `ask` becomes a denial (safe by design).
-7. macOS is not yet verified by the automated suites (Windows and Linux are).
+7. Live agent sessions were exercised on Windows and Linux; the self-test suites run on Windows, Linux and macOS in CI.
 8. Requires Claude Code 2.1.314+; older versions lack fields the guards rely on.
 
 ## Reporting a vulnerability

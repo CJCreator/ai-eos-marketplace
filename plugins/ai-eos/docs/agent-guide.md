@@ -40,7 +40,8 @@ Reviews: `aieos config models --review` sizes the diff against the base. Up to `
 changed lines with no sensitive (P2) file → reviewers run on `review_small_model` (sonnet); otherwise the table
 above. `regulated` keeps code and security review on opus.
 
-Values: `haiku`, `sonnet`, `opus`, `fable`, `inherit` (session model) or a full model ID. An `agents` entry wins over
+Values: `haiku`, `sonnet`, `opus`, `fable` or `inherit` (session model): the aliases the Agent tool's `model`
+parameter accepts. The recovery ladder (haiku → sonnet → opus) and the P2 floor only apply to ladder values. An `agents` entry wins over
 complexity routing. `"enabled": false` makes every agent use your session model. A dispatch after an invalid report
 or a `failed` report steps up one model, like a failed correction.
 

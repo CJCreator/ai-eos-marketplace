@@ -12,7 +12,7 @@ import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
 import { hasWorkspace } from '../../scripts/lib/paths.mjs';
 import { approve } from '../../scripts/lib/preconditions.mjs';
 import { reopen } from '../../scripts/lib/recovery.mjs';
-import { loadState, setWorkflowState } from '../../scripts/lib/state.mjs';
+import { loadState, setTaskState, setWorkflowState } from '../../scripts/lib/state.mjs';
 
 function perform(root, command, verb, rest, sessionId) {
   const reason = rest.slice(1).join(' ').trim();
@@ -37,7 +37,14 @@ function perform(root, command, verb, rest, sessionId) {
     const current = loadState(root).state;
     if (!['BLOCKED', 'FAILED'].includes(current)) return `⚠️ AI-EOS unblock refused: the workflow is ${current}, not BLOCKED or FAILED.`;
     setWorkflowState(root, to, { actor: 'human', reason: `${who}: ${reason}` });
-    return `✅ Workflow moved to ${to} by ${who}.`;
+    const state = loadState(root);
+    const freed = [];
+    for (const [taskId, t] of Object.entries(state.tasks || {})) {
+      if (t.state === 'BLOCKED') {
+        try { setTaskState(root, taskId, 'READY', { actor: 'human', reason: `unblocked to ${to}` }); freed.push(taskId); } catch { /* ignore */ }
+      }
+    }
+    return `✅ Workflow moved to ${to} by ${who}.${freed.length ? ` Tasks back to READY: ${freed.join(', ')}.` : ''}`;
   }
   if (command === 'ai-eos:review' && verb === 'accept') {
     if (!/^F-\d{3,}$/.test(rest[0] || '') || reason.length < 5) return '⚠️ Usage: /ai-eos:review accept F-NNN <reason (at least 5 characters)>';

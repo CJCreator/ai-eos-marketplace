@@ -48,6 +48,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
+| Added in 1.1–1.4 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing`, `archive`, `guard explain`, `lock release --stale`, `plan amend` |
 | Workspace | `init` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
 | Analysis | `detect` · `trace` · `scan secrets [--fail-on-findings]` |
 | Planning | `plan check [--submit]` · `plan render` · `plan hash` · `tasks ready` · `tasks waves` |

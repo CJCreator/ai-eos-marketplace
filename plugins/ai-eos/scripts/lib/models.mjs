@@ -1,6 +1,7 @@
 // Model routing: which model each agent dispatch uses. Deterministic, so the same task always gets the
 // same model and the choice is explainable. The orchestrator passes the result as the Agent tool's
-// `model`; agent frontmatter carries the same per-agent defaults for dispatches that omit it.
+// `model` on every dispatch; agent files declare `model: inherit`, so a dispatch without a model
+// (routing disabled) runs on the session model.
 //
 // Principle: fast models for well-specified, mechanical work; the strongest model where judgment and
 // missed issues are expensive (architecture, security, review, large or sensitive tasks, failed fixes).

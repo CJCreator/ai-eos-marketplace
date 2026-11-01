@@ -34,7 +34,9 @@ parallel without touching the same files, each with objective validation.
    `files_owned`). Planned deletions run without a prompt after approval; unplanned ones stop the agent for the
    developer, which stalls its whole wave.
 4. **Dependencies.** `depends_on` only for real ordering needs (interfaces, shared files, data).
-5. **Validation.** Each task lists checks that prove its acceptance criteria: `{ check_id, name, command, category }`
+5. **Validation.** Each task lists checks that prove its acceptance criteria: `{ check_id, name, command, category }`.
+   Mark a check that writes shared outputs (a build into `dist/`, code generation) with `"serial": true` so
+   `check run-many` never runs it alongside the others.
    with real project commands. Prefer **task-scoped commands** (e.g. `node --test test/api-health.test.js`) with
    distinct check IDs, so one task's check does not run another task's half-finished work. The same `check_id`
    must use the same command everywhere. Acceptance criteria that cannot be automated go in

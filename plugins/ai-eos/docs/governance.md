@@ -7,7 +7,7 @@
 | **P0 Read** | Reading code and docs, analysis | Allowed. Secret files denied by `guard-read`/`guard-bash` |
 | **P1 Development** | Assigned source edits, safe tests, docs | Allowed (auto-approved by the guard with `auto_allow`) when the plan is approved **and** the edit is inside the claimed task's ownership |
 | **P2 Sensitive** | Dependency manifests/lockfiles and installs, DB migrations, auth/security code, CI/infra files, `.claude/` and AI-EOS config | Covered by `/ai-eos:plan approve` when the task owns the file (listed in plan.md); otherwise `ask` |
-| **P3 Critical** | Destructive operations, production deploys/infra/data, force-push to protected branches | `deny`. Deploys become `ask` only after `/ai-eos:release approve`; catastrophic commands are always denied |
+| **P3 Critical** | Catastrophic operations (root/home/project deletion, raw devices), production deploys/infra/data, force-push to protected branches | `deny`. Deploys become `ask` only after `/ai-eos:release approve`. Ordinary deletions are `ask` (or allowed when the plan lists them in `files_deleted`) |
 
 Requirements with status `implemented`, `verified`, `deferred` or `rejected` are closed: `plan check` does not
 require tasks for them, and `aieos archive` sets `implemented` on the ones a finished workflow verified.

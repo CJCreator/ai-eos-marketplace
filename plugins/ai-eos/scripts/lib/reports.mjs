@@ -1,7 +1,7 @@
 // Agent report extraction, validation and persistence (driven by the SubagentStop hook).
 import { addFinding, loadFindings } from './findings.mjs';
 import { atomicWriteJson, nowIso } from './io.mjs';
-import { removeLock } from './locks.mjs';
+import { loadLocks, removeLock } from './locks.mjs';
 import { relToRoot, workspace } from './paths.mjs';
 import { loadPlan, PLUGIN_PREFIX, taskById } from './plan.mjs';
 import { validateWith } from './schema.mjs';
@@ -65,6 +65,12 @@ export function storeReport(root, report, { agentId = null, agentType = null } =
   const result = { task_id: report.task_id, transition: null, findings_added: [] };
   const { plan } = loadPlan(root);
   const task = taskById(plan, report.task_id);
+  // A report from an agent whose lock was released (stale) and re-dispatched to another instance is
+  // kept in history only: the running agent owns the task now.
+  const current = task ? loadLocks(root).locks.find((l) => l.task_id === task.task_id) : null;
+  if (task && current?.agent_id && agentId && current.agent_id !== agentId) {
+    return { task_id: report.task_id, transition: null, findings_added: [], superseded: true };
+  }
   if (task) {
     const state = loadState(root);
     const from = taskState(state, task.task_id);

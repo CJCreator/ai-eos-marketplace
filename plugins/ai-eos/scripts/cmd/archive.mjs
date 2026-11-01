@@ -9,6 +9,9 @@ export async function run({ root, args, flags, out }) {
   const state = loadState(root);
   const locks = loadLocks(root).locks;
   if (locks.length) throw new RuleError(`Cannot archive while tasks are locked (${locks.map((l) => l.task_id).join(', ')}); wait for their reports or release the locks first`);
+  if (['PREPARED', 'AWAITING_APPROVAL', 'APPROVED'].includes(state.release?.status) && !flags.force) {
+    throw new RuleError(`A release is in flight (${state.release.status}${state.release.version ? ` ${state.release.version}` : ''}). Deploy and validate it, or archive with --force --reason "<why>"`);
+  }
   if (state.state !== 'COMPLETED' && !flags.force) {
     throw new RuleError(`The workflow is ${state.state}, not COMPLETED. Archiving an unfinished workflow is the developer's decision: re-run with --force --reason "<why>"`);
   }

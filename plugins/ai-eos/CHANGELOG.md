@@ -6,7 +6,20 @@ versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **
 
 ## [1.4.0] - 2026-11-01
 
-Built for unattended use in Claude Code's auto mode.
+Built for unattended use in Claude Code's auto mode. An adversarial review of 1.1–1.4 (seven reviewer lenses,
+findings verified) closed the guard bypasses listed under Security.
+
+### Security
+- A write target the guard cannot resolve (`$VAR`, `$(…)`, after `cd -` or `cd $DIR`) is never auto-allowed: denied
+  for agents, asked for the orchestrator. Previously such writes reached outside ownership, `.env` and `.claude/`.
+- Writes through a symlink are checked against the real path; `cp -t`, `sort -o`, `curl -o`, `wget -O`, `sponge`
+  targets are checked; `… | xargs rm`, `rimraf`, `mv` out of the project ask; inline/heredoc scripts that write
+  (`node -e`, `python -c`, `python -` …) are denied for agents and ask for the orchestrator; bulk writers the guard
+  cannot enumerate (`git apply|am|cherry-pick|merge|pull|stash pop`, `patch`, `tar x`, `unzip`) likewise.
+- The engine auto-allow applies only to a bare `node` from PATH; a wrapped or non-standard invocation of a
+  state-changing subcommand asks. `sort -o` after a pipe is not a read-only filter.
+- Modified-script rule covers stdin (`node < x.js`), preload flags (`-r`, `--import`), directory entry points, scripts
+  in temp directories and case-insensitive paths; test files and validation commands are exempt.
 
 ### Added
 - `aieos archive`: closes a finished workflow (records copied to `engineering/archive/<workflow_id>/`, verified
@@ -27,6 +40,13 @@ Built for unattended use in Claude Code's auto mode.
 - `plan check` warns when an ownership glob's directory does not exist (typo that would block every edit).
 - `commit_on_ship` (default false): `/ai-eos:ship` commits after a passing gate.
 - `config install-settings --auto` sets `permissions.defaultMode: "auto"` in user settings.
+- `aieos tasks dispatch`: locks every dispatchable task and returns packets and routed models in one call.
+- `aieos plan amend <TASK> --add-files …`: widen a task's ownership without a full re-plan (re-approval applies).
+- `/ai-eos:analyze --no-questions`; only plan-changing questions are asked otherwise.
+- `check run-many` skips checks whose open recovery item waits for an unreported fix task (no burned attempts).
+- `/ai-eos:verify reopen|unblock` return the tasks they blocked to READY; a shared check's failure blocks only tasks that ran.
+- A late report from a replaced (stale) agent no longer takes over the task.
+- Shell writes into build/scratch directories (`dist/`, `coverage/`, `tmp/` …) need no ownership.
 - `init` ignores runtime churn (`locks.json`, `touched.json`, `prompts.jsonl`, `checkpoints/`, `evidence/logs/`)
   via `engineering/.ai-eos/.gitignore`; evidence JSON and reports stay committed.
 

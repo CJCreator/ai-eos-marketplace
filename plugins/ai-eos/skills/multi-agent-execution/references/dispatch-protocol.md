@@ -12,15 +12,13 @@ repeat:
       if all tasks VERIFIED: break
       if tasks IN_PROGRESS: wait for agent notifications; continue
       else: report blocked tasks and stop
-  for T in dispatchable:
-      aieos lock acquire T            # fails on overlap, missing approval, unverified deps
-      packet[T] = aieos task packet T
-  ONE message: Agent(subagent_type="ai-eos:<agent>", description="T: title", model=models[T].model, prompt=packet[T]) for each T
+  aieos tasks dispatch --json         # locks every dispatchable T; returns dispatches[] with packet + model
+  ONE message: Agent(subagent_type=d.subagent_type, description=d.description, model=d.model, prompt=d.packet) for each d
   on each completion:
       aieos task show T               # REPORTED | BLOCKED | FAILED | IN_PROGRESS (report_invalid)
       review the report and the diff now
   when aieos lock list is empty (whole wave finished):
-      for each REPORTED T: aieos check run <each validation CHK>; aieos task done T
+      aieos check run-many <union of the REPORTED tasks' CHKs> --if-stale; then aieos task done T for each
       BLOCKED   -> read blockers; resolve with the developer or re-plan
       FAILED    -> re-dispatch once with its blockers/output (lock release + lock acquire), else BLOCKED
       invalid   -> aieos lock release T; aieos lock acquire T; re-dispatch once with the error; else BLOCKED

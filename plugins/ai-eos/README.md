@@ -66,8 +66,9 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Fast verification:** checks run in parallel (`check run-many`), and a PASS is reused while the code it tested is
   unchanged (`--if-stale`). `aieos report timing` shows where the time went.
 - **No prompt fatigue:** with `auto_allow` (default) the guards approve every in-plan call themselves; you are asked only
-  for deletions the plan does not list (`files_deleted`), changes outside the approved plan, and scripts modified
-  during the run. Built for Claude Code's **auto mode**: see [docs/security.md](docs/security.md#auto-mode).
+  for deletions the plan does not list (`files_deleted`), changes outside the approved plan, unplanned P2 changes,
+  scripts modified during the run, and write targets the guard cannot resolve. Built for Claude Code's **auto mode**:
+  see [docs/security.md](docs/security.md#auto-mode).
 - **One feature after another:** `aieos archive` closes a finished workflow (records kept under `engineering/archive/`,
   verified requirements become `implemented`) and `/ai-eos:analyze` starts the next one from a clean workspace.
 - **Guardrails:** secrets never read or printed; catastrophic commands denied; P2 changes (dependencies, migrations,
@@ -155,6 +156,7 @@ Every transition is validated by the engine and appended to `engineering/.ai-eos
 | `guards.concerns` | `ask` | `classifier`: in auto mode, deletions, unplanned P2 and off-plan edits go to Claude Code's classifier instead of you |
 | `models` | see [agent guide](docs/agent-guide.md#model-routing) | Model per agent and per task complexity; `"enabled": false` uses your session model everywhere |
 | `auto_allow` | `true` | Guards approve in-plan calls without a prompt; deletions, off-plan changes and modified scripts still ask |
+| `syntax_checks` | `true` | Fast JSON/JavaScript/Python syntax check after every edit |
 | `regulated` | `false` | Adds privacy/audit review (e.g. healthcare). Never implies compliance |
 | `mandatory_categories` | build, lint, typecheck, unit | Each needs a fresh PASS or a justified NOT APPLICABLE |
 | `checks` | `[]` | Project-wide checks (`aieos check add …`) |

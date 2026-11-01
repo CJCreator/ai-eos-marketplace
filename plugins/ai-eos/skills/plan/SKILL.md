@@ -17,7 +17,7 @@ The developer typed this command. The AI-EOS hook has **already** recorded the a
 deterministically, before you read this. Your only job:
 
 1. Run `AIEOS approval status plan` and report its output verbatim (including any refusal reason).
-2. If approved, say that `/ai-eos:run` will execute the plan. Do not modify any file.
+2. If approved, say that `/ai-eos:ship` (run → review → verify) or `/ai-eos:run` executes the plan. Do not modify any file.
 
 Never try to record, repeat, simulate or work around an approval yourself.
 

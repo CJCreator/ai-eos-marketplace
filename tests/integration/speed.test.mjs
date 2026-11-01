@@ -28,7 +28,6 @@ describe('speed features on node-web', () => {
     assert.equal(r.code, 0);
     assert.ok(r.json.results.every((x) => x.reused && x.verdict === 'PASS'));
     assert.equal(evidenceCount(), 3);
-    assert.equal(aieos(dir, ['gate']).code === 0 || true, true);
   });
 
   test('a code change makes the PASS stale: --if-stale runs it again', () => {
@@ -45,11 +44,15 @@ describe('speed features on node-web', () => {
       priority: 'high', depends_on: [], files_owned: ['src/server/**'], acceptance_criteria: ['It works'],
       validation: [{ check_id: 'CHK-NODE-UNIT', name: 'unit', command: 'npm test', category: 'unit' }], expected_outputs: ['code'], complexity: 'S', status: 'PENDING',
     }] });
+    // The report is captured 1 ms after the latest PASS started: that PASS predates the report, so it
+    // cannot be reused; the re-run that follows starts later than the capture, so it can.
+    const latestUnit = fs.readdirSync(path.join(dir, 'engineering/.ai-eos/evidence')).filter((f) => /^EV-\d+\.json$/.test(f)).map((f) => readJson(dir, `engineering/.ai-eos/evidence/${f}`)).filter((e) => e.check_id === 'CHK-NODE-UNIT').at(-1);
     const state = readJson(dir, 'engineering/.ai-eos/state.json');
-    state.tasks['BE-001'] = { state: 'REPORTED', updated_at: new Date().toISOString(), report_captured_at: new Date(Date.now() + 1000).toISOString(), history: [] };
+    state.tasks['BE-001'] = { state: 'REPORTED', updated_at: new Date().toISOString(), report_captured_at: new Date(Date.parse(latestUnit.started_at) + 1).toISOString(), history: [] };
     fs.writeFileSync(path.join(dir, 'engineering/.ai-eos/state.json'), JSON.stringify(state, null, 2));
     let r = aieos(dir, ['check', 'run', 'CHK-NODE-UNIT', '--if-stale', '--json']);
     assert.notEqual(r.json.reused, true, 'report captured after the PASS: must re-run');
+    assert.equal(aieos(dir, ['check', 'run', 'CHK-NODE-UNIT', '--if-stale', '--json']).json.reused, true, 'the re-run postdates the report: reusable');
     assert.notEqual(aieos(dir, ['check', 'run', 'CHK-NODE-LINT', '--if-stale', '--json']).json.reused, true, 'stale since app.js changed');
     assert.equal(aieos(dir, ['check', 'run', 'CHK-NODE-LINT', '--if-stale', '--json']).json.reused, true, 'unrelated check: reused once fresh');
 

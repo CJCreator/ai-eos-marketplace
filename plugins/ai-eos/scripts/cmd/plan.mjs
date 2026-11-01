@@ -4,7 +4,10 @@ import { table, writeSection } from '../lib/markers.mjs';
 import { workspace } from '../lib/paths.mjs';
 import { planCheck, planHash } from '../lib/plan.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
-import { renderApprovalSection } from '../lib/preconditions.mjs';
+import { renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
+import { loadLocks } from '../lib/locks.mjs';
+import { atomicWriteJson, readJson } from '../lib/io.mjs';
+import fs from 'node:fs';
 import { loadState, setWorkflowState, taskState } from '../lib/state.mjs';
 
 function renderPlan(root, check) {
@@ -55,6 +58,37 @@ export async function run({ root, args, flags, out }) {
     out.print(hash || 'no plan', { hash });
     return hash ? 0 : 1;
   }
+  if (sub === 'amend') {
+    // Widen one task's ownership (or planned deletions) without re-running /ai-eos:plan. The approval
+    // hash changes, so the developer re-approves with /ai-eos:plan approve when approvals are on.
+    const taskId = args[1];
+    const addFiles = flags['add-files'] && flags['add-files'] !== true ? String(flags['add-files']).split(',').map((x) => x.trim()).filter(Boolean) : [];
+    const addDeleted = flags['add-deleted'] && flags['add-deleted'] !== true ? String(flags['add-deleted']).split(',').map((x) => x.trim()).filter(Boolean) : [];
+    if (!taskId || (!addFiles.length && !addDeleted.length)) throw new UsageError('Usage: aieos plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>]');
+    const ws = workspace(root);
+    const raw = readJson(ws.tasks, null);
+    const task = raw?.tasks?.find((t) => t.task_id === taskId);
+    if (!task) throw new RuleError(`Unknown task ${taskId}`);
+    const state = loadState(root);
+    const running = loadLocks(root).locks.find((l) => l.task_id === taskId);
+    if (running) throw new RuleError(`${taskId} is locked (running); wait for its report, then amend and re-dispatch`);
+    task.files_owned = [...new Set([...(task.files_owned || []), ...addFiles])];
+    if (addDeleted.length) task.files_deleted = [...new Set([...(task.files_deleted || []), ...addDeleted])];
+    const before = fs.readFileSync(ws.tasks, 'utf8');
+    atomicWriteJson(ws.tasks, raw);
+    const check = planCheck(root, config);
+    if (!check.ok) {
+      fs.writeFileSync(ws.tasks, before);
+      throw new RuleError(`Amendment rejected by plan check`, check.errors);
+    }
+    renderPlan(root, check);
+    const changes = syncApprovalState(root);
+    const note = config.require_plan_approval
+      ? `The plan changed: the developer must type /ai-eos:plan approve before ${taskId} runs.`
+      : 'Approval is not required; the amended plan is in effect.';
+    out.print(`${taskId} now owns ${task.files_owned.join(', ')}${task.files_deleted?.length ? ` and may delete ${task.files_deleted.join(', ')}` : ''}. ${note}${check.warnings.length ? `\nWarnings:\n- ${check.warnings.join('\n- ')}` : ''}`, { ok: true, task, warnings: check.warnings, changes, state: loadState(root).state });
+    return 0;
+  }
   if (sub === 'render') {
     const check = planCheck(root, config);
     if (!check.schemaValid) throw new RuleError('tasks.json does not match task.schema.json; run `aieos plan check`', check.errors);
@@ -62,7 +96,7 @@ export async function run({ root, args, flags, out }) {
     out.print(`Rendered plan.md (${check.plan?.tasks?.length || 0} tasks)`, { ok: true });
     return 0;
   }
-  if (sub !== 'check') throw new UsageError('Usage: aieos plan check [--submit] | plan render | plan hash');
+  if (sub !== 'check') throw new UsageError('Usage: aieos plan check [--submit] | plan render | plan hash | plan amend <TASK> --add-files <glob,…>');
 
   const check = planCheck(root, config);
   if (check.plan && check.schemaValid) renderPlan(root, check);

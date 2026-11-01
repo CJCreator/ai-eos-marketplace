@@ -69,7 +69,11 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
     if (copyInto(ws.md(name), path.join(dir, name))) copied.push(name);
   }
   if (copyInto(ws.config, path.join(dir, 'ai-eos.config.json'))) copied.push('ai-eos.config.json');
-  if (copyInto(ws.dot, path.join(dir, '.ai-eos'))) copied.push('.ai-eos/');
+  if (copyInto(ws.dot, path.join(dir, '.ai-eos'))) {
+    copied.push('.ai-eos/');
+    // The live workspace ignores runtime churn; the archive keeps everything, so drop the copied ignore file.
+    try { fs.rmSync(path.join(dir, '.ai-eos', '.gitignore'), { force: true }); } catch { /* ignore */ }
+  }
   // Agents' scratch notes belong to the workflow they were written in.
   const notes = path.join(ws.eng, 'notes');
   if (copyInto(notes, path.join(dir, 'notes'))) {
@@ -89,7 +93,8 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
   let implemented = [];
   if (current !== null && verified.length) {
     const r = markRequirementsImplemented(current, verified);
-    if (r.changed.length) atomicWrite(reqFile, r.text);
+    // Keep the file's line endings (CRLF checkouts would otherwise see whole-file churn).
+    if (r.changed.length) atomicWrite(reqFile, current.includes('\r\n') ? r.text.replace(/\n/g, '\r\n') : r.text);
     implemented = r.changed;
   }
 
@@ -101,17 +106,17 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
     atomicWrite(ws.md(name), fs.readFileSync(path.join(templates, name), 'utf8'));
     reset.push(name);
   }
-  for (const key of RUNTIME_JSON) {
-    try { fs.rmSync(ws[key], { force: true }); } catch { /* ignore */ }
-  }
-  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`]) {
-    try { fs.rmSync(target, { force: true }); } catch { /* ignore */ }
-  }
-  for (const d of [ws.reports, ws.evidence, ws.checkpoints]) {
-    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
-  }
-  for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) {
-    try { fs.rmSync(path.join(ws.dot, lock), { force: true }); } catch { /* ignore */ }
+  // Windows can hold files open briefly (editors, indexers): retry, and never report a reset that did not happen.
+  const failed = [];
+  const rm = (target, recursive = false) => {
+    try { fs.rmSync(target, { recursive, force: true, maxRetries: 10, retryDelay: 50 }); } catch (err) { failed.push(`${path.relative(root, target)}: ${err.code || err.message}`); }
+  };
+  for (const key of RUNTIME_JSON) rm(ws[key]);
+  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`]) rm(target);
+  for (const d of [ws.reports, ws.evidence, ws.checkpoints]) rm(d, true);
+  for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) rm(path.join(ws.dot, lock));
+  if (failed.length) {
+    throw new Error(`Archive copied to ${path.relative(root, dir)} but the live workspace could not be fully reset (close programs holding these files and run \`aieos archive --force --reason "retry"\`): ${failed.join('; ')}`);
   }
   atomicWriteJson(ws.state, newState());
   initWorkspace(root);

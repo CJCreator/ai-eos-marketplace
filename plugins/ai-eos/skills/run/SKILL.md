@@ -29,11 +29,13 @@ protocol exactly:
 1. `AIEOS tasks ready --json` → `dispatchable` (already limited by dependencies, ownership overlap and the free
    parallel slots). Restrict to the task IDs / `--wave` in the arguments, and to `--max-parallel`, if given. With
    `--dry-run`, show the waves, the dispatchable tasks and their ownership, then stop without locking anything.
-2. For each dispatchable task: `AIEOS lock acquire <TASK>`, then `AIEOS task packet <TASK>`.
-3. Launch all dispatchable tasks **in one message**: Agent tool with `subagent_type: "ai-eos:<agent>"`,
-   `description: "<TASK>: <title>"`, `model: <models[TASK].model>` from step 1 (omit it when `inherit`), and the
-   packet as the prompt, verbatim. The engine routes small tasks to fast models and large, sensitive or
-   previously failed tasks to the strongest one; do not override it.
+2. `AIEOS tasks dispatch --json` (add `--max N` for `--max-parallel`) locks every dispatchable task in one call and
+   returns `dispatches[]`: `subagent_type`, `description`, `model` and the `packet`. (`lock acquire` + `task packet`
+   per task is the manual equivalent.)
+3. Launch all dispatches **in one message**: Agent tool with the given `subagent_type`, `description`, `model` (omit
+   it when `inherit`) and the packet as the prompt, verbatim. The engine routes small tasks to fast models and large,
+   sensitive or previously failed tasks to the strongest one; do not override it. An Agent tool error counts as a
+   completion: `AIEOS lock release <TASK>` and re-dispatch once.
 4. As each agent finishes, review its report and diff. Once **every agent of the wave has finished**
    (`AIEOS lock list` shows no locks), run the union of the reported tasks' validation checks in **one** call,
    `AIEOS check run-many <CHK>... --if-stale` (parallel; each check once even if several tasks share it), then

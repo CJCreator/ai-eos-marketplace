@@ -101,7 +101,7 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   let touchedFiles = null;
   const touched = () => {
     if (touchedFiles === null) {
-      touchedFiles = new Set(ws ? (safe(paths.touched, { entries: [] })?.entries || []).map((e) => e.path).filter((p) => p && !p.startsWith('engineering/')) : []);
+      touchedFiles = new Set(ws ? (safe(paths.touched, { entries: [] })?.entries || []).map((e) => e.path).filter((p) => p && !p.startsWith('engineering/')).map((p) => (NOCASE ? p.toLowerCase() : p)) : []);
     }
     return touchedFiles;
   };
@@ -141,9 +141,11 @@ export function explainCommand(root, command, { actor, toolName = 'Bash' }) {
 }
 
 /**
- * Apply guards.concerns: with "classifier" and auto mode, an `ask` made only of classifier-safe
- * concerns (removal, unplanned P2, off-plan) is left to Claude Code's classifier; the reason is
- * passed to the model as context instead. Governance and outward-facing concerns always ask a person.
+ * Apply guards.concerns to a shell-command decision: with "classifier" and auto mode, an `ask` made
+ * only of classifier-safe concerns (removal, unplanned P2, off-plan) is left to Claude Code's classifier;
+ * the reason is passed to the model as context instead. Governance, outward-facing, plan-definition and
+ * modified-script concerns always ask a person. Write/Edit decisions are never deferred: auto mode
+ * approves in-directory edits without classifier review, so deferring would mean no review at all.
  */
 export function applyConcernPolicy(result, { config, permissionMode }) {
   if (result.decision !== 'ask') return result;

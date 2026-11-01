@@ -16,7 +16,8 @@ that no two agents modify the same files.
 
 ## Required inputs
 
-- Workflow state `READY` (or a running state) and a **valid** plan approval (`aieos approval status plan`).
+- Workflow state `READY` (or a running state) and a **valid** plan approval (`aieos approval status plan`), unless
+  `require_plan_approval` is false.
 - `engineering/.ai-eos/tasks.json`, `ai-eos.config.json` (`max_parallel_agents`).
 
 ## Execution workflow
@@ -25,10 +26,10 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
 
 1. `aieos tasks ready --json` → `dispatchable` (filtered for dependencies, ownership overlap within the wave, and the
    free parallel slots after subtracting running locks).
-2. For each dispatchable task: `aieos lock acquire <TASK>`, then `aieos task packet <TASK>`.
-3. Launch every dispatchable task **in one message** with the Agent tool:
-   `subagent_type: "ai-eos:<agent>"`, `description: "<TASK>: <title>"`, `model: <models[TASK].model>` from
-   `tasks ready --json` (omit when `inherit`), `prompt: <the packet, verbatim>`.
+2. `aieos tasks dispatch --json`: locks every dispatchable task and returns `dispatches[]` (`subagent_type`,
+   `description`, `model`, `packet`). Manual equivalent: `lock acquire <TASK>` + `task packet <TASK>`.
+3. Launch every dispatch **in one message** with the Agent tool: the given `subagent_type`, `description`, `model`
+   (omit when `inherit`), `prompt: <the packet, verbatim>`.
 4. Agents may run in the background; wait for completion notifications rather than polling. The SubagentStop hook
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
 5. As each agent finishes: read its report (`aieos task show <TASK>`) and **inspect the actual diff** of its files.

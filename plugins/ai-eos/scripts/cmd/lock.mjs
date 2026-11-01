@@ -44,8 +44,16 @@ export async function run({ root, args, flags, out }) {
     return 0;
   }
 
+  const lock = acquireLock(root, task, { config });
+  out.print(`Locked ${taskId} for ${lock.agent_type}: ${lock.files_owned.join(', ')}`, { ok: true, lock });
+  return 0;
+}
+
+/** Lock a task for execution after checking the workflow, approval, task state and dependencies. */
+export function acquireLock(root, task, { config = loadConfig(root).config } = {}) {
   syncApprovalState(root);
   const state = loadState(root);
+  const taskId = task.task_id;
   const unmet = [];
   if (!RUNNABLE_WORKFLOW.includes(state.state)) unmet.push(`Workflow is ${state.state}; tasks run only in ${RUNNABLE_WORKFLOW.join(', ')}`);
   if (config.require_plan_approval) {
@@ -67,6 +75,5 @@ export async function run({ root, args, flags, out }) {
   }
   setTaskState(root, taskId, 'IN_PROGRESS', { actor: 'orchestrator', reason: 'lock acquired' });
   if (state.state === 'READY') setWorkflowState(root, 'IN_PROGRESS', { actor: 'orchestrator', reason: `${taskId} dispatched` });
-  out.print(`Locked ${taskId} for ${lock.agent_type}: ${lock.files_owned.join(', ')}`, { ok: true, lock });
-  return 0;
+  return lock;
 }

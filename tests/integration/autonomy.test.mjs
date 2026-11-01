@@ -83,8 +83,7 @@ describe('unattended workflow on node-web (approval not required)', () => {
     const w = hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: abs('engineering/.ai-eos/tasks.json') }, permission_mode: 'auto' });
     assert.equal(decisionOf(w), 'ask', 'plan definition always asks');
     const off = hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: abs('scripts/build.js') }, permission_mode: 'auto' });
-    assert.equal(decisionOf(off), null);
-    assert.match(off.json?.hookSpecificOutput?.additionalContext || '', /off-plan/);
+    assert.equal(decisionOf(off), 'ask', 'edits are never deferred: auto mode would approve them without any review');
     setConfig({ guards: { ...config().guards, concerns: 'ask' } });
   });
 

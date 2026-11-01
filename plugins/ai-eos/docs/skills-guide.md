@@ -1,6 +1,6 @@
 # Skills guide
 
-AI-EOS ships 18 skills in `skills/<name>/SKILL.md`.
+AI-EOS ships 20 skills in `skills/<name>/SKILL.md`.
 
 ## Command skills (developer entry points)
 

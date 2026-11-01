@@ -3,10 +3,10 @@
 import { UsageError } from '../lib/errors.mjs';
 import { explainCommand, guardContext } from '../lib/guardctx.mjs';
 import { loadLocks } from '../lib/locks.mjs';
-import { hasWorkspace, relToRoot } from '../lib/paths.mjs';
+import { canonicalPath, hasWorkspace, relToRoot } from '../lib/paths.mjs';
 import { actorOf } from '../lib/policy.mjs';
 
-const USAGE = 'Usage: aieos guard explain <command...> [--tool PowerShell] [--agent ai-eos:<agent>] [--task <TASK>]\n' +
+const USAGE = 'Usage: aieos guard explain [--tool PowerShell] [--agent ai-eos:<agent>] [--task <TASK>] -- <command...>   (put -- before a command that has its own flags)\n' +
   '       aieos guard explain --write <path> [--agent ai-eos:<agent>] [--task <TASK>]';
 
 function resolveActor(root, flags) {
@@ -40,7 +40,7 @@ export async function run({ root, args, flags, out }) {
   const { actor, note } = resolveActor(root, flags);
   if (flags.write) {
     const target = String(flags.write);
-    const abs = target.startsWith('/') || /^[A-Za-z]:/.test(target) ? target : `${root}/${target}`;
+    const abs = canonicalPath(target.startsWith('/') || /^[A-Za-z]:/.test(target) ? target : `${root}/${target}`);
     const rel = relToRoot(abs, root);
     const context = guardContext(root, { actor, toolName: 'Write' });
     const d = context.writeCheck(rel, abs, false);

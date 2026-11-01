@@ -12,7 +12,10 @@ export const DEFAULTS = Object.freeze({
   schema_version: 1,
   require_plan_approval: true,
   max_recovery_attempts: 3,
-  max_parallel_agents: 3,
+  max_parallel_agents: 7,
+  // Hooks auto-allow tool calls the guards have no objection to; deletions and changes outside
+  // the approved plan still ask, and deny rules always apply. Set false for prompts as usual.
+  auto_allow: true,
   regulated: false,
   mandatory_categories: ['build', 'lint', 'typecheck', 'unit'],
   checks: [],

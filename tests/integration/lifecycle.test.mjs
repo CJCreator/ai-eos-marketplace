@@ -135,14 +135,26 @@ describe('AI-EOS lifecycle on node-web', () => {
   });
 
   test('file ownership prevents uncontrolled concurrent edits', () => {
-    assert.equal(writeGuard('src/server/app.js', BE), null);
-    assert.equal(writeGuard('test/api-health.test.js', BE), null);
+    assert.equal(writeGuard('src/server/app.js', BE), 'allow', 'in-plan edit: auto_allow');
+    assert.equal(writeGuard('test/api-health.test.js', BE), 'allow');
     assert.equal(writeGuard('src/frontend/render.js', BE), 'deny', 'backend cannot touch frontend files');
-    assert.equal(writeGuard('public/index.html', FE), null);
+    assert.equal(writeGuard('public/index.html', FE), 'allow');
     assert.equal(writeGuard('src/server/app.js', FE), 'deny');
     assert.equal(writeGuard('src/server/app.js'), 'deny', 'main session cannot edit a file a running agent owns');
     assert.equal(writeGuard('src/server/app.js', as('general-purpose', 'gp-1')), 'deny', 'non-AI-EOS subagents blocked too');
     assert.equal(writeGuard('package.json', BE), 'deny', 'outside ownership even if P2');
+  });
+
+  test('auto_allow during the run: in-plan work flows, deletions and off-plan changes ask', () => {
+    assert.equal(writeGuard('scripts/build.js'), 'ask', 'main session edit outside every task: off-plan');
+    assert.equal(writeGuard('engineering/notes/run.md'), 'allow');
+    assert.equal(decisionOf(bash(`node "${AIEOS}" check run CHK-NODE-UNIT`)), 'allow', 'planned check runs without a prompt');
+    assert.equal(decisionOf(bash(`node "${AIEOS}" tasks ready --json | head -40`)), 'allow');
+    assert.equal(decisionOf(bash('npm test', BE)), 'allow');
+    assert.equal(decisionOf(bash('git diff --stat', FE)), 'allow');
+    assert.equal(decisionOf(bash('rm src/server/store.js', BE)), 'ask', 'deleting a file always asks');
+    assert.equal(decisionOf(bash('npm install zod', BE)), 'ask', 'BE-001 does not own package.json: unplanned dependency');
+    assert.equal(decisionOf(bash('echo x > src/frontend/x.js', BE)), 'deny', 'shell writes respect ownership');
   });
 
   test('agents implement, post-write tracks changes, reports are validated and captured', () => {

@@ -3,6 +3,7 @@ import { RuleError, UsageError } from '../lib/errors.mjs';
 import { table, writeSection } from '../lib/markers.mjs';
 import { workspace } from '../lib/paths.mjs';
 import { planCheck, planHash } from '../lib/plan.mjs';
+import { sensitiveKind } from '../lib/policy.mjs';
 import { renderApprovalSection } from '../lib/preconditions.mjs';
 import { loadState, setWorkflowState, taskState } from '../lib/state.mjs';
 
@@ -33,7 +34,14 @@ function renderPlan(root, check) {
   writeSection(file, 'tasks', tasks.length ? `${summary}\n\n${details.join('\n\n')}` : '_No tasks._');
   const waves = check.waves.map((w, i) => `- Wave ${i + 1}: ${w.join(', ')}`);
   const warn = check.warnings.map((w) => `- ⚠ ${w}`);
-  writeSection(file, 'waves', [...waves, ...(warn.length ? ['', ...warn] : [])].join('\n') || '_No waves (plan invalid)._');
+  // P2 files a task owns: approving the plan pre-approves these changes (no second prompt during
+  // /ai-eos:run), so they are listed explicitly for the developer to review before approving.
+  const extra = loadConfig(root).config.guards.extra_sensitive_paths || [];
+  const p2 = tasks.flatMap((t) => t.files_owned.map((g) => [t.task_id, g, sensitiveKind(g, extra) || sensitiveKind(g.replace(/\/\*\*$|\/\*$/, '/x'), extra)]))
+    .filter(([, , kind]) => kind && kind !== 'Claude Code configuration')
+    .map(([id, g, kind]) => `- ⚑ ${id} changes \`${g}\` (${kind}): pre-approved by /ai-eos:plan approve`);
+  const p2Block = p2.length ? ['', '**Sensitive (P2) changes approved with this plan:**', ...p2] : [];
+  writeSection(file, 'waves', [...waves, ...(warn.length ? ['', ...warn] : []), ...p2Block].join('\n') || '_No waves (plan invalid)._');
 }
 
 export async function run({ root, args, flags, out }) {

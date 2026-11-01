@@ -4,6 +4,25 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.1.0] - 2026-11-01
+
+### Added
+- `auto_allow` config option (default `true`): in a project with a workspace, the guards approve every call they have no
+  objection to, so in-plan work runs without permission prompts. Deletions (`rm`, `unlink`, `git rm`, `git branch -d`,
+  `find -delete`, dependency removal, destructive migrations) and changes outside the approved plan still ask.
+- `aieos config install-settings [--local]`: merges the settings template into `.claude/settings.json` (adds rules only).
+- Settings template `permissions.allow` list for read-only, build and test commands of common stacks.
+- `plan.md` lists the P2 files each task owns ("Sensitive (P2) changes approved with this plan").
+- Live scenario P: runs `/ai-eos:run` and `/ai-eos:verify` with no pre-approved tools and fails on any permission prompt.
+
+### Changed
+- Default `max_parallel_agents` is 7 (was 3).
+- P2 files a task owns are covered by the plan approval: no second prompt when its agent edits them, or installs
+  dependencies / runs migrations its task owns.
+- `aieos check run` and `recovery attempt` are auto-allowed when the check comes from the config or approved plan and
+  its command passes the guard.
+- Engine commands keep their auto-allow when followed by a read-only pipe filter (`| head`, `| jq …`).
+
 ## [1.0.0] - 2026-10-30
 
 ### Added

@@ -28,5 +28,47 @@ export async function run({ root, args, out }) {
     );
     return 0;
   }
-  throw new UsageError('Usage: aieos config validate | aieos config settings-template');
+  if (sub === 'install-settings') {
+    // Merge the template's permissions into the project's Claude Code settings. Existing rules and
+    // settings are kept; rules are only added. Run by the developer (the guard asks to confirm it).
+    const local = args.includes('--local');
+    const file = path.join(root, '.claude', local ? 'settings.local.json' : 'settings.json');
+    const template = JSON.parse(fs.readFileSync(path.join(pluginRoot(), 'templates', 'claude-settings.project.json'), 'utf8'));
+    let current = {};
+    if (fs.existsSync(file)) {
+      try {
+        current = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch (err) {
+        out.print(`${file} is not valid JSON (${err.message}); fix it first. Nothing was changed.`, { ok: false, file });
+        return 1;
+      }
+    }
+    const merged = mergeSettings(current, template, { local });
+    const added = Object.fromEntries(['allow', 'ask', 'deny'].map((k) => [k, merged.permissions[k].length - (current.permissions?.[k]?.length || 0)]));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(merged, null, 2)}\n`);
+    out.print(
+      `Merged AI-EOS permissions into ${file}: +${added.allow} allow, +${added.ask} ask, +${added.deny} deny rules. ` +
+      'Restart Claude Code (or /permissions) to apply.',
+      { ok: true, file, added },
+    );
+    return 0;
+  }
+  throw new UsageError('Usage: aieos config validate | aieos config settings-template | aieos config install-settings [--local]');
+}
+
+/** Union of permission rules; marketplace/plugin/sandbox entries added only where absent. */
+export function mergeSettings(current, template, { local = false } = {}) {
+  const out = structuredClone(current || {});
+  out.permissions = out.permissions || {};
+  for (const k of ['allow', 'ask', 'deny']) {
+    const have = out.permissions[k] || [];
+    out.permissions[k] = [...have, ...(template.permissions?.[k] || []).filter((r) => !have.includes(r))];
+  }
+  if (!local) {
+    out.extraKnownMarketplaces = { ...(template.extraKnownMarketplaces || {}), ...(out.extraKnownMarketplaces || {}) };
+    out.enabledPlugins = { ...(template.enabledPlugins || {}), ...(out.enabledPlugins || {}) };
+    if (out.sandbox === undefined && template.sandbox) out.sandbox = template.sandbox;
+  }
+  return out;
 }

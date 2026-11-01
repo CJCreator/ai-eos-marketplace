@@ -21,9 +21,10 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 
 - Input is JSON on stdin. Common fields: `session_id`, `cwd`, `hook_event_name`. Inside subagents, `agent_id` and
   `agent_type` (`ai-eos:<agent>`) are present on tool events. Windows tool paths are backslash-absolute.
-- Output: PreToolUse uses `hookSpecificOutput.permissionDecision` (`deny`/`ask`; `allow` only for an exact invocation of
-  this installation's engine with a read-only or engine subcommand; see docs/security.md). Stop/SubagentStop use `decision: "block"` + `reason`, honoring `stop_hook_active`, so they never loop.
-- **Guards never emit `allow` for ordinary calls.** Your normal permission settings stay in charge.
+- Output: PreToolUse uses `hookSpecificOutput.permissionDecision` (`deny`/`ask`/`allow`; see docs/security.md). Stop/SubagentStop use `decision: "block"` + `reason`, honoring `stop_hook_active`, so they never loop.
+- **`allow`** is emitted for the engine's own commands and, with `auto_allow` (default on, workspace only), for every
+  call the guard has no objection to. Deletions and off-plan changes still `ask`. With `auto_allow: false` the guards
+  never emit `allow` for ordinary calls and your permission settings stay in charge.
 - **Fail closed:** PreToolUse guards are registered with `onFailure: "block"`. A crash or a missing Node blocks the
   tool call with the error instead of silently allowing it.
 - **Inert without a workspace:** only universal protections (secrets, catastrophic commands, deployments, `.git`)

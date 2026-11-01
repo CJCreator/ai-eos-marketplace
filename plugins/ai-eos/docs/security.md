@@ -34,12 +34,42 @@ Claude Code's workspace trust. Changing that file needs your confirmation (P2). 
 repository, and keep `format.enabled` off unless your team relies on it. The edited file path is quoted so it is never
 shell-expanded.
 
+## Auto-allow (`auto_allow`, default on)
+
+In a project with an AI-EOS workspace, the guards **approve tool calls themselves** when they have no objection, so the
+workflow runs without permission prompts. Only these still stop for you:
+
+| Still asks | Examples |
+|---|---|
+| **Deleting things** | `rm file`, `unlink`, `git rm`, `git branch -d`, `find … -delete`, `npm uninstall`, recursive deletes, `prisma migrate reset` |
+| **Leaving the approved plan** | While a plan runs (`READY` … `RECOVERING`), the orchestrator or a non-AI-EOS subagent editing code no task owns; P2 changes (dependencies, migrations, CI, auth) the plan does not cover; system package installs |
+| **Outward-facing / governance** | `git push`, `gh pr merge`, `.claude/` and `ai-eos.config.json` edits, `config install-settings` |
+
+Everything denied before is still denied: secrets, engine records, catastrophic commands, writes outside a task's
+ownership, and deployments without `/ai-eos:release approve`. Implementation agents are confined to their claimed
+files either way, so "in the plan" is enforced, not assumed.
+
+What counts as approved by the plan:
+
+- Edits to files a task owns, by that task's agent (or by the orchestrator while fixing a failure in a planned file).
+- **P2 files a task owns** (for example `package.json`, `db/migrations/**`). `aieos plan render` lists them under
+  "Sensitive (P2) changes approved with this plan", so you see exactly what you approve. Dependency installs and
+  migrations run by the agent whose task owns the manifest or migration files are covered too.
+- `aieos check run` / `recovery attempt` for checks defined in the committed config or the approved plan, when the
+  check's command itself passes the guard.
+
+Set `"auto_allow": false` in `engineering/ai-eos.config.json` to get your normal permission prompts back. Without a
+workspace (`engineering/.ai-eos/`), the guards never auto-allow.
+
 ## Recommended settings (plugins cannot install these)
 
-Merge `templates/claude-settings.project.json` into the project's `.claude/settings.json`. It includes `PowerShell(...)`
+Run `node <plugin>/scripts/aieos.mjs config install-settings` (or `--local` for `.claude/settings.local.json`) to merge
+`templates/claude-settings.project.json` into the project's settings; it only adds rules and keeps yours. It also
+covers projects before `/ai-eos:analyze` creates the workspace. It includes `PowerShell(...)`
 equivalents of the `Bash(...)` rules, because on Windows the PowerShell tool is enabled by default and Bash rules do not
 cover it:
 
+- `permissions.allow` for the read-only, build and test commands of common stacks, so they never prompt.
 - `permissions.deny` for secret reads, engine records, `.git/**`, force pushes, `rm -rf /*`, destructive infra.
 - `permissions.ask` for pushes, publishing, infra tools, CI and `.claude/` edits.
 - `sandbox` (macOS, Linux, **WSL2 only**; native Windows runs unsandboxed): `enabled: true`, `filesystem.denyRead` for
@@ -63,7 +93,8 @@ compliance.** Its artifacts support, but do not replace, your quality management
 
 1. **Hooks are guardrails, not a security boundary.** A model deliberately obfuscating commands (for example building
    file names from fragments, or running a script that does the writing) can evade shell analysis. The OS sandbox and
-   permission rules are the boundary; human review of prompts is the backstop.
+   permission rules are the boundary; human review of prompts is the backstop. With `auto_allow` on, fewer calls reach
+   a human, so a script run by an agent (`node tools/x.js`, `bash setup.sh`) is trusted like any other in-plan command.
 2. Approval records are protected but not cryptographically signed; a deliberately adversarial process with file
    access could forge one. Signed approvals are planned for 1.1.
 3. Grep over a directory can surface contents of secret files that are not git-ignored. Keep `.env` in `.gitignore`.

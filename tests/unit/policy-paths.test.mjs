@@ -43,7 +43,30 @@ test('implementation agents: approval, claim and ownership', () => {
   assert.equal(decide('src/frontend/badge.js', fe, { planApprovalValid: false }), 'deny');
   assert.equal(decide(null, fe), 'deny', 'outside the project');
   const pkgLock = [{ task_id: 'FE-001', files_owned: ['package.json', 'src/**'], agent_id: 'agent-fe' }];
-  assert.equal(decide('package.json', fe, { locks: pkgLock }), 'ask', 'P2 inside ownership still asks');
+  assert.equal(decide('package.json', fe, { locks: pkgLock }), null, 'P2 inside ownership is covered by the plan approval');
+  const noApproval = structuredClone(DEFAULTS);
+  noApproval.require_plan_approval = false;
+  assert.equal(decide('package.json', fe, { locks: pkgLock, config: noApproval, planApprovalValid: false }), 'ask', 'P2 without a valid plan approval asks');
+});
+
+test('auto_allow: in-plan writes are allowed, off-plan and P2 outside the plan ask, denials unchanged', () => {
+  const planFiles = ['src/frontend/**', 'public/**', 'src/server/**', 'package.json'];
+  const auto = { autoAllow: true, planFiles };
+  assert.equal(decide('src/frontend/badge.js', fe, auto), 'allow');
+  assert.equal(decide('src/server/app.js', fe, auto), 'deny', 'outside the task ownership');
+  assert.equal(decide('engineering/repo-analysis.md', analyst, auto), 'allow');
+  assert.equal(decide('src/server/app.js', main, auto), 'allow', 'orchestrator fix inside the plan');
+  assert.equal(decide('package.json', main, auto), 'allow', 'P2 file the approved plan owns');
+  assert.equal(decide('lib/other.js', main, auto), 'ask', 'off-plan change while the plan runs');
+  assert.equal(decide('.github/workflows/ci.yml', main, auto), 'ask', 'P2 outside the plan');
+  assert.equal(decide('engineering/ai-eos.config.json', main, auto), 'ask');
+  assert.equal(decide('engineering/notes/x.md', main, auto), 'allow');
+  assert.equal(decide('lib/other.js', main, { ...auto, workflowState: 'DRAFT' }), 'allow', 'no plan running: nothing to stray from');
+  assert.equal(decide('package.json', main, { ...auto, workflowState: 'DRAFT' }), 'ask', 'P2 with no plan asks');
+  assert.equal(decide('.env', main, auto), 'deny');
+  assert.equal(decide('lib/other.js', main, { ...auto, hasWorkspace: false }), null, 'no workspace: normal permissions');
+  assert.equal(decide(null, main, auto), null, 'outside the project: normal permissions');
+  assert.equal(decide('.claude/settings.json', main, { ...auto, planFiles: ['.claude/**'] }), 'ask', 'Claude config is never pre-approved by a plan');
 });
 
 test('read-only agents write only engineering artifacts', () => {

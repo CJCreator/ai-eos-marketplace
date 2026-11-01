@@ -6,7 +6,7 @@ import { DEFAULTS, loadConfig } from '../../scripts/lib/config.mjs';
 import { hookRoot, preToolDecision, runHook, safeJson } from '../../scripts/lib/hookio.mjs';
 import { bindAgent } from '../../scripts/lib/locks.mjs';
 import { aieosScript, hasWorkspace, relToRoot, workspace } from '../../scripts/lib/paths.mjs';
-import { actorOf, evaluateCommand, isSecretPath, writeDecision } from '../../scripts/lib/policy.mjs';
+import { actorOf, evaluateCommand, isSecretPath, ownsSensitiveKind, PLAN_ACTIVE, writeDecision } from '../../scripts/lib/policy.mjs';
 
 runHook('guard-bash', async (input) => {
   const command = input.tool_input?.command;
@@ -27,19 +27,34 @@ runHook('guard-bash', async (input) => {
       releaseApproved = approvalStatus(root, 'release').valid;
     } catch { releaseApproved = false; }
   }
+  // auto_allow: commands the guard has no objection to run without a permission prompt, except
+  // deletions and changes outside the approved plan (see config.auto_allow).
+  const autoAllow = ws && config.auto_allow !== false;
+  const planActive = PLAN_ACTIVE.includes(state?.state);
+  const tasks = ws ? safeJson(paths.tasks, { tasks: [] }).value?.tasks || [] : [];
+  const planFiles = planActive ? tasks.flatMap((t) => t.files_owned || []) : [];
   let planApprovalValid = false;
   const writeCheck = (rel) => {
     return writeDecision({
       rel, abs: `${root}/${rel}`, actor, hasWorkspace: ws, config, workflowState: state?.state ?? null,
-      planApprovalValid: Boolean(planApprovalValid), locks,
+      planApprovalValid: Boolean(planApprovalValid), locks, planFiles, autoAllow,
     });
   };
-  if (ws && actor.kind === 'aieos-impl') {
+  if (ws && (actor.kind === 'aieos-impl' || (autoAllow && planActive))) {
     try {
       const { approvalStatus } = await import('../../scripts/lib/approvals.mjs');
       planApprovalValid = approvalStatus(root, 'plan').valid;
     } catch { planApprovalValid = false; }
   }
+  // A P2 change (dependency, migration) the approved plan assigns to this actor's task (or, for
+  // the orchestrator, to any task of the plan being executed) needs no second confirmation.
+  const extraSensitive = config.guards.extra_sensitive_paths || [];
+  const plannedChange = (kind) => {
+    if (!planApprovalValid || !planActive) return false;
+    if (actor.kind === 'aieos-impl') return ownsSensitiveKind(locks.find((l) => l.agent_id === actor.agentId)?.files_owned, kind, extraSensitive);
+    if (actor.kind === 'main') return ownsSensitiveKind(planFiles, kind, extraSensitive);
+    return false;
+  };
   const checkCommand = (checkId, recId) => {
     if (!ws) return null;
     try {
@@ -47,7 +62,6 @@ runHook('guard-bash', async (input) => {
       if (!id) return null;
       const fromConfig = (config.checks || []).find((c) => c.check_id === id)?.command;
       if (fromConfig) return fromConfig;
-      const tasks = safeJson(paths.tasks, { tasks: [] }).value?.tasks || [];
       for (const t of tasks) {
         const v = (t.validation || []).find((x) => x.check_id === id);
         if (v) return v.command;
@@ -71,6 +85,7 @@ runHook('guard-bash', async (input) => {
   const result = evaluateCommand(command, {
     actor, config, releaseApproved, checkCommand, toolName: input.tool_name, aieosPath: aieosScript(), root,
     relToRoot: (abs) => relToRoot(abs, root), writeCheck, secretFilesPresent, currentBranch,
+    autoAllow, plannedChange,
   });
 
   if (result.claim && result.decision !== 'deny' && actor.kind === 'aieos-impl') {
@@ -81,6 +96,6 @@ runHook('guard-bash', async (input) => {
   if (result.decision === 'deny' || result.decision === 'ask') {
     return preToolDecision(result.decision, `AI-EOS guard: ${result.reasons.join(' ')}`);
   }
-  if (result.decision === 'allow') return preToolDecision('allow', 'AI-EOS engine command');
+  if (result.decision === 'allow') return preToolDecision('allow', `AI-EOS guard: ${result.reasons.join(' ')}`);
   return undefined;
 });

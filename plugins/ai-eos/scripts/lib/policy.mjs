@@ -141,6 +141,18 @@ export function actorOf(agentType, agentId) {
 }
 
 const RUNNING = ['IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
+// States in which an approved plan is being executed: changes should stay inside it.
+export const PLAN_ACTIVE = ['READY', ...RUNNING];
+
+/** Is a project-relative path covered by any approved plan task's file ownership? */
+export function inPlan(rel, planFiles) {
+  return Boolean(rel !== null && rel !== undefined && planFiles?.length && matchAny(rel, planFiles, opts({ anchored: true })));
+}
+
+/** Does a list of owned globs cover a P2 group of the given kind (e.g. a planned dependency change)? */
+export function ownsSensitiveKind(files, kind, extra = []) {
+  return (files || []).some((f) => sensitiveKind(f, extra) === kind || sensitiveKind(f.replace(/\/\*\*$|\/\*$/, '/x'), extra) === kind);
+}
 
 function agentMayWriteEngineering(actor, rel) {
   const allowed = [...(AGENT_ENGINEERING_FILES[actor.agent] || []), 'engineering/notes/**'];
@@ -149,9 +161,25 @@ function agentMayWriteEngineering(actor, rel) {
 
 /**
  * Decide on a Write/Edit to `abs`.
- * ctx: { rel, abs, actor, hasWorkspace, config, workflowState, planApprovalValid, locks, unc }
+ * ctx: { rel, abs, actor, hasWorkspace, config, workflowState, planApprovalValid, locks, unc,
+ *        planFiles (all approved tasks' files_owned), autoAllow (config.auto_allow with a workspace) }
+ *
+ * With autoAllow, a write the guard has no objection to is returned as 'allow' (no permission
+ * prompt), except an off-plan change: the main session (or a non-AI-EOS subagent) editing
+ * application code that no task of the approved plan owns while the plan is being executed.
  */
 export function writeDecision(ctx) {
+  const d = baseWriteDecision(ctx);
+  const { rel, actor } = ctx;
+  if (d.decision || !ctx.autoAllow || !ctx.hasWorkspace || ctx.unc || rel === null || rel === undefined) return d;
+  if ((actor.kind === 'main' || actor.kind === 'other-subagent') && PLAN_ACTIVE.includes(ctx.workflowState) &&
+    !/^engineering\//i.test(rel) && !inPlan(rel, ctx.planFiles)) {
+    return { decision: 'ask', reason: `${rel} is outside the approved plan's file ownership; confirm this off-plan change.` };
+  }
+  return { decision: 'allow', reason: 'within policy and the approved plan (auto_allow)' };
+}
+
+function baseWriteDecision(ctx) {
   const { rel, abs, actor, hasWorkspace, config } = ctx;
   const guards = config?.guards || {};
   const sub = actor.kind !== 'main';
@@ -208,8 +236,10 @@ export function writeDecision(ctx) {
         reason: `${rel} is outside ${own.task_id}'s file ownership (${own.files_owned.join(', ')}). Report the need as a blocker instead of editing it.`,
       };
     }
+    // The developer already approved this task's ownership of the file in the plan (plan approval
+    // is bound to the plan hash), so a P2 file the task owns needs no second confirmation.
     const kind = exempt ? null : sensitiveKind(rel, guards.extra_sensitive_paths || []);
-    if (kind) return { decision: 'ask', reason: `P2 sensitive change (${kind}) by ${own.task_id}: ${rel}. Requires your approval.` };
+    if (kind && !ctx.planApprovalValid) return { decision: 'ask', reason: `P2 sensitive change (${kind}) by ${own.task_id}: ${rel}. Requires your approval.` };
     return { decision: null };
   }
 
@@ -230,7 +260,8 @@ export function writeDecision(ctx) {
   }
 
   const kind = exempt ? null : sensitiveKind(rel, guards.extra_sensitive_paths || []);
-  if (kind && !(kind === 'Claude Code configuration' && rel === 'CLAUDE.md' && actor.kind === 'main')) {
+  const plannedP2 = kind !== 'Claude Code configuration' && ctx.planApprovalValid && PLAN_ACTIVE.includes(ctx.workflowState) && inPlan(rel, ctx.planFiles);
+  if (kind && !plannedP2 && !(kind === 'Claude Code configuration' && rel === 'CLAUDE.md' && actor.kind === 'main')) {
     return { decision: 'ask', reason: `P2 sensitive change (${kind}): ${rel}. Requires your approval.` };
   }
   return { decision: null };
@@ -303,6 +334,9 @@ export function isRootish(target, ctx = {}) {
   if (ctx.homeAbs && p.toLowerCase() === ctx.homeAbs.toLowerCase()) return true;
   return false;
 }
+
+// Read-only filters that may follow an engine command in a pipe without losing its auto-allow.
+const PIPE_FILTERS = new Set(['head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'sort', 'uniq', 'jq', 'cut', 'tr', 'column', 'select-object', 'select-string', 'sls', 'format-table', 'ft', 'out-string']);
 
 const RELATIVE_ROOTISH = /^(\.|\.\/|\.\/\*|\*|\.\*|\.\.|\.\.\/|\.\.\/\*)$/;
 
@@ -750,6 +784,11 @@ export function evaluateCommand(command, ctx = {}) {
   const deployConfigured = (config.deploy?.commands || []).map((c) => c.trim()).filter(Boolean);
   const allowList = regexes(guards.allow_commands);
   const push = (decision, reason) => results.push({ decision, reason });
+  // Deletions the guard does not otherwise object to. With ctx.autoAllow they still need a
+  // confirmation (auto-allow covers everything except removing things and off-plan changes).
+  const removals = [];
+  const removal = (reason) => removals.push(reason);
+  const planned = (kind) => Boolean(ctx.plannedChange && ctx.plannedChange(kind));
   const gctx = { ...ctx, extraSecret };
 
   if (/(^|[\s;&|])([\w:.-]+)\s*\(\)\s*\{\s*\2\s*\|\s*\2\s*&\s*\}\s*;?\s*\2(?![\w])/.test(rawAll)) push('deny', 'Fork bomb pattern.');
@@ -804,6 +843,11 @@ export function evaluateCommand(command, ctx = {}) {
       const p = strict ? cliPositionals(strict) : loose;
       const flags = strict || words;
       if (p[0] === 'claim' && p[1]) claim = p[1];
+      if (p[0] === 'config' && p[1] === 'install-settings' && !sub) {
+        push('ask', 'Installing permission rules into .claude/ settings changes what runs without a prompt; confirm it.');
+        aieosOnly = false;
+        continue;
+      }
       if (sub && !SUBAGENT_AIEOS(p, flags)) {
         push('deny', `\`aieos ${p.slice(0, 2).join(' ')}\` is an orchestrator-only command; subagents report results instead.`);
         aieosOnly = false;
@@ -811,11 +855,15 @@ export function evaluateCommand(command, ctx = {}) {
       }
       if ((p[0] === 'check' && p[1] === 'run' && p[2]) || (p[0] === 'recovery' && p[1] === 'attempt')) {
         const underlying = ctx.checkCommand ? ctx.checkCommand(p[0] === 'check' ? p[2] : null, p[0] === 'recovery' ? p[2] : null) : null;
+        let clean = false;
         if (underlying) {
           const inner = evaluateCommand(underlying, { ...ctx, checkCommand: null, actor: { kind: 'main' } });
           if (inner.decision === 'deny' || inner.decision === 'ask') push(inner.decision, `The check's command is guarded: ${inner.reasons.join(' ')}`);
+          else clean = true;
         }
-        aieosOnly = false;
+        // A check whose command comes from the committed config or the approved plan and that the
+        // guard finds clean runs without a prompt; an unknown check is left to normal permissions.
+        if (!(strict && clean)) aieosOnly = false;
         if (strict) continue;
       } else if (strict) {
         if (!(SUBAGENT_AIEOS(p, strict) || (!sub && ORCHESTRATOR_AIEOS(p)))) aieosOnly = false;
@@ -824,7 +872,9 @@ export function evaluateCommand(command, ctx = {}) {
       // Not an exact invocation (node flags, wrappers, another script path): never auto-allowed;
       // it is evaluated below like any other command.
     }
-    aieosOnly = false;
+    // `… aieos … | head -20` and similar: a read-only filter at the end of a pipe does not
+    // change what the engine command does.
+    if (!(seg.piped && !loose && PIPE_FILTERS.has(head) && !seg.redirects.length && !body)) aieosOnly = false;
 
     // python -m <module> / npx-style runners: evaluate the tool they run.
     if (['python', 'python3', 'py'].includes(head) && args[0] === '-m' && args[1]) {
@@ -908,7 +958,14 @@ export function evaluateCommand(command, ctx = {}) {
         if (!targets.length || !resolved.every(({ t, r }) => isArtifactTarget(r.rel ?? t))) {
           push('ask', `Recursive or wildcard delete of ${targets.join(', ') || '(unspecified)'}: confirm it.`);
         }
+      } else {
+        const kept = resolved.filter(({ t, r }) => !isArtifactTarget(r.rel ?? t) && !isTempPath(r.abs, t));
+        if (kept.length) removal(`Deleting ${kept.map((x) => x.t).join(', ')}; confirm it.`);
       }
+    }
+    if (head === 'unlink' || head === 'trash' || head === 'trash-put') {
+      const kept = positional(args).filter((t) => !isTempPath(resolveTarget(t, cwd, ctx).abs, t));
+      if (kept.length) removal(`Deleting ${kept.join(', ')}; confirm it.`);
     }
     if (head === 'find') {
       const firstExpr = args.findIndex((x) => /^[-!(]/.test(x));
@@ -920,6 +977,7 @@ export function evaluateCommand(command, ctx = {}) {
         const absoluteRoot = paths.some((p) => !RELATIVE_ROOTISH.test(p) && isRootish(p, rootCtx));
         if (absoluteRoot || (!filtered && roots.includes(true))) push('deny', 'find … -delete over a root, home or whole-project path.');
         else if (!filtered) push('ask', 'find … -delete without filters; confirm it.');
+        else if (!paths.every((p) => isArtifactTarget(p) || isTempPath(resolveTarget(p, cwd, ctx).abs, p))) removal('find … -delete removes files; confirm it.');
       }
     }
     if (['mv', 'move-item', 'mi', 'move'].includes(head) && positional(args).slice(0, -1).some((t) => destroysRoot(t, cwd, ctx) === true)) {
@@ -1070,6 +1128,10 @@ export function evaluateCommand(command, ctx = {}) {
     if (head === 'git') {
       const r = gitRules(args, gctx, protectedBranches);
       if (r) push(r.decision, r.reason);
+      const { args: gargs } = gitParse(args);
+      if (gargs[0] === 'rm' && !gargs.includes('--cached')) removal('git rm deletes files; confirm it.');
+      if (gargs[0] === 'branch' && gargs.some((x) => x === '-d' || x === '--delete')) removal('Deleting a branch; confirm it.');
+      if (gargs[0] === 'worktree' && gargs[1] === 'remove') removal('Removing a worktree; confirm it.');
     }
     if (head === 'gh' && args[0] === 'repo' && args[1] === 'delete') push('deny', 'Deleting a repository.');
     if (head === 'gh' && args[0] === 'pr' && args[1] === 'merge') push('ask', 'Merging a pull request is outward-facing.');
@@ -1079,13 +1141,18 @@ export function evaluateCommand(command, ctx = {}) {
     if (migration) {
       const target = `${envSelectorValues(args).join(' ')} ${args.filter((x) => /(host|url|@|:\/\/)/i.test(x)).join(' ')} ${args.find((x) => /^-h$/.test(x)) ? args[args.indexOf('-h') + 1] : ''}`;
       if (PROD.test(target) || PROD.test(raw.replace(/["'][^"']*["']/g, ''))) push('deny', `P3 ${migration} against what looks like production. Not performed.`);
-      else push('ask', `P2 database change (${migration}): confirm it.`);
+      else if (/\b(reset|drop|flush|clean|truncate|delete|revert|rollback|down|downgrade|undo)\b/i.test(migration)) push('ask', `P2 destructive database change (${migration}): confirm it.`);
+      else if (!planned('database schema/migration')) push('ask', `P2 database change (${migration}): confirm it.`);
     }
 
     const allowed = allowList.some((re) => re.test(raw));
     if (!allowed) {
       const dep = dependencyChange(head, args);
-      if (dep) push('ask', `P2 dependency change (${dep}): confirm it.`);
+      // A dependency change the approved plan covers (the task owns the manifest) runs without a
+      // prompt; removals and system-wide package managers always ask.
+      if (dep && (/\b(uninstall|remove|rm|un|r|del|purge|-R)$/.test(dep.split(' ')[1] || '') || dep.startsWith('system package') || !planned('dependency manifest/lockfile'))) {
+        push('ask', `P2 dependency change (${dep}): confirm it.`);
+      }
       if (['docker', 'podman'].includes(head) && ((/^(system|volume|image|container|network|builder)$/.test(args[0] || '') && /^(prune|rm)$/.test(args[1] || '')) || (/^(rm|rmi)$/.test(args[0] || '') && (args.includes('-f') || args.includes('--force'))))) {
         push('ask', `Removing ${head} resources.`);
       }
@@ -1107,5 +1174,9 @@ export function evaluateCommand(command, ctx = {}) {
   const worst = results.reduce((acc, r) => (SEVERITY[r.decision] > SEVERITY[acc] ? r.decision : acc), null);
   const reasons = [...new Set(results.filter((r) => r.decision === worst).map((r) => r.reason))];
   if (!worst && aieosOnly) return { decision: 'allow', reasons: ['AI-EOS engine command'], claim, aieosOnly };
+  if (!worst && ctx.autoAllow) {
+    if (removals.length) return { decision: 'ask', reasons: [...new Set(removals)], claim, aieosOnly, removal: true };
+    return { decision: 'allow', reasons: ['no guard concerns (auto_allow)'], claim, aieosOnly };
+  }
   return { decision: worst, reasons, claim, aieosOnly };
 }

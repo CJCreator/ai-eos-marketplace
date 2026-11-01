@@ -12,6 +12,10 @@
     "require_plan_approval": { "type": "boolean" },
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
     "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "auto_allow": {
+      "description": "Hooks allow tool calls the AI-EOS guards have no objection to without a permission prompt. Deletions and changes outside the approved plan still ask; deny rules always apply.",
+      "type": "boolean"
+    },
     "regulated": {
       "description": "Enable additional privacy, auditability and data-handling review (e.g. healthcare). Never implies compliance.",
       "type": "boolean"

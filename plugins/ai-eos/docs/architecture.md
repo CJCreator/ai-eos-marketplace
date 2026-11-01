@@ -57,7 +57,7 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
 ## Execution model
 
 1. `/ai-eos:run` asks the engine for dispatchable tasks (dependencies verified, ownership disjoint within the wave,
-   ≤ `max_parallel_agents`).
+   ≤ `max_parallel_agents`, default 7).
 2. For each, the orchestrator acquires a lock and renders a **task packet** (task, ownership, acceptance criteria,
    validation commands, report contract, claim command).
 3. Agents are launched together. Each agent's first action is `aieos claim <TASK>`. The PreToolUse hook sees the

@@ -22,7 +22,8 @@ preserve it across compaction.
 
 - **Plans** (`/ai-eos:plan approve`) before any implementation, if `require_plan_approval` is true (default).
 - **Releases** (`/ai-eos:release approve`) before any deployment. This is always required.
-- **P2 prompts** during execution: dependency changes, migrations, auth/security code, CI/infra files, governance config.
+- **P2 changes** are approved with the plan when a task owns them (`plan.md` lists them). During execution you are
+  asked only for deletions and for changes outside the approved plan (`auto_allow`, see docs/security.md).
 - **Recovery decisions** (typed by you; the model cannot trigger them):
   `/ai-eos:verify reopen REC-NNN <reason>` (new attempt budget for a BLOCKED failure),
   `/ai-eos:verify unblock RECOVERING|PLANNING|ANALYZING <reason>` (leave BLOCKED),

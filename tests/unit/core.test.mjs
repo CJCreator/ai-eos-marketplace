@@ -107,3 +107,18 @@ test('shell parser follows nesting and skips heredoc bodies', () => {
   const seg = parseCommand('echo hi 2>&1 > out.txt')[0];
   assert.deepEqual(seg.redirects, [{ op: '>', target: 'out.txt' }]);
 });
+
+test('config install-settings merges permission rules without removing existing ones', async () => {
+  const { mergeSettings } = await import('../../plugins/ai-eos/scripts/cmd/config.mjs');
+  const template = { permissions: { allow: ['Bash(npm test*)', 'Read'], ask: ['Bash(git push *)'], deny: ['Read(./.env)'] }, sandbox: { enabled: true }, enabledPlugins: { p: true } };
+  const current = { permissions: { allow: ['Read', 'Bash(make *)'], deny: [] }, sandbox: { enabled: false }, model: 'x' };
+  const merged = mergeSettings(current, template);
+  assert.deepEqual(merged.permissions.allow, ['Read', 'Bash(make *)', 'Bash(npm test*)']);
+  assert.deepEqual(merged.permissions.ask, ['Bash(git push *)']);
+  assert.deepEqual(merged.permissions.deny, ['Read(./.env)']);
+  assert.equal(merged.sandbox.enabled, false, 'existing sandbox settings are kept');
+  assert.equal(merged.model, 'x');
+  assert.equal(merged.enabledPlugins.p, true);
+  assert.deepEqual(mergeSettings(merged, template), merged, 'idempotent');
+  assert.equal(mergeSettings({}, template, { local: true }).enabledPlugins, undefined, 'local settings get permissions only');
+});

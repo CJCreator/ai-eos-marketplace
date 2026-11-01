@@ -42,6 +42,7 @@ Ad-hoc task IDs use reserved prefixes; NNN is the next number not present in `en
    - `ai-eos:repository-analyst` (task `REPO-NNN`): project root, AIEOS path, `AIEOS detect` output, requirement IDs.
    - `ai-eos:architecture-analyst` (task `ARCHAN-NNN`): same inputs. It works from the code and requirements, not
      from `repo-analysis.md` (which is being written concurrently), and writes `engineering/architecture.md`.
+   For every analyst, pass `model` from `AIEOS config models --json` (`agents.<name>`); omit it when the value is `inherit`.
 3. Agents may run in the background. Wait for their completion notifications. The SubagentStop hook validates each
    report and stores it in `engineering/.ai-eos/reports/`; invalid reports are sent back to the agent automatically.
 

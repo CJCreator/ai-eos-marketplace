@@ -1,8 +1,41 @@
 # Agent guide
 
-All agents are plugin subagents invoked as `ai-eos:<name>` with `model: inherit` (they use your session's model).
+All agents are plugin subagents invoked as `ai-eos:<name>`. Each runs on a model chosen for its work (see
+[Model routing](#model-routing)).
 None has the `Agent` tool, so orchestration stays in the main session. Plugin agents cannot carry their own hooks or
 permission modes; least privilege comes from their `tools` list plus the plugin's hooks.
+
+## Model routing
+
+Each dispatch runs on the model suited to the work, not on your session's model. The engine decides
+(`scripts/lib/models.mjs`), so the choice is deterministic; the orchestrator passes it as the Agent tool's `model`.
+
+| Work | Model | Why |
+|---|---|---|
+| code-reviewer, security-engineer, architecture-analyst | opus | Judgment and missed defects are expensive |
+| requirement-analyst, repository-analyst, release-engineer | sonnet | Structured extraction and writing over many files |
+| Implementation task, complexity XS | haiku | Small, fully specified change: fastest |
+| Implementation task, complexity S / M | sonnet | Strong, fast coding |
+| Implementation task, complexity L / XL | opus | Cross-cutting change |
+| P2 (`permission_level`) or `critical` task | at least opus | Auth, migrations, dependencies, CI |
+| Correction after a failed check | one step up per failed attempt (haiku → sonnet → opus) | The first model was not enough |
+| `regulated: true` | security-engineer and code-reviewer at least opus | |
+
+Your session model stays the orchestrator. See the table for a project with `aieos config models`. Override in
+`engineering/ai-eos.config.json`:
+
+```json
+"models": {
+  "enabled": true,
+  "agents": { "code-reviewer": "sonnet" },
+  "by_complexity": { "XS": "haiku", "S": "sonnet", "M": "sonnet", "L": "opus", "XL": "opus" },
+  "sensitive_min": "opus",
+  "escalate_on_recovery": true
+}
+```
+
+Values: `haiku`, `sonnet`, `opus`, `fable`, `inherit` (session model) or a full model ID. An `agents` entry wins over
+complexity routing. `"enabled": false` makes every agent use your session model, as before 1.2.0.
 
 ## Responsibility matrix
 

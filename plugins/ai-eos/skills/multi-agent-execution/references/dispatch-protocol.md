@@ -15,7 +15,7 @@ repeat:
   for T in dispatchable:
       aieos lock acquire T            # fails on overlap, missing approval, unverified deps
       packet[T] = aieos task packet T
-  ONE message: Agent(subagent_type="ai-eos:<agent>", description="T: title", prompt=packet[T]) for each T
+  ONE message: Agent(subagent_type="ai-eos:<agent>", description="T: title", model=models[T].model, prompt=packet[T]) for each T
   on each completion:
       aieos task show T               # REPORTED | BLOCKED | FAILED | IN_PROGRESS (report_invalid)
       review the report and the diff now

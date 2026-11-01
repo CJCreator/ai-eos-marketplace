@@ -12,6 +12,25 @@
     "require_plan_approval": { "type": "boolean" },
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
     "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "models": {
+      "description": "Model routing for agent dispatches. Values: haiku, sonnet, opus, fable, inherit (session model) or a full model ID.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "agents": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
+        "by_complexity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "XS": { "type": "string", "minLength": 1 }, "S": { "type": "string", "minLength": 1 }, "M": { "type": "string", "minLength": 1 },
+            "L": { "type": "string", "minLength": 1 }, "XL": { "type": "string", "minLength": 1 }
+          }
+        },
+        "sensitive_min": { "type": ["string", "null"] },
+        "escalate_on_recovery": { "type": "boolean" }
+      }
+    },
     "auto_allow": {
       "description": "Hooks allow tool calls the AI-EOS guards have no objection to without a permission prompt. Deletions and changes outside the approved plan still ask; deny rules always apply.",
       "type": "boolean"

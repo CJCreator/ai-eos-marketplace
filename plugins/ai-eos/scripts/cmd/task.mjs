@@ -1,7 +1,10 @@
 import { latestByCheck, listEvidence } from '../lib/checks.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
+import { loadConfig } from '../lib/config.mjs';
+import { recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
+import { loadRecovery } from '../lib/recovery.mjs';
 import { renderPacket } from '../lib/packet.mjs';
 import { validateReport } from '../lib/reports.mjs';
 import { loadState, setTaskState, taskState } from '../lib/state.mjs';
@@ -20,7 +23,9 @@ export async function run({ root, args, flags, out }) {
 
   if (sub === 'packet') {
     const packet = renderPacket(root, task);
-    out.print(packet, { task_id: taskId, packet });
+    const { model, reason } = resolveModel(loadConfig(root).config, { agent: task.agent, task, recoveryLevel: recoveryLevel(loadRecovery(root), taskId) });
+    // Plain output is the packet only (it is passed verbatim as the agent prompt); the model is in --json.
+    out.print(packet, { task_id: taskId, agent: task.agent, model, model_reason: reason, packet });
     return 0;
   }
   if (sub === 'show') {

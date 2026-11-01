@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from '../lib/config.mjs';
+import { agentModels, BY_COMPLEXITY } from '../lib/models.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { pluginRoot } from '../lib/paths.mjs';
 
@@ -26,6 +27,20 @@ export async function run({ root, args, out }) {
       `Project settings template (merge into .claude/settings.json yourself; plugins cannot install permissions):\n${file}\n\n${text}`,
       { ok: true, file, template: JSON.parse(text) },
     );
+    return 0;
+  }
+  if (sub === 'models') {
+    // Model routing table: per agent (analysts, reviewers) and per task complexity (implementation).
+    const { config } = loadConfig(root);
+    const agents = agentModels(config);
+    const byComplexity = { ...BY_COMPLEXITY, ...(config.models?.by_complexity || {}) };
+    const lines = [
+      `Model routing${config.models?.enabled === false ? ' (DISABLED: every agent inherits the session model)' : ''}:`,
+      ...Object.entries(agents).map(([a, r]) => `  ${a.padEnd(22)} ${r.model.padEnd(8)} ${r.reason}`),
+      `  implementation tasks by complexity: ${Object.entries(byComplexity).map(([k, v]) => `${k}=${v}`).join(' ')}`,
+      `  P2/critical tasks at least: ${config.models?.sensitive_min || 'n/a'} · escalate on recovery: ${config.models?.escalate_on_recovery !== false}`,
+    ];
+    out.print(lines.join('\n'), { ok: true, agents: Object.fromEntries(Object.entries(agents).map(([a, r]) => [a, r.model])), reasons: agents, by_complexity: byComplexity, models: config.models });
     return 0;
   }
   if (sub === 'install-settings') {
@@ -54,7 +69,7 @@ export async function run({ root, args, out }) {
     );
     return 0;
   }
-  throw new UsageError('Usage: aieos config validate | aieos config settings-template | aieos config install-settings [--local]');
+  throw new UsageError('Usage: aieos config validate | aieos config models | aieos config settings-template | aieos config install-settings [--local]');
 }
 
 /** Union of permission rules; marketplace/plugin/sandbox entries added only where absent. */

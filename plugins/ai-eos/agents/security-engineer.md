@@ -2,7 +2,7 @@
 name: security-engineer
 description: AI-EOS security reviewer. Assesses changes and the codebase for secret exposure, authentication/authorization flaws, input validation, injection, dependency vulnerabilities and privacy issues (with extra checks for regulated/healthcare data), reporting findings with locations but never secret values. Read-only for application code. Dispatched by /ai-eos:review.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: opus
 color: red
 maxTurns: 60
 skills:

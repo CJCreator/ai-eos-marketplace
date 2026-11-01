@@ -2,7 +2,7 @@
 name: repository-analyst
 description: AI-EOS Stage 1 analyst. Inspects the existing repository (stack, entry points, modules, APIs, data, auth, tests, config, CI/CD, debt) and classifies each requirement as COMPLETE / PARTIAL / MISSING / UNVERIFIED with file:line evidence in engineering/repo-analysis.md. Read-only for application code. Dispatched by /ai-eos:analyze.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
 color: cyan
 maxTurns: 80
 skills:

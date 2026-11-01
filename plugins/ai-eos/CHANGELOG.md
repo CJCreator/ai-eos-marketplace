@@ -4,6 +4,21 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.2.0] - 2026-11-01
+
+### Added
+- Model routing (`scripts/lib/models.mjs`, `models` config): every agent dispatch runs on the model suited to the work.
+  code-reviewer, security-engineer and architecture-analyst use opus; requirement/repository analysts and the release
+  engineer use sonnet; implementation tasks are routed by complexity (XS haiku, S/M sonnet, L/XL opus); P2 and
+  critical tasks get at least opus; each failed correction escalates one step; `regulated` keeps reviews on opus.
+- `aieos tasks ready --json` returns `models` per dispatchable task; `aieos task packet --json` returns `model`;
+  `aieos config models` prints the routing table.
+
+### Changed
+- Agent frontmatter `model` is the per-agent default instead of `inherit`. Set `models.enabled: false` for the old
+  behavior (every agent on the session model).
+- Planning guidance: complexity now selects the implementing model, so tasks must be sized honestly.
+
 ## [1.1.0] - 2026-11-01
 
 ### Added

@@ -1,6 +1,9 @@
 import { loadConfig } from '../lib/config.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { loadLocks } from '../lib/locks.mjs';
+import { recoveryLevel, resolveModel } from '../lib/models.mjs';
+import { taskById } from '../lib/plan.mjs';
+import { loadRecovery } from '../lib/recovery.mjs';
 import { planCheck } from '../lib/plan.mjs';
 import { syncApprovalState } from '../lib/preconditions.mjs';
 import { loadState, taskState } from '../lib/state.mjs';
@@ -29,9 +32,16 @@ export async function run({ root, args, out }) {
     const freeSlots = Math.max(0, config.max_parallel_agents - locks.locks.length);
     const firstWave = check.waves.find((w) => w.some((id) => ready.includes(id))) || [];
     const dispatchable = firstWave.filter((id) => ready.includes(id)).slice(0, freeSlots);
+    // Model per dispatchable task: pass it as the Agent tool's `model` (omit when 'inherit').
+    const recovery = loadRecovery(root);
+    const models = Object.fromEntries(dispatchable.map((id) => {
+      const task = taskById(check.plan, id);
+      return [id, resolveModel(config, { agent: task?.agent, task, recoveryLevel: recoveryLevel(recovery, id) })];
+    }));
+    const routing = dispatchable.map((id) => `${id}→${models[id].model}`).join(', ');
     out.print(
-      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots): ${dispatchable.join(', ') || 'none'}`,
-      { state: state.state, ready, running: locks.locks.map((l) => l.task_id), free_slots: freeSlots, dispatchable, max_parallel_agents: config.max_parallel_agents },
+      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}`,
+      { state: state.state, ready, running: locks.locks.map((l) => l.task_id), free_slots: freeSlots, dispatchable, models, max_parallel_agents: config.max_parallel_agents },
     );
     return 0;
   }

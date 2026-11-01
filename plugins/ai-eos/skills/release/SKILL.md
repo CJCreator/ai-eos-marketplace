@@ -42,7 +42,7 @@ entry, then `AIEOS release mark-validated`. On failure, `AIEOS recovery open` an
    `ai-eos:documentation-management`).
 4. Dispatch `ai-eos:release-engineer` with task `RELNOTE-NNN` (NNN = next number not present in
    `engineering/.ai-eos/reports/`), the AIEOS path, the requested or proposed version and the trace output. It writes
-   only the narrative sections of `engineering/release-notes.md`.
+   only the narrative sections of `engineering/release-notes.md`. Pass `model` from `AIEOS config models --json` (`agents.<name>`); omit it when the value is `inherit`.
 5. Review the notes against `checks.md`, `progress.md` and `review-report.md`: every requirement listed, evidence IDs
    correct, rollback concrete. Open **major** findings must be fixed or listed as accepted risks that the developer
    explicitly confirms.

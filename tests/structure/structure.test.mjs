@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { loadSchema, validate } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
 import { frontmatter, PLUGIN, REPO } from '../helpers/env.mjs';
+import { AGENT_DEFAULT_MODELS } from '../../plugins/ai-eos/scripts/lib/models.mjs';
 import { claudeAvailable, runClaude } from '../helpers/claude.mjs';
 
 const AGENTS = [
@@ -48,7 +49,7 @@ test('agents: nine least-privilege definitions with the report contract', () => 
     const { data, body } = frontmatter(readText(PLUGIN, 'agents', `${name}.md`));
     assert.equal(data.name, name, `${name}: name matches file`);
     assert.ok(data.description.length > 80 && data.description.length < 450, `${name}: description length`);
-    assert.equal(data.model, 'inherit', `${name}: model inherit`);
+    assert.equal(data.model, AGENT_DEFAULT_MODELS[name], `${name}: frontmatter model matches the routing table (scripts/lib/models.mjs)`);
     const tools = String(data.tools).split(',').map((t) => t.trim());
     for (const t of tools) assert.ok(TOOLS.has(t), `${name}: unexpected tool ${t}`);
     assert.ok(!tools.includes('Agent'), `${name}: subagents must not delegate`);

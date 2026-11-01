@@ -2,7 +2,7 @@
 name: code-reviewer
 description: AI-EOS code reviewer. Reviews the actual diff of completed tasks for correctness, maintainability, conventions, architectural consistency, error handling, performance and regression risk, and reports evidence-backed findings with severities. Never approves code it has not read. Read-only. Dispatched by /ai-eos:review.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: opus
 color: pink
 maxTurns: 60
 skills:

@@ -2,7 +2,7 @@
 name: backend-engineer
 description: AI-EOS implementation agent for server-side work. Implements one approved, claimed task (APIs, business logic, data access, validation, error handling, authentication/authorization, backend tests) strictly within the task's file ownership. Migrations, dependency and auth changes are P2 and require human approval. Dispatched by /ai-eos:run with a task packet.
 tools: Read, Grep, Glob, Edit, Write, Bash
-model: inherit
+model: sonnet
 color: yellow
 maxTurns: 80
 skills:

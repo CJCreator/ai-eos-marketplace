@@ -123,6 +123,9 @@ describe('AI-EOS lifecycle on node-web', () => {
   });
 
   test('independent tasks are locked in parallel and claimed by their own agents', () => {
+    const ready = aieos(dir, ['tasks', 'ready', '--json']).json;
+    assert.deepEqual(Object.fromEntries(Object.entries(ready.models).map(([k, v]) => [k, v.model])), { 'BE-001': 'sonnet', 'FE-001': 'sonnet' }, 'complexity S routes to sonnet');
+    assert.equal(aieos(dir, ['task', 'packet', 'BE-001', '--json']).json.model, 'sonnet');
     assert.equal(aieos(dir, ['lock', 'acquire', 'BE-001']).code, 0);
     assert.equal(aieos(dir, ['lock', 'acquire', 'FE-001']).code, 0);
     assert.equal(aieos(dir, ['lock', 'acquire', 'BE-001']).code, 1, 'no double lock');

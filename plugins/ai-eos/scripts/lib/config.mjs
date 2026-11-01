@@ -1,5 +1,6 @@
 // Project configuration: engineering/ai-eos.config.json merged over safe defaults.
 import { readJson } from './io.mjs';
+import { MODEL_DEFAULTS } from './models.mjs';
 import { workspace } from './paths.mjs';
 import { validateWith } from './schema.mjs';
 
@@ -33,6 +34,8 @@ export const DEFAULTS = Object.freeze({
   format: { enabled: false, commands: {}, timeout_s: 15 },
   syntax_checks: true,
   deploy: { commands: [], post_deploy_checks: [] },
+  // Model routing per agent and task complexity (scripts/lib/models.mjs).
+  models: structuredClone(MODEL_DEFAULTS),
 });
 
 /**
@@ -53,7 +56,7 @@ export function loadConfig(root) {
   const config = structuredClone(DEFAULTS);
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') continue;
-    if (['guards', 'format', 'deploy'].includes(key)) {
+    if (['guards', 'format', 'deploy', 'models'].includes(key)) {
       config[key] = { ...config[key], ...value };
     } else {
       config[key] = value;

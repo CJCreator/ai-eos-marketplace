@@ -27,7 +27,8 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
    free parallel slots after subtracting running locks).
 2. For each dispatchable task: `aieos lock acquire <TASK>`, then `aieos task packet <TASK>`.
 3. Launch every dispatchable task **in one message** with the Agent tool:
-   `subagent_type: "ai-eos:<agent>"`, `description: "<TASK>: <title>"`, `prompt: <the packet, verbatim>`.
+   `subagent_type: "ai-eos:<agent>"`, `description: "<TASK>: <title>"`, `model: <models[TASK].model>` from
+   `tasks ready --json` (omit when `inherit`), `prompt: <the packet, verbatim>`.
 4. Agents may run in the background; wait for completion notifications rather than polling. The SubagentStop hook
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
 5. As each agent finishes: read its report (`aieos task show <TASK>`) and **inspect the actual diff** of its files.

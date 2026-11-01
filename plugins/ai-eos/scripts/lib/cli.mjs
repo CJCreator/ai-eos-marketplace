@@ -59,7 +59,7 @@ const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config']);
 
 export const HELP = `aieos <command> [args] [--root <dir>] [--json]
 
-Workspace   init · state get | state set <STATE> --reason <text> · config validate | config settings-template | config install-settings [--local]
+Workspace   init · state get | state set <STATE> --reason <text> · config validate | config models | config settings-template | config install-settings [--local]
 Analysis    detect · trace · scan secrets [--fail-on-findings]
 Planning    plan check [--submit] · plan render · plan hash · tasks ready · tasks waves
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>

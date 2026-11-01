@@ -404,7 +404,7 @@ const SUBAGENT_AIEOS = (p, args) => {
   if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
   if (a === 'gate') return !args.includes('--complete');
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
-  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate'], approval: ['status'], release: ['status'], config: ['validate', 'settings-template'] };
+  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate'], approval: ['status'], release: ['status'], config: ['validate', 'models', 'settings-template'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
 };
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).

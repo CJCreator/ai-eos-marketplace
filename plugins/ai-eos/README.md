@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.1.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.2.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -58,6 +58,8 @@ Details: [docs/architecture.md](docs/architecture.md).
   that blocks every edit outside the claimed task's files.
 - **Controlled recovery:** failures are recorded with diagnostics; unchanged retries are refused; the third failed
   attempt blocks the workflow until a developer intervenes.
+- **Right model per task:** reviewers and architecture/security analysis run on opus, analysts on sonnet, and
+  implementation tasks by complexity (XS → haiku, S/M → sonnet, L → opus), escalating after a failed fix.
 - **No prompt fatigue:** with `auto_allow` (default) the guards approve every in-plan call themselves; you are asked only
   for deletions and for changes outside the approved plan.
 - **Guardrails:** secrets never read or printed; catastrophic commands denied; P2 changes (dependencies, migrations,
@@ -137,6 +139,7 @@ Every transition is validated by the engine and appended to `engineering/.ai-eos
 | `require_plan_approval` | `true` | Plans need `/ai-eos:plan approve` before implementation |
 | `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
 | `max_parallel_agents` | `7` | Agents dispatched at once (max 10) |
+| `models` | see [agent guide](docs/agent-guide.md#model-routing) | Model per agent and per task complexity; `"enabled": false` uses your session model everywhere |
 | `auto_allow` | `true` | Guards approve in-plan calls without a prompt; deletions and off-plan changes still ask |
 | `regulated` | `false` | Adds privacy/audit review (e.g. healthcare). Never implies compliance |
 | `mandatory_categories` | build, lint, typecheck, unit | Each needs a fresh PASS or a justified NOT APPLICABLE |

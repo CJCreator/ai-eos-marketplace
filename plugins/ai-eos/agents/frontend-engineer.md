@@ -2,7 +2,7 @@
 name: frontend-engineer
 description: AI-EOS implementation agent for UI work. Implements one approved, claimed task (components, UI integration, responsive and accessible markup, state management, frontend tests) strictly within the task's file ownership, following the project's existing design system and conventions. Dispatched by /ai-eos:run with a task packet.
 tools: Read, Grep, Glob, Edit, Write, Bash
-model: inherit
+model: sonnet
 color: green
 maxTurns: 80
 skills:

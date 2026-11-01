@@ -2,7 +2,7 @@
 name: release-engineer
 description: AI-EOS release agent. Prepares a verified release candidate: readiness check against the gates, version proposal, change summary by requirement, release notes, deployment checklist, rollback plan and post-deployment verification plan in engineering/release-notes.md. Edits version files only through a claimed plan task. Never deploys without explicit human approval. Dispatched by /ai-eos:release.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
 color: blue
 maxTurns: 60
 skills:

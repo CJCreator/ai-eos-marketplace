@@ -38,7 +38,7 @@ result verbatim, and stop. You cannot perform these actions yourself.
 4. After any correction, re-run all mandatory checks. Stale evidence does not count.
 5. Optional coverage review: if acceptance criteria lack tests, dispatch `ai-eos:qa-engineer` read-only with task
    `QAREV-NNN` (NNN = next number not present in `engineering/.ai-eos/reports/`). Its gaps come back as findings.
-   New tests require a planned task.
+   New tests require a planned task. Pass `model` from `AIEOS config models --json` (`agents.<name>`); omit it when the value is `inherit`.
 6. `AIEOS gate --complete`. Only a passing gate sets `COMPLETED`.
 7. `AIEOS trace` and `AIEOS completion-report`.
 

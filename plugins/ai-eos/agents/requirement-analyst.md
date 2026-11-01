@@ -2,7 +2,7 @@
 name: requirement-analyst
 description: AI-EOS Stage 0 analyst. Turns requests, specs and issues into structured, testable requirements (REQ-NNN) with acceptance criteria, priorities, NFRs, risks and open questions in engineering/requirements.md. Never modifies application code and never invents requirements. Dispatched by /ai-eos:analyze.
 tools: Read, Grep, Glob, Write, Edit
-model: inherit
+model: sonnet
 color: blue
 maxTurns: 60
 skills:

@@ -31,7 +31,9 @@ protocol exactly:
    `--dry-run`, show the waves, the dispatchable tasks and their ownership, then stop without locking anything.
 2. For each dispatchable task: `AIEOS lock acquire <TASK>`, then `AIEOS task packet <TASK>`.
 3. Launch all dispatchable tasks **in one message**: Agent tool with `subagent_type: "ai-eos:<agent>"`,
-   `description: "<TASK>: <title>"`, and the packet as the prompt, verbatim.
+   `description: "<TASK>: <title>"`, `model: <models[TASK].model>` from step 1 (omit it when `inherit`), and the
+   packet as the prompt, verbatim. The engine routes small tasks to fast models and large, sensitive or
+   previously failed tasks to the strongest one; do not override it.
 4. As each agent finishes, review its report and diff. Once **every agent of the wave has finished**
    (`AIEOS lock list` shows no locks), run each reported task's validation checks with `AIEOS check run <CHK>` and
    `AIEOS task done <TASK>`. Running checks while other agents are still editing produces stale or misleading evidence.

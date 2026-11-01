@@ -34,6 +34,8 @@ Task IDs use reserved prefixes; NNN is the next number not present in `engineeri
 - `ai-eos:architecture-analyst` (`ARCHREV-NNN`): when `--architecture` is given or the changes add modules, public
   APIs, schemas or cross-module dependencies.
 
+For every reviewer, pass `model` from `AIEOS config models --json` (`agents.<name>`); omit it when the value is `inherit`.
+
 Reviewers write no files. Their `findings` are imported into `engineering/review-report.md` by the SubagentStop hook.
 
 ## 3. Verify findings
@@ -53,7 +55,7 @@ For each confirmed blocker/major inside an existing task's ownership:
 1. If the workflow is `COMPLETED`: `AIEOS state set VERIFYING --reason "review corrections"`.
 2. `AIEOS lock acquire <TASK>` and `AIEOS task packet <TASK>`.
 3. Append a **Correction** section to the packet: finding ID, location, failing scenario, recommendation.
-   Dispatch the task's agent with it.
+   Dispatch the task's agent with it, with `model` from `AIEOS task packet <TASK> --json`.
 4. After the agent reports: `AIEOS check run` each of the task's checks, then `AIEOS task done <TASK>`.
 5. `AIEOS finding resolve F-NNN --note "<what changed>" --evidence EV-NNNN`, citing the PASS evidence of that run.
 

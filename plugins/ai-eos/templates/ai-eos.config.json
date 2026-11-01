@@ -4,6 +4,13 @@
   "max_recovery_attempts": 3,
   "max_parallel_agents": 7,
   "auto_allow": true,
+  "models": {
+    "enabled": true,
+    "agents": {},
+    "by_complexity": { "XS": "haiku", "S": "sonnet", "M": "sonnet", "L": "opus", "XL": "opus" },
+    "sensitive_min": "opus",
+    "escalate_on_recovery": true
+  },
   "regulated": false,
   "mandatory_categories": ["build", "lint", "typecheck", "unit"],
   "checks": [],

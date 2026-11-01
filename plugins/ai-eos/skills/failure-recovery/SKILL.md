@@ -34,7 +34,9 @@ unresolved failure.
    a **lint/format-only change with no behavior change** in a file that no running task holds may be made by you directly.
    Anything else outside every task's ownership is a plan change (re-approval), not a recovery.
 4. **Delegate.** `aieos lock acquire <TASK>` and re-dispatch the same agent type with the task packet plus a
-   *Correction* section: check ID, evidence ID, failure excerpt, root cause, and the expected change. Wait for its report.
+   *Correction* section: check ID, evidence ID, failure excerpt, root cause, and the expected change. Pass `model`
+   from `aieos task packet <TASK> --json` (`model`): the engine escalates to a stronger model for each correction
+   attempt. Wait for its report.
 5. **Re-run.** `aieos check run <CHK>`. This counts as an attempt, and it is refused if the code has not changed since
    the last attempt.
 6. **Regression.** After a PASS, re-run every mandatory check (the gate requires fresh evidence).

@@ -962,8 +962,10 @@ export function evaluateCommand(command, ctx = {}) {
       }
       // Not an exact invocation (node flags, wrappers, another script path): never auto-allowed;
       // it is evaluated below like any other command, and a state-changing subcommand asks.
-      if (!strict && !sub && ctx.autoAllow && !SUBAGENT_AIEOS(p, words)) {
-        push('ask', `The AI-EOS engine was invoked through a wrapper or a non-standard node (${words[0]}); run it as plain \`node <aieos.mjs> …\`.`, 'other');
+      // A node binary given by path (./x/node) could be anything; shell variables and functions that wrap the
+      // plain invocation ($AIEOS …, AIEOS() { node … "$@"; }) are the orchestrator's normal shorthand.
+      if (!strict && !sub && ctx.autoAllow && /[\\/]/.test(words[0]) && /^node(\.exe)?$/i.test(baseName(words[0])) && !SUBAGENT_AIEOS(p, words)) {
+        push('ask', `The AI-EOS engine was invoked through a non-standard node (${words[0]}); run it as plain \`node <aieos.mjs> …\`.`, 'other');
       }
     }
     // `… aieos … | head -20` and similar: a read-only filter at the end of a pipe does not
@@ -1180,8 +1182,10 @@ export function evaluateCommand(command, ctx = {}) {
     const envFileValues = new Set(args.filter((x, i) => /^--env-file$/.test(args[i - 1] || '')));
     // Values of exclusion options (--exclude=.env*, -g '!.env', --ignore-file …) keep secrets OUT; they are not reads.
     const exclusionValues = new Set(args.filter((x, i) => /^(--exclude|--exclude-dir|--ignore|--ignore-file|-g|--glob|--iglob)$/.test(args[i - 1] || '') && /^!|exclude|ignore/.test(`${x} ${args[i - 1]}`)));
+    // find's name/path predicates filter listings; they never read file contents.
+    const predicateValues = new Set(head === 'find' ? args.filter((x, i) => /^-(i?name|i?path|i?regex|i?wholename|i?lname|samefile|newer)$/.test(args[i - 1] || '')) : []);
     const secretArgs = [
-      ...args.filter((x) => !isFlag(x) && !envFileValues.has(x) && !exclusionValues.has(x) && !x.startsWith('!')),
+      ...args.filter((x) => !isFlag(x) && !envFileValues.has(x) && !exclusionValues.has(x) && !predicateValues.has(x) && !x.startsWith('!')),
       ...args.filter((x) => /^--?[A-Za-z-]+=/.test(x) && !/^--?(exclude|ignore)/.test(x)).map((x) => x.slice(x.indexOf('=') + 1)).filter((x) => !x.startsWith('!')),
       ...seg.redirects.filter((r) => /^\d*<$/.test(r.op)).map((r) => r.target),
     ].map((x) => x.replace(/^@/, '')).filter((x) => !envFileValues.has(x));

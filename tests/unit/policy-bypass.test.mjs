@@ -57,6 +57,12 @@ test('engine auto-allow needs a bare node and a read-only pipe', () => {
   assert.equal(decide(`/usr/local/bin/node "${AIEOS}" state set COMPLETED --reason x`), 'ask', 'absolute node path is not the strict form');
   assert.equal(decide(`./evil/node "${AIEOS}" state get`), 'allow', 'read-only subcommands have nothing to protect');
   assert.equal(decide(`node "${AIEOS}" state set COMPLETED --reason x`), 'allow');
+  // The orchestrator's usual shorthands are not wrappers to be suspicious of.
+  assert.equal(decide(`AIEOS() { node "${AIEOS}" "$@"; }; AIEOS check run-many CHK-UNIT --if-stale; AIEOS gate --complete`, { checkCommand: () => 'npm test' }), 'allow');
+  assert.equal(decide(`AIEOS="node ${AIEOS}"; $AIEOS gate --complete`), 'allow');
+  assert.equal(decide("find . -name 'ai-eos.config.json' -not -path './node_modules/*'"), 'allow', 'find predicates are filters, not reads');
+  assert.equal(decide("find . -name '.env'"), 'allow');
+  assert.equal(decide('cat .env'), 'deny');
 });
 
 test('scripts the guard cannot read: inline, heredoc, bulk writers', () => {

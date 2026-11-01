@@ -18,6 +18,10 @@ Summary and transcript facts: [evidence/live/run-4-1.4.0-C-P.md](evidence/live/r
 it passed with zero denials, 4 evidence records for the whole run (check reuse) and the routed model on every dispatch.
 A–B and D–G were last run on 1.0.0 (below).
 
+Run 5 (same day, after the adversarial review's guard corrections): scenario P again, in the default permission mode
+(**PASS**, $0.42, 81 s) and in `--permission-mode auto` (**PASS**, $0.54, 131 s), no permission denials in either:
+[evidence/live/run-5-1.4.0-P-default-auto.md](evidence/live/run-5-1.4.0-P-default-auto.md).
+
 ## Final result (1.0.0, runs 1–3)
 
 | Scenario | Fixture | Result | Run | Cost |

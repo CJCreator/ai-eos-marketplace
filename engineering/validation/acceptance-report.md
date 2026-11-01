@@ -15,11 +15,14 @@ when the listed evidence exists. **PARTIAL** means part of the evidence exists a
 ## Re-validation for 1.4.0 (2026-11-01)
 
 The 1.1.0–1.4.0 changes (auto-allow guards, model routing, check reuse and parallel checks, `/ai-eos:ship`,
-`/ai-eos:status`, archive, stale locks) were validated with: the self-test suite at 130 tests, 0 failures on Linux
+`/ai-eos:status`, archive, stale locks) were validated with: the self-test suite at 147 tests, 0 failures on Linux
 (unit, hooks, structure, integration, install), `claude plugin validate --strict` for plugin and marketplace, GitHub
 Actions on pull request #1 (Ubuntu, Windows, macOS × Node 18/22), and live scenarios C and P
 ([evidence/live/run-4-1.4.0-C-P.md](evidence/live/run-4-1.4.0-C-P.md)): both PASS, no permission prompts on the
-in-plan path, routed models on every dispatch, check reuse observed. The 1.0.0 report below is unchanged.
+in-plan path, routed models on every dispatch, check reuse observed. After the adversarial review of the auto-allow
+guards (147 tests, 0 failures), scenario P was repeated in the default permission mode and in auto mode
+([evidence/live/run-5-1.4.0-P-default-auto.md](evidence/live/run-5-1.4.0-P-default-auto.md)): both PASS with no
+permission denials. The 1.0.0 report below is unchanged.
 
 ## Test totals behind this report
 

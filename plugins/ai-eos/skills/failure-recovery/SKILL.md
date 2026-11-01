@@ -39,7 +39,7 @@ unresolved failure.
    attempt. Wait for its report.
 5. **Re-run.** `aieos check run <CHK>`. This counts as an attempt, and it is refused if the code has not changed since
    the last attempt.
-6. **Regression.** After a PASS, re-run every mandatory check (the gate requires fresh evidence).
+6. **Regression.** After a PASS, re-run every mandatory check in one call: `aieos check run-many <CHK>... --if-stale`.
 7. **Close.** A PASS resolves the item automatically. Re-verify the task with `aieos task done <TASK>` after its report.
 8. **Escalate.** The last allowed failure marks the item, its tasks and the workflow **BLOCKED** automatically.
    Stop. Report the evidence IDs, root-cause notes and what was tried. Only the developer can reopen

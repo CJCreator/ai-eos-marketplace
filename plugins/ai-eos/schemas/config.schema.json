@@ -28,8 +28,14 @@
           }
         },
         "sensitive_min": { "type": ["string", "null"] },
-        "escalate_on_recovery": { "type": "boolean" }
+        "escalate_on_recovery": { "type": "boolean" },
+        "review_small_diff_lines": { "type": "integer", "minimum": 0 },
+        "review_small_model": { "type": "string", "minLength": 1 }
       }
+    },
+    "parallel_checks": {
+      "description": "How many checks `aieos check run-many` runs at the same time (1 = serial).",
+      "type": "integer", "minimum": 1, "maximum": 16
     },
     "auto_allow": {
       "description": "Hooks allow tool calls the AI-EOS guards have no objection to without a permission prompt. Deletions and changes outside the approved plan still ask; deny rules always apply.",

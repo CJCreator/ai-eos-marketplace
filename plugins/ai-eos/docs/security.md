@@ -96,7 +96,7 @@ compliance.** Its artifacts support, but do not replace, your quality management
    permission rules are the boundary; human review of prompts is the backstop. With `auto_allow` on, fewer calls reach
    a human, so a script run by an agent (`node tools/x.js`, `bash setup.sh`) is trusted like any other in-plan command.
 2. Approval records are protected but not cryptographically signed; a deliberately adversarial process with file
-   access could forge one. Signed approvals are planned for 1.1.
+   access could forge one. Signing is not scheduled yet.
 3. Grep over a directory can surface contents of secret files that are not git-ignored. Keep `.env` in `.gitignore`.
 4. Human-only actions (approvals, reopen, unblock, risk acceptance) exist only as developer-typed `/ai-eos:` commands
    recorded by a hook. They are not available through the CLI at all, and nested `claude` sessions that would type

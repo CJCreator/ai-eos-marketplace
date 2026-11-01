@@ -3,7 +3,7 @@ import { RuleError, UsageError } from './errors.mjs';
 import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
 
 const BOOLEAN_FLAGS = new Set([
-  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help',
+  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review',
 ]);
 
 export function parseArgs(argv) {
@@ -63,8 +63,8 @@ Workspace   init · state get | state set <STATE> --reason <text> · config vali
 Analysis    detect · trace · scan secrets [--fail-on-findings]
 Planning    plan check [--submit] · plan render · plan hash · tasks ready · tasks waves
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
-            lock acquire|release <TASK> · lock list · claim <TASK> · report validate <file> · integrate check
-Quality     check list · check run <CHK> · check record <CHK> --verdict <V> --reason <text> [--category <c>]
+            lock acquire|release <TASK> · lock list · claim <TASK> · report validate <file> · report timing · integrate check
+Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] · check record <CHK> --verdict <V> --reason <text> [--category <c>]
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…]
             gate [--for release] [--complete]
 Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>

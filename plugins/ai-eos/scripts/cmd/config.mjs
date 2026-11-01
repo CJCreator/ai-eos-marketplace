@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from '../lib/config.mjs';
-import { agentModels, BY_COMPLEXITY } from '../lib/models.mjs';
+import { spawnSync } from 'node:child_process';
+import { agentModels, BY_COMPLEXITY, reviewModels } from '../lib/models.mjs';
+import { sensitiveKind } from '../lib/policy.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { pluginRoot } from '../lib/paths.mjs';
 
-export async function run({ root, args, out }) {
+export async function run({ root, args, flags = {}, out }) {
   const [sub = 'validate'] = args;
   if (sub === 'validate') {
     const { config, errors, present } = loadConfig(root);
@@ -26,6 +28,18 @@ export async function run({ root, args, out }) {
     out.print(
       `Project settings template (merge into .claude/settings.json yourself; plugins cannot install permissions):\n${file}\n\n${text}`,
       { ok: true, file, template: JSON.parse(text) },
+    );
+    return 0;
+  }
+  if (sub === 'models' && flags.review) {
+    // Reviewer models sized to the change under review (git diff against the base plus untracked files).
+    const { config } = loadConfig(root);
+    const diff = measureDiff(root, flags.base && flags.base !== true ? String(flags.base) : null, config);
+    const models = reviewModels(config, diff);
+    out.print(
+      [`Review of ${diff.files} file(s), ${diff.lines} changed line(s) against ${diff.base}${diff.sensitive.length ? `; sensitive: ${diff.sensitive.join(', ')}` : ''}:`,
+        ...Object.entries(models).map(([a, r]) => `  ${a.padEnd(22)} ${r.model.padEnd(8)} ${r.reason}`)].join('\n'),
+      { ok: true, diff, review_models: Object.fromEntries(Object.entries(models).map(([a, r]) => [a, r.model])), reasons: models },
     );
     return 0;
   }
@@ -69,7 +83,7 @@ export async function run({ root, args, out }) {
     );
     return 0;
   }
-  throw new UsageError('Usage: aieos config validate | aieos config models | aieos config settings-template | aieos config install-settings [--local]');
+  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--base <ref>]] | aieos config settings-template | aieos config install-settings [--local]');
 }
 
 /** Union of permission rules; marketplace/plugin/sandbox entries added only where absent. */
@@ -86,4 +100,35 @@ export function mergeSettings(current, template, { local = false } = {}) {
     if (out.sandbox === undefined && template.sandbox) out.sandbox = template.sandbox;
   }
   return out;
+}
+
+/** Changed lines/files (excluding engineering/) between a base and the working tree, plus untracked files. */
+export function measureDiff(root, base, config) {
+  const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+  let ref = base;
+  if (!ref) {
+    for (const cand of ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']) {
+      const mb = git('merge-base', 'HEAD', cand);
+      if (mb.status === 0 && mb.stdout.trim()) { ref = mb.stdout.trim(); break; }
+    }
+  }
+  if (!ref) ref = git('rev-parse', '--verify', '-q', 'HEAD').status === 0 ? 'HEAD' : null;
+  let lines = 0;
+  const files = new Set();
+  if (ref) {
+    const r = git('diff', '--numstat', ref, '--', '.', ':(exclude)engineering');
+    for (const row of (r.stdout || '').split('\n').filter(Boolean)) {
+      const [add, del, file] = row.split('\t');
+      lines += (Number(add) || 0) + (Number(del) || 0);
+      files.add(file);
+    }
+  }
+  const untracked = git('ls-files', '--others', '--exclude-standard', '--', '.', ':(exclude)engineering');
+  for (const file of (untracked.stdout || '').split('\n').filter(Boolean)) {
+    files.add(file);
+    try { lines += fs.readFileSync(path.join(root, file), 'utf8').split('\n').length; } catch { /* unreadable: counted as a file only */ }
+  }
+  const extra = config.guards?.extra_sensitive_paths || [];
+  const sensitive = [...files].filter((f) => sensitiveKind(f, extra));
+  return { base: ref || 'working tree', files: files.size, lines, sensitive };
 }

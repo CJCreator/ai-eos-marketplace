@@ -34,7 +34,12 @@ export const MODEL_DEFAULTS = Object.freeze({
   by_complexity: { ...BY_COMPLEXITY },
   sensitive_min: 'opus',
   escalate_on_recovery: true,
+  // Reviews of small diffs that touch no sensitive (P2) file run on review_small_model (0 disables).
+  review_small_diff_lines: 150,
+  review_small_model: 'sonnet',
 });
+
+export const REVIEWERS = ['code-reviewer', 'security-engineer', 'architecture-analyst'];
 
 const rank = (m) => LADDER.indexOf(m);
 const atLeast = (m, min) => (rank(m) !== -1 && rank(min) !== -1 && rank(m) < rank(min) ? min : m);
@@ -101,4 +106,22 @@ export function recoveryLevel(recovery, taskId) {
 /** Routing table for every agent (no task context), for analysts and reviewers. */
 export function agentModels(config) {
   return Object.fromEntries(Object.keys(AGENT_DEFAULT_MODELS).map((a) => [a, resolveModel(config, { agent: a })]));
+}
+
+/**
+ * Reviewer models for a diff: the defaults (opus) for large or sensitive changes, a faster model for
+ * small ones. A configured models.agents entry and the regulated floor always win.
+ * @param {{ lines: number, sensitive: string[] }} diff  changed lines and P2 files in the diff
+ */
+export function reviewModels(config, diff) {
+  const m = { ...MODEL_DEFAULTS, ...(config?.models || {}) };
+  const small = Number(m.review_small_diff_lines) > 0 && diff.lines <= Number(m.review_small_diff_lines) && diff.sensitive.length === 0;
+  return Object.fromEntries(REVIEWERS.map((agent) => {
+    const base = resolveModel(config, { agent });
+    if (!small || m.enabled === false || m.agents?.[agent] || (config?.regulated && agent !== 'architecture-analyst')) {
+      const why = small ? base.reason : `${base.reason}; diff ${diff.lines} lines${diff.sensitive.length ? `, sensitive: ${diff.sensitive.slice(0, 3).join(', ')}` : ''}`;
+      return [agent, { model: base.model, reason: why }];
+    }
+    return [agent, { model: m.review_small_model, reason: `small diff (${diff.lines} lines ≤ ${m.review_small_diff_lines}, no sensitive files)` }];
+  }));
 }

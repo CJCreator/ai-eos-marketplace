@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.2.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.3.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -24,6 +24,7 @@ fabricated or bypassed: check verdicts, approvals, task verification, retry limi
 | `/ai-eos:analyze FEATURE_REQUEST.md` | Structured requirements (REQ-NNN), evidence-based repository analysis, architecture map, risks, focused questions |
 | `/ai-eos:plan` | Dependency-ordered tasks with agents, file ownership and validation commands, checked by the engine |
 | `/ai-eos:plan approve` | **You** approve. The approval is recorded by a hook and bound to the plan's SHA-256 |
+| `/ai-eos:ship` | **One command after approval:** run → review → verify, stopping only for your decisions |
 | `/ai-eos:run` | Specialized agents implement tasks in parallel waves, each confined to its own files |
 | `/ai-eos:verify` | Real commands run; evidence (exit code, log, hash) recorded; failures recovered in ≤ 3 attempts |
 | `/ai-eos:review` | Code, security and architecture review of the actual diff, with findings |
@@ -58,10 +59,13 @@ Details: [docs/architecture.md](docs/architecture.md).
   that blocks every edit outside the claimed task's files.
 - **Controlled recovery:** failures are recorded with diagnostics; unchanged retries are refused; the third failed
   attempt blocks the workflow until a developer intervenes.
-- **Right model per task:** reviewers and architecture/security analysis run on opus, analysts on sonnet, and
-  implementation tasks by complexity (XS → haiku, S/M → sonnet, L → opus), escalating after a failed fix.
+- **Right model per task:** reviewers and architecture/security analysis run on opus (sonnet for small, non-sensitive
+  diffs), analysts on sonnet, and implementation tasks by complexity (XS → haiku, S/M → sonnet, L → opus),
+  escalating after a failed fix.
+- **Fast verification:** checks run in parallel (`check run-many`), and a PASS is reused while the code it tested is
+  unchanged (`--if-stale`). `aieos report timing` shows where the time went.
 - **No prompt fatigue:** with `auto_allow` (default) the guards approve every in-plan call themselves; you are asked only
-  for deletions and for changes outside the approved plan.
+  for deletions the plan does not list (`files_deleted`) and for changes outside the approved plan.
 - **Guardrails:** secrets never read or printed; catastrophic commands denied; P2 changes (dependencies, migrations,
   auth, CI) require confirmation; deployments denied until release approval. Guards fail closed.
 - **Report contract:** every agent ends with a schema-validated JSON report. Invalid reports are sent back automatically.
@@ -96,12 +100,13 @@ Team auto-setup, upgrades, pinning and rollback: [docs/installation.md](docs/ins
 |---|---|---|
 | `/ai-eos:analyze` | request text or spec path, `--repo-only`, `--requirements-only` | Stages 0–1: requirements and repository/architecture analysis |
 | `/ai-eos:plan` | REQ IDs to scope · `approve` · `status` | Stage 2: task plan; `approve` records **your** approval |
+| `/ai-eos:ship` | `--no-review`, `--max-parallel N` | Stages 3–6 in one go (run, review, corrections, verify); resumable; never releases |
 | `/ai-eos:run` | task IDs, `--wave N`, `--max-parallel N`, `--dry-run` | Stage 3: parallel execution by agents |
 | `/ai-eos:verify` | check IDs, `--mandatory`, `--all`, `--no-recover` | Stages 5–6: quality gates and recovery |
 | `/ai-eos:review` | base ref or files, `--security`, `--architecture` | Stage 4: code/security/architecture review |
 | `/ai-eos:release` | version · `approve` · `deploy` · `verify-deploy` | Stage 8: release preparation and gated deployment |
 
-All six are developer-initiated (`disable-model-invocation`), so Claude cannot start a run or a release on its own.
+All seven are developer-initiated (`disable-model-invocation`), so Claude cannot start a run or a release on its own.
 
 ## Agents
 
@@ -139,6 +144,7 @@ Every transition is validated by the engine and appended to `engineering/.ai-eos
 | `require_plan_approval` | `true` | Plans need `/ai-eos:plan approve` before implementation |
 | `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
 | `max_parallel_agents` | `7` | Agents dispatched at once (max 10) |
+| `parallel_checks` | `4` | Checks `check run-many` runs at once (1 = serial) |
 | `models` | see [agent guide](docs/agent-guide.md#model-routing) | Model per agent and per task complexity; `"enabled": false` uses your session model everywhere |
 | `auto_allow` | `true` | Guards approve in-plan calls without a prompt; deletions and off-plan changes still ask |
 | `regulated` | `false` | Adds privacy/audit review (e.g. healthcare). Never implies compliance |
@@ -160,7 +166,8 @@ build and test commands, plus deny/ask rules) into your project's `.claude/setti
 /ai-eos:plan
 /ai-eos:plan approve
 /ai-eos:run --dry-run
-/ai-eos:run
+/ai-eos:ship              # run → review → verify in one go
+/ai-eos:run               # or step by step
 /ai-eos:verify
 /ai-eos:review --security
 /ai-eos:release 1.4.0
@@ -180,7 +187,7 @@ node <plugin>/scripts/aieos.mjs gate --for release
 
 - **Hooks are guardrails, not a security boundary.** Command analysis can be evaded by deliberate obfuscation, and
   native Windows has no OS sandbox. Use the permissions template and, on macOS/Linux/WSL2, the sandbox.
-- Approval records are protected by hooks, not cryptographically signed (planned for 1.1).
+- Approval records are protected by hooks, not cryptographically signed (signing is not scheduled yet).
 - Live agent behavior is non-deterministic. The engine's guarantees are deterministic; agent output quality varies.
 - Self-tests pass on Windows, Linux and macOS (CI). Live agent sessions were exercised on Windows only.
 - Syntax checks after edits cover JSON, JavaScript and Python. TypeScript/JSX are checked by your configured checks.

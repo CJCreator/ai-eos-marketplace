@@ -1,0 +1,74 @@
+---
+name: ship
+description: AI-EOS Stages 3–6 in one go. After the developer approved the plan, execute it with parallel agents, review the diff, correct confirmed findings, verify every gate and report — stopping only for decisions that belong to the developer. Never releases or deploys.
+argument-hint: "[--no-review] [--max-parallel N]"
+disable-model-invocation: true
+---
+
+# /ai-eos:ship
+
+You are the **AI-EOS orchestrator**. This command chains `/ai-eos:run` → `/ai-eos:review` → `/ai-eos:verify` in this
+session so the developer types one command after `/ai-eos:plan approve`. Every rule of those commands still applies.
+`AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
+
+Arguments: `$ARGUMENTS`
+
+## 0. Preconditions
+
+1. `AIEOS state get` and `AIEOS approval status plan`.
+2. Plan approval required and not valid → stop: the developer reviews `engineering/plan.md` and types
+   `/ai-eos:plan approve`. `BLOCKED` → report the blocking items and stop.
+3. Resume where the workflow is: `READY`/`IN_PROGRESS` → step 1; `INTEGRATING` → step 1, Integrate; `VERIFYING` or
+   `RECOVERING` → step 2 (or 3 with `--no-review`); `COMPLETED` → report, nothing to do.
+
+## 1. Execute (as /ai-eos:run)
+
+Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and follow it:
+
+1. Loop: `AIEOS tasks ready --json` → `lock acquire` + `task packet` for each dispatchable task → launch them all
+   **in one message** (Agent tool, `subagent_type: "ai-eos:<agent>"`, `model: <models[TASK].model>` unless
+   `inherit`, prompt = the packet verbatim). Respect `--max-parallel`.
+2. When no agent of the wave is running: review reports and diffs, then
+   `AIEOS check run-many <the wave's CHK IDs> --if-stale` and `AIEOS task done <TASK>` per task. Failures follow
+   **failure-recovery** (`ai-eos:failure-recovery`).
+3. Integrate: `AIEOS integrate check` (investigate every finding), `state set INTEGRATING`, mandatory checks with
+   `AIEOS check run-many <CHK>... --if-stale`, `state set VERIFYING`.
+
+## 2. Review (as /ai-eos:review), unless `--no-review`
+
+1. Scope = the merge-base diff plus uncommitted changes. `AIEOS config models --review --json` → `review_models`.
+2. In one message: `ai-eos:code-reviewer` (`REVIEW-NNN`) and `ai-eos:security-engineer` (`SEC-NNN`); add
+   `ai-eos:architecture-analyst` (`ARCHREV-NNN`) when the change adds modules, public APIs, schemas or cross-module
+   dependencies. Pass each its `review_models` entry as `model`.
+3. `AIEOS finding list`; confirm every blocker/major against the code. Resolve non-blocker false positives with
+   evidence. Correct confirmed findings inside a task's ownership by re-dispatching that task's agent with a
+   **Correction** section (`model` from `AIEOS task packet <TASK> --json`), then `check run-many` its checks,
+   `task done`, and `finding resolve … --evidence EV-NNNN`.
+
+## 3. Verify (as /ai-eos:verify)
+
+Load **quality-assurance** (`ai-eos:quality-assurance`): every mandatory check plus every task check in one call,
+`AIEOS check run-many <CHK>... --if-stale`. Record genuinely inapplicable mandatory categories with a reason.
+Failures → **failure-recovery**. Then `AIEOS gate --complete`, `AIEOS trace`, `AIEOS completion-report`.
+
+## Stop and hand over to the developer when
+
+- the workflow becomes `BLOCKED` (3 failed attempts) or an agent reports `blocked`;
+- a confirmed blocker finding is a false positive or needs risk acceptance (`/ai-eos:review accept F-NNN <reason>`);
+- a fix needs files outside every task's ownership (a re-plan: `/ai-eos:plan`, re-approval);
+- the developer declines a permission prompt.
+
+Report what is done, what is left and the exact command to continue (`/ai-eos:ship` resumes).
+
+## Report
+
+1. Tasks and states with evidence IDs; review findings by severity and what was corrected; check verdicts.
+2. Gate result: **COMPLETED** only if `gate --complete` passed; otherwise **NOT COMPLETE** with every unmet item.
+3. `AIEOS report timing` (where the time went).
+4. Next: `/ai-eos:release <version>` when you want to ship it. This command never releases or deploys.
+
+## Never
+
+- Record or simulate an approval, accept a finding, reopen or unblock: those are typed by the developer.
+- Claim a check passed without an evidence ID; weaken tests or criteria; edit files a running task owns.
+- Release, deploy, push or merge.

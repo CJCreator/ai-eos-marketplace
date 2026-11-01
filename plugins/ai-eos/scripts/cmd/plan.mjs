@@ -23,6 +23,7 @@ function renderPlan(root, check) {
     `- **Requirements:** ${t.requirement_ids.join(', ')} · **Agent:** ${t.agent} · **Priority:** ${t.priority} · **Complexity:** ${t.complexity}${t.permission_level === 'P2' ? ' · **P2 (sensitive)**' : ''}`,
     `- **Depends on:** ${t.depends_on.join(', ') || 'none'}`,
     `- **File ownership:** ${t.files_owned.map((g) => `\`${g}\``).join(', ') || 'none (read-only)'}`,
+    ...(t.files_deleted?.length ? [`- **Deletes (approved with the plan):** ${t.files_deleted.map((g) => `\`${g}\``).join(', ')}`] : []),
     '- **Acceptance criteria:**',
     ...t.acceptance_criteria.map((a) => `  - ${a}`),
     '- **Validation commands:**',
@@ -41,6 +42,8 @@ function renderPlan(root, check) {
     .filter(([, , kind]) => kind && kind !== 'Claude Code configuration')
     .map(([id, g, kind]) => `- ⚑ ${id} changes \`${g}\` (${kind}): pre-approved by /ai-eos:plan approve`);
   const p2Block = p2.length ? ['', '**Sensitive (P2) changes approved with this plan:**', ...p2] : [];
+  const deletions = tasks.flatMap((t) => (t.files_deleted || []).map((g) => `- 🗑 ${t.task_id} deletes \`${g}\`: pre-approved by /ai-eos:plan approve`));
+  if (deletions.length) p2Block.push('', '**Deletions approved with this plan:**', ...deletions);
   writeSection(file, 'waves', [...waves, ...(warn.length ? ['', ...warn] : []), ...p2Block].join('\n') || '_No waves (plan invalid)._');
 }
 

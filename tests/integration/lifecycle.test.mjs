@@ -72,7 +72,7 @@ before(() => {
     tasks: [
       {
         task_id: 'BE-001', requirement_ids: ['REQ-001'], title: 'Add GET /api/health', description: 'Add a health endpoint returning status and version.',
-        agent: 'backend-engineer', priority: 'high', depends_on: [], files_owned: ['src/server/**', 'test/api*.test.js'],
+        agent: 'backend-engineer', priority: 'high', depends_on: [], files_owned: ['src/server/**', 'test/api*.test.js'], files_deleted: ['src/server/legacy.js'],
         acceptance_criteria: ['GET /api/health returns 200 with status ok and the package version'], validation: [unit],
         expected_outputs: ['route', 'unit test'], complexity: 'S', status: 'PENDING',
       },
@@ -155,7 +155,9 @@ describe('AI-EOS lifecycle on node-web', () => {
     assert.equal(decisionOf(bash(`node "${AIEOS}" tasks ready --json | head -40`)), 'allow');
     assert.equal(decisionOf(bash('npm test', BE)), 'allow');
     assert.equal(decisionOf(bash('git diff --stat', FE)), 'allow');
-    assert.equal(decisionOf(bash('rm src/server/store.js', BE)), 'ask', 'deleting a file always asks');
+    assert.equal(decisionOf(bash('rm src/server/store.js', BE)), 'ask', 'deleting a file the plan does not list asks');
+    assert.equal(decisionOf(bash('rm src/server/legacy.js', BE)), 'allow', 'deletion listed in files_deleted of the approved plan');
+    assert.equal(decisionOf(bash('rm src/server/legacy.js', FE)), 'deny', 'outside FE-001 ownership');
     assert.equal(decisionOf(bash('npm install zod', BE)), 'ask', 'BE-001 does not own package.json: unplanned dependency');
     assert.equal(decisionOf(bash('echo x > src/frontend/x.js', BE)), 'deny', 'shell writes respect ownership');
   });

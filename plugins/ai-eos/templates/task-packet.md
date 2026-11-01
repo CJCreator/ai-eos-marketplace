@@ -25,6 +25,8 @@ stop and report status `blocked` with the error text.
 
 {{files_owned}}
 
+Files you may delete: {{files_deleted}}
+
 Files you are expected to read: {{files_read}}
 
 ## Acceptance criteria
@@ -35,8 +37,11 @@ Files you are expected to read: {{files_read}}
 
 {{validation}}
 
-Run them yourself before reporting and record the real results in `tests_executed`. Never list a test you
-did not run; put ideas for further tests in `tests_proposed`.
+Other agents may be editing other files **at the same time**. While you work, run only the tests for your own
+files (for example `node --test test/x.test.js`, `npx vitest run src/x`, `pytest tests/test_x.py`). Run the full
+validation commands once, at the end, and record the real results in `tests_executed`. If a failure is in a file
+outside your ownership, do not debug it: report it under `risks` (it may be another agent's half-finished work).
+Never list a test you did not run; put ideas for further tests in `tests_proposed`.
 
 ## Expected outputs
 

@@ -33,7 +33,7 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
 5. As each agent finishes: read its report (`aieos task show <TASK>`) and **inspect the actual diff** of its files.
 6. When **no agent of the wave is still running** (`aieos lock list` is empty): run each reported task's validation
-   checks with `aieos check run <CHK>`, then `aieos task done <TASK>`. A task is verified only by `task done`.
+   checks together with `aieos check run-many <CHK>... --if-stale`, then `aieos task done <TASK>`. A task is verified only by `task done`.
    An agent's "completed" is a claim, not proof.
 7. Failures: follow the `failure-recovery` skill. Blocked agents: read their blockers; resolve them with the
    developer or re-plan (a plan change requires re-approval).

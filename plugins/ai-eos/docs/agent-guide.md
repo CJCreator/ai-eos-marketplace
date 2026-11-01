@@ -12,7 +12,7 @@ Each dispatch runs on the model suited to the work, not on your session's model.
 
 | Work | Model | Why |
 |---|---|---|
-| code-reviewer, security-engineer, architecture-analyst | opus | Judgment and missed defects are expensive |
+| code-reviewer, security-engineer, architecture-analyst | opus (sonnet for small, non-sensitive diffs) | Judgment and missed defects are expensive |
 | requirement-analyst, repository-analyst, release-engineer | sonnet | Structured extraction and writing over many files |
 | Implementation task, complexity XS | haiku | Small, fully specified change: fastest |
 | Implementation task, complexity S / M | sonnet | Strong, fast coding |
@@ -33,6 +33,10 @@ Your session model stays the orchestrator. See the table for a project with `aie
   "escalate_on_recovery": true
 }
 ```
+
+Reviews: `aieos config models --review` sizes the diff against the base. Up to `review_small_diff_lines` (150)
+changed lines with no sensitive (P2) file → reviewers run on `review_small_model` (sonnet); otherwise the table
+above. `regulated` keeps code and security review on opus.
 
 Values: `haiku`, `sonnet`, `opus`, `fable`, `inherit` (session model) or a full model ID. An `agents` entry wins over
 complexity routing. `"enabled": false` makes every agent use your session model, as before 1.2.0.

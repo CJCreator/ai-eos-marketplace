@@ -1,4 +1,10 @@
+import { spawn } from 'node:child_process';
 import { buildCatalog, latestByCheck, listEvidence, recordVerdict, RECORDABLE, renderChecks } from '../lib/checks.mjs';
+import { loadConfig } from '../lib/config.mjs';
+import { treeFingerprint } from '../lib/fingerprint.mjs';
+import { aieosScript } from '../lib/paths.mjs';
+import { loadRecovery } from '../lib/recovery.mjs';
+import { loadState } from '../lib/state.mjs';
 import { CATEGORIES } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { updateJson } from '../lib/io.mjs';
@@ -23,7 +29,17 @@ export async function run({ root, args, flags, out }) {
   }
 
   if (sub === 'run') {
-    if (!checkId) throw new UsageError('Usage: aieos check run <CHK-ID>');
+    if (!checkId) throw new UsageError('Usage: aieos check run <CHK-ID> [--if-stale]');
+    if (flags['if-stale']) {
+      const reuse = reusablePass(root, checkId);
+      if (reuse) {
+        out.print(
+          `✓ ${checkId} PASS — reused ${reuse.evidence_id} (code unchanged since it ran at ${reuse.finished_at})\n  evidence: ${reuse.evidence_id} · log: ${reuse.log_path}`,
+          { evidence: reuse, reused: true, recovery: null },
+        );
+        return 0;
+      }
+    }
     let result;
     try {
       result = runCheckWithRecovery(root, checkId);
@@ -40,6 +56,33 @@ export async function run({ root, args, flags, out }) {
     if (recovery) lines.push(`  recovery: ${recovery.id} attempt ${recovery.attempts.length}/${recovery.max_attempts} → ${recovery.status}`);
     out.print(lines.join('\n'), { evidence: e, recovery });
     return e.verdict === 'PASS' ? 0 : 1;
+  }
+
+  if (sub === 'run-many') {
+    // Several checks at once: each runs as its own `aieos check run` process (own evidence record),
+    // up to `parallel_checks` at a time (--serial for one at a time). Exit 1 if any is not PASS.
+    const ids = args.slice(1);
+    if (!ids.length) throw new UsageError('Usage: aieos check run-many <CHK-ID>... [--if-stale] [--serial]');
+    const catalog = buildCatalog(root);
+    const unknown = ids.filter((id) => !catalog.has(id));
+    if (unknown.length) throw new RuleError(`Unknown check(s): ${unknown.join(', ')}`);
+    const { config } = loadConfig(root);
+    const limit = flags.serial ? 1 : Math.max(1, Number(config.parallel_checks) || 1);
+    const t0 = Date.now();
+    const results = await runPool([...new Set(ids)], limit, (id) => runChild(root, id, Boolean(flags['if-stale'])));
+    const lines = results.map((r) => {
+      const e = r.json?.evidence;
+      if (!e) return `✗ ${r.id} ERROR — ${r.json?.error || (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ')}`;
+      const head = `${e.verdict === 'PASS' ? '✓' : '✗'} ${r.id} ${e.verdict} ${r.json.reused ? `— reused ${e.evidence_id}` : `— ${e.evidence_id} (${Math.round(e.duration_ms / 100) / 10}s)`}`;
+      const fail = e.verdict !== 'PASS' && e.failure_details ? `\n    ${e.failure_details.split('\n').slice(-8).join('\n    ')}` : '';
+      const rec = r.json.recovery ? `\n    recovery: ${r.json.recovery.id} attempt ${r.json.recovery.attempts.length}/${r.json.recovery.max_attempts} → ${r.json.recovery.status}` : '';
+      return head + fail + rec;
+    });
+    const ok = results.every((r) => r.json?.evidence?.verdict === 'PASS');
+    out.print(`${lines.join('\n')}\n${ok ? 'All PASS' : 'NOT ALL PASS'} (${results.length} checks, ${limit > 1 ? `up to ${limit} in parallel` : 'serial'}, ${Math.round((Date.now() - t0) / 100) / 10}s)`, {
+      ok, results: results.map((r) => ({ check_id: r.id, verdict: r.json?.evidence?.verdict ?? 'ERROR', evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
+    });
+    return ok ? 0 : 1;
   }
 
   if (sub === 'record') {
@@ -83,4 +126,53 @@ export async function run({ root, args, flags, out }) {
     return 0;
   }
   throw new UsageError('Usage: aieos check list | run <CHK> | record <CHK> --verdict <V> --reason <R> | add <CHK> --name --command --category [--mandatory]');
+}
+
+/**
+ * The latest PASS of a check can stand in for a new run when nothing it attests to has changed:
+ * same command, same code fingerprint, no open recovery item for it, and it ran after the reports
+ * of the tasks that use it (task verification requires evidence newer than the report).
+ */
+export function reusablePass(root, checkId) {
+  const check = buildCatalog(root).get(checkId);
+  const e = latestByCheck(listEvidence(root)).get(checkId);
+  if (!check || !e || e.verdict !== 'PASS' || e.recorded_by !== 'aieos check run' || !e.tree_fingerprint) return null;
+  if (e.command !== check.command) return null;
+  if (loadRecovery(root).items.some((i) => i.check_id === checkId && i.status === 'OPEN')) return null;
+  const state = loadState(root);
+  for (const taskId of check.task_ids || []) {
+    const captured = state.tasks?.[taskId]?.report_captured_at;
+    if (captured && e.started_at < captured) return null;
+  }
+  return e.tree_fingerprint === treeFingerprint(root) ? e : null;
+}
+
+function runChild(root, id, ifStale) {
+  return new Promise((resolve) => {
+    const args = [aieosScript(), 'check', 'run', id, '--json', '--root', root, ...(ifStale ? ['--if-stale'] : [])];
+    const child = spawn(process.execPath, args, { cwd: root, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => resolve({ id, json: null, stdout, stderr: `${stderr}${err.message}` }));
+    child.on('close', () => {
+      let json = null;
+      try { json = JSON.parse(stdout); } catch { /* reported as ERROR */ }
+      resolve({ id, json, stdout, stderr });
+    });
+  });
+}
+
+async function runPool(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }

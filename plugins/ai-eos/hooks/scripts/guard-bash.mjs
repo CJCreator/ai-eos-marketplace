@@ -6,7 +6,8 @@ import { DEFAULTS, loadConfig } from '../../scripts/lib/config.mjs';
 import { hookRoot, preToolDecision, runHook, safeJson } from '../../scripts/lib/hookio.mjs';
 import { bindAgent } from '../../scripts/lib/locks.mjs';
 import { aieosScript, hasWorkspace, relToRoot, workspace } from '../../scripts/lib/paths.mjs';
-import { actorOf, evaluateCommand, isSecretPath, ownsSensitiveKind, PLAN_ACTIVE, writeDecision } from '../../scripts/lib/policy.mjs';
+import { matchAny } from '../../scripts/lib/glob.mjs';
+import { actorOf, evaluateCommand, isSecretPath, NOCASE, ownsSensitiveKind, PLAN_ACTIVE, writeDecision } from '../../scripts/lib/policy.mjs';
 
 runHook('guard-bash', async (input) => {
   const command = input.tool_input?.command;
@@ -49,6 +50,19 @@ runHook('guard-bash', async (input) => {
   // A P2 change (dependency, migration) the approved plan assigns to this actor's task (or, for
   // the orchestrator, to any task of the plan being executed) needs no second confirmation.
   const extraSensitive = config.guards.extra_sensitive_paths || [];
+  // Deletions the approved plan lists (files_deleted) for this actor's task, or for any task when the
+  // orchestrator acts, need no confirmation; every other deletion asks.
+  const plannedDeletion = (rel) => {
+    if (!planApprovalValid || !planActive || /[*?[{]/.test(rel)) return false;
+    let deletable = [];
+    if (actor.kind === 'aieos-impl') {
+      const own = locks.find((l) => l.agent_id === actor.agentId)?.task_id;
+      deletable = tasks.find((t) => t.task_id === own)?.files_deleted || [];
+    } else if (actor.kind === 'main') {
+      deletable = tasks.flatMap((t) => t.files_deleted || []);
+    }
+    return deletable.length > 0 && matchAny(rel, deletable, { anchored: true, nocase: NOCASE });
+  };
   const plannedChange = (kind) => {
     if (!planApprovalValid || !planActive) return false;
     if (actor.kind === 'aieos-impl') return ownsSensitiveKind(locks.find((l) => l.agent_id === actor.agentId)?.files_owned, kind, extraSensitive);
@@ -85,7 +99,7 @@ runHook('guard-bash', async (input) => {
   const result = evaluateCommand(command, {
     actor, config, releaseApproved, checkCommand, toolName: input.tool_name, aieosPath: aieosScript(), root,
     relToRoot: (abs) => relToRoot(abs, root), writeCheck, secretFilesPresent, currentBranch,
-    autoAllow, plannedChange,
+    autoAllow, plannedChange, plannedDeletion,
   });
 
   if (result.claim && result.decision !== 'deny' && actor.kind === 'aieos-impl') {

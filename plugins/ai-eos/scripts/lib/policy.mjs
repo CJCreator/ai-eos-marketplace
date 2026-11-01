@@ -38,6 +38,7 @@ const SECRET_SAMPLES = [
 export const ENGINE_PROTECTED = [
   'engineering/.ai-eos/approvals.json', 'engineering/.ai-eos/state.json', 'engineering/.ai-eos/locks.json',
   'engineering/.ai-eos/recovery.json', 'engineering/.ai-eos/findings.json', 'engineering/.ai-eos/touched.json',
+  'engineering/.ai-eos/prompts.jsonl',
   'engineering/.ai-eos/evidence/**', 'engineering/.ai-eos/reports/**', 'engineering/.ai-eos/checkpoints/**',
   'engineering/checks.md', 'engineering/recovery-log.md',
 ];
@@ -404,7 +405,7 @@ const SUBAGENT_AIEOS = (p, args) => {
   if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
   if (a === 'gate') return !args.includes('--complete');
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
-  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate'], approval: ['status'], release: ['status'], config: ['validate', 'models', 'settings-template'] };
+  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], config: ['validate', 'models', 'settings-template'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
 };
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).
@@ -787,7 +788,12 @@ export function evaluateCommand(command, ctx = {}) {
   // Deletions the guard does not otherwise object to. With ctx.autoAllow they still need a
   // confirmation (auto-allow covers everything except removing things and off-plan changes).
   const removals = [];
-  const removal = (reason) => removals.push(reason);
+  // Deletions of files the approved plan lists in a task's files_deleted (ctx.plannedDeletion) are
+  // part of the plan; any other deletion asks.
+  const removal = (reason, rels = null) => {
+    if (rels?.length && ctx.plannedDeletion && rels.every((r) => r !== null && r !== undefined && ctx.plannedDeletion(r))) return;
+    removals.push(reason);
+  };
   const planned = (kind) => Boolean(ctx.plannedChange && ctx.plannedChange(kind));
   const gctx = { ...ctx, extraSecret };
 
@@ -853,13 +859,21 @@ export function evaluateCommand(command, ctx = {}) {
         aieosOnly = false;
         continue;
       }
-      if ((p[0] === 'check' && p[1] === 'run' && p[2]) || (p[0] === 'recovery' && p[1] === 'attempt')) {
-        const underlying = ctx.checkCommand ? ctx.checkCommand(p[0] === 'check' ? p[2] : null, p[0] === 'recovery' ? p[2] : null) : null;
-        let clean = false;
-        if (underlying) {
+      if ((p[0] === 'check' && (p[1] === 'run' || p[1] === 'run-many') && p[2]) || (p[0] === 'recovery' && p[1] === 'attempt')) {
+        // Every check the command would execute is evaluated; all must be known and clean.
+        const ids = p[0] === 'recovery' ? [[null, p[2]]] : (p[1] === 'run' ? [p[2]] : p.slice(2)).map((id) => [id, null]);
+        let clean = true;
+        for (const [checkId, recId] of ids) {
+          const underlying = ctx.checkCommand ? ctx.checkCommand(checkId, recId) : null;
+          if (!underlying) {
+            clean = false;
+            continue;
+          }
           const inner = evaluateCommand(underlying, { ...ctx, checkCommand: null, actor: { kind: 'main' } });
-          if (inner.decision === 'deny' || inner.decision === 'ask') push(inner.decision, `The check's command is guarded: ${inner.reasons.join(' ')}`);
-          else clean = true;
+          if (inner.decision === 'deny' || inner.decision === 'ask') {
+            push(inner.decision, `The check's command is guarded (${checkId || recId}): ${inner.reasons.join(' ')}`);
+            clean = false;
+          }
         }
         // A check whose command comes from the committed config or the approved plan and that the
         // guard finds clean runs without a prompt; an unknown check is left to normal permissions.
@@ -960,12 +974,12 @@ export function evaluateCommand(command, ctx = {}) {
         }
       } else {
         const kept = resolved.filter(({ t, r }) => !isArtifactTarget(r.rel ?? t) && !isTempPath(r.abs, t));
-        if (kept.length) removal(`Deleting ${kept.map((x) => x.t).join(', ')}; confirm it.`);
+        if (kept.length) removal(`Deleting ${kept.map((x) => x.t).join(', ')}; confirm it.`, kept.map((x) => x.r.rel));
       }
     }
     if (head === 'unlink' || head === 'trash' || head === 'trash-put') {
       const kept = positional(args).filter((t) => !isTempPath(resolveTarget(t, cwd, ctx).abs, t));
-      if (kept.length) removal(`Deleting ${kept.join(', ')}; confirm it.`);
+      if (kept.length) removal(`Deleting ${kept.join(', ')}; confirm it.`, kept.map((t) => resolveTarget(t, cwd, ctx).rel));
     }
     if (head === 'find') {
       const firstExpr = args.findIndex((x) => /^[-!(]/.test(x));
@@ -1129,7 +1143,10 @@ export function evaluateCommand(command, ctx = {}) {
       const r = gitRules(args, gctx, protectedBranches);
       if (r) push(r.decision, r.reason);
       const { args: gargs } = gitParse(args);
-      if (gargs[0] === 'rm' && !gargs.includes('--cached')) removal('git rm deletes files; confirm it.');
+      if (gargs[0] === 'rm' && !gargs.includes('--cached')) {
+        const files = positional(gargs.slice(1)).filter((x) => x !== '--');
+        removal('git rm deletes files; confirm it.', files.map((t) => resolveTarget(t, cwd, ctx).rel));
+      }
       if (gargs[0] === 'branch' && gargs.some((x) => x === '-d' || x === '--delete')) removal('Deleting a branch; confirm it.');
       if (gargs[0] === 'worktree' && gargs[1] === 'remove') removal('Removing a worktree; confirm it.');
     }

@@ -14,6 +14,8 @@ export const DEFAULTS = Object.freeze({
   require_plan_approval: true,
   max_recovery_attempts: 3,
   max_parallel_agents: 7,
+  // Checks `aieos check run-many` runs at the same time (1 = one after another).
+  parallel_checks: 4,
   // Hooks auto-allow tool calls the guards have no objection to; deletions and changes outside
   // the approved plan still ask, and deny rules always apply. Set false for prompts as usual.
   auto_allow: true,

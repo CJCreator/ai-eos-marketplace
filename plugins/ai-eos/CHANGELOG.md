@@ -4,6 +4,31 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.3.0] - 2026-11-01
+
+### Added
+- `/ai-eos:ship`: run → review → corrections → verify in one command after plan approval; resumable; stops only for
+  developer decisions; never releases.
+- `aieos check run-many <CHK>...` runs checks in parallel (`parallel_checks`, default 4; `--serial`), one evidence
+  record per check, in one tool call.
+- `--if-stale` on `check run`/`run-many`: reuses the latest PASS when the code fingerprint and command are unchanged,
+  no recovery item is open and it ran after the reports of the tasks using it. Skills use it everywhere.
+- `files_deleted` per task: deletions the approved plan lists run without a prompt and are shown in `plan.md`;
+  other deletions still ask.
+- Reviewer models sized by the diff (`aieos config models --review [--base <ref>]`): small diffs without sensitive
+  files use `review_small_model` (sonnet); large or sensitive diffs use opus.
+- `aieos report timing`: time per workflow stage, per task (agent time, verification wait, routed model), per check,
+  and the permission prompts answered (new `Notification` hook logs them).
+
+### Changed
+- `/ai-eos:analyze` starts all three analysts in parallel; the repository analyst classifies the request's features
+  and the orchestrator maps them to REQ IDs.
+- Task packets and engineer agents: run only your own tests while other agents edit; full validation once at the end;
+  failures in other agents' files are reported, not debugged.
+- The settings template pins the marketplace to the current release tag (`v1.3.0`); a structure test keeps the pin
+  equal to the plugin version. Tag the release when it is merged.
+- Docs: signed approvals are no longer described as "planned for 1.1".
+
 ## [1.2.0] - 2026-11-01
 
 ### Added

@@ -36,6 +36,7 @@ export function renderPacket(root, task) {
     permission_level: task.permission_level || 'P1',
     depends_on: task.depends_on.join(', ') || 'none',
     files_owned: bullets(task.files_owned.map((g) => `\`${g}\``)),
+    files_deleted: task.files_deleted?.length ? task.files_deleted.map((g) => `\`${g}\``).join(', ') : 'none (any deletion stops you for the developer\'s confirmation)',
     files_read: task.files_read?.length ? task.files_read.map((f) => `\`${f}\``).join(', ') : 'as needed',
     acceptance_criteria: bullets(task.acceptance_criteria),
     validation: task.validation?.length

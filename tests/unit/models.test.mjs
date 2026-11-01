@@ -57,3 +57,18 @@ test('config overrides: per-agent model, complexity table, disabled routing, reg
   assert.equal(m(cfg({ agents: { 'security-engineer': 'sonnet' } }, { regulated: true }), { agent: 'security-engineer' }), 'opus');
   assert.equal(m(cfg({ agents: { 'backend-engineer': 'claude-custom-id' } }), { agent: 'backend-engineer', recoveryLevel: 2 }), 'claude-custom-id', 'full IDs are never laddered');
 });
+
+test('reviewer models follow the size and sensitivity of the diff', async () => {
+  const { reviewModels } = await import('../../plugins/ai-eos/scripts/lib/models.mjs');
+  const pick = (config, diff) => Object.fromEntries(Object.entries(reviewModels(config, diff)).map(([a, r]) => [a, r.model]));
+  const all = (model) => ({ 'code-reviewer': model, 'security-engineer': model, 'architecture-analyst': model });
+  assert.deepEqual(pick(cfg(), { lines: 40, sensitive: [] }), all('sonnet'), 'small diff: faster reviewers');
+  assert.deepEqual(pick(cfg(), { lines: 400, sensitive: [] }), all('opus'), 'large diff');
+  assert.deepEqual(pick(cfg(), { lines: 5, sensitive: ['package.json'] }), all('opus'), 'sensitive file');
+  assert.deepEqual(pick(cfg({ review_small_diff_lines: 0 }), { lines: 5, sensitive: [] }), all('opus'), 'disabled');
+  assert.equal(pick(cfg({ agents: { 'code-reviewer': 'fable' } }), { lines: 5, sensitive: [] })['code-reviewer'], 'fable', 'explicit agent model wins');
+  const regulated = pick(cfg({}, { regulated: true }), { lines: 5, sensitive: [] });
+  assert.equal(regulated['security-engineer'], 'opus');
+  assert.equal(regulated['code-reviewer'], 'opus');
+  assert.equal(regulated['architecture-analyst'], 'sonnet');
+});

@@ -148,6 +148,11 @@ export function planCheck(root, config) {
       const outside = owned.filter((g) => !String(g).replace(/^\.\//, '').startsWith('engineering/'));
       if (outside.length) errors.push(`${where}: ${t.agent} is read-only but owns ${outside.join(', ')}`);
     }
+    for (const d of t.files_deleted || []) {
+      if (!anyOverlap([d], owned, ANCHORED) || !matchAny(String(d).replace(/\*+/g, 'x'), owned, ANCHORED)) {
+        errors.push(`${where}: files_deleted ${d} is not inside the task's files_owned`);
+      }
+    }
     for (const g of owned) {
       if (matchAny(String(g).replace(/\*+/g, 'x'), UNOWNABLE) || anyOverlap([g], ['engineering/.ai-eos/**', '.git/**'], ANCHORED)) {
         errors.push(`${where} claims protected path ${g}`);

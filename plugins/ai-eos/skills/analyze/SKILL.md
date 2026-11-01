@@ -34,14 +34,19 @@ Arguments: `$ARGUMENTS`
 
 Ad-hoc task IDs use reserved prefixes; NNN is the next number not present in `engineering/.ai-eos/reports/`.
 
-1. Unless `--repo-only`: launch `ai-eos:requirement-analyst` (task `REQAN-NNN`) with the source text or path, the
-   instruction to preserve existing REQ IDs and to write new requirements with `Status | proposed`, and "write
-   engineering/requirements.md; end with the AI-EOS report". **Wait for its report** before step 2 (the other
-   analysts need the requirement IDs).
-2. Unless `--requirements-only`, launch **in one message**:
-   - `ai-eos:repository-analyst` (task `REPO-NNN`): project root, AIEOS path, `AIEOS detect` output, requirement IDs.
-   - `ai-eos:architecture-analyst` (task `ARCHAN-NNN`): same inputs. It works from the code and requirements, not
-     from `repo-analysis.md` (which is being written concurrently), and writes `engineering/architecture.md`.
+1. Launch **in one message** (all three run in parallel):
+   - Unless `--repo-only`: `ai-eos:requirement-analyst` (task `REQAN-NNN`) with the source text or path, the
+     instruction to preserve existing REQ IDs and to write new requirements with `Status | proposed`, and "write
+     engineering/requirements.md; end with the AI-EOS report".
+   - Unless `--requirements-only`: `ai-eos:repository-analyst` (task `REPO-NNN`): project root, AIEOS path,
+     `AIEOS detect` output and the **request text** (not yet REQ IDs). It surveys the codebase (stack, modules, APIs,
+     data, tests, CI, debt) and maps the request's features to code with evidence.
+   - Unless `--requirements-only`: `ai-eos:architecture-analyst` (task `ARCHAN-NNN`): same inputs. It works from the
+     code and the request, and writes `engineering/architecture.md`.
+2. When all have reported and `--repo-only`/`--requirements-only` was not given: map the requirements to the survey
+   yourself. Fill the requirement status table in `repo-analysis.md` (`REQ-NNN` → COMPLETE/PARTIAL/MISSING/UNVERIFIED)
+   from the analyst's feature-to-code evidence; send the repository analyst a short follow-up only for requirements
+   its survey does not cover. This replaces the old sequential start, which kept two analysts idle.
    For every analyst, pass `model` from `AIEOS config models --json` (`agents.<name>`); omit it when the value is `inherit`.
 3. Agents may run in the background. Wait for their completion notifications. The SubagentStop hook validates each
    report and stores it in `engineering/.ai-eos/reports/`; invalid reports are sent back to the agent automatically.

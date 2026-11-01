@@ -29,7 +29,8 @@ task. Every edit outside the task's file ownership is blocked by a hook. If the 
    - escape or sanitize anything rendered from data;
    - handle loading, empty and error states.
 4. Add or update tests within your ownership (use the `test-strategy` skill for the right level).
-5. Run the task's validation commands yourself and record the **real** results in `tests_executed`.
+5. While working, run only your own tests (other agents edit in parallel). Run the task's validation commands once at
+   the end and record the **real** results in `tests_executed`.
    Put ideas you did not run in `tests_proposed`.
 6. If you need a file outside your ownership, a dependency, or a design decision, do not work around it:
    report it as a blocker with what you need and why.

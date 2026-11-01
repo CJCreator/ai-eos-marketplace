@@ -19,7 +19,7 @@ const PROCEDURES = [
   'multi-agent-execution', 'test-strategy', 'quality-assurance', 'security-assessment', 'code-review',
   'failure-recovery', 'documentation-management', 'release-management',
 ];
-const COMMANDS = ['analyze', 'plan', 'run', 'verify', 'review', 'release'];
+const COMMANDS = ['analyze', 'plan', 'run', 'verify', 'review', 'release', 'ship'];
 const SECTIONS = ['Objective', 'Required inputs', 'Execution workflow', 'Rules and constraints', 'Expected outputs', 'Validation requirements', 'Failure handling'];
 const TOOLS = new Set(['Read', 'Grep', 'Glob', 'Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch']);
 const IGNORED_FOR_PLUGIN_AGENTS = ['hooks', 'mcpServers', 'permissionMode', 'initialPrompt'];
@@ -70,7 +70,7 @@ test('agents: nine least-privilege definitions with the report contract', () => 
   }
 });
 
-test('skills: 12 procedures with all required sections, 6 human-only commands', () => {
+test('skills: 12 procedures with all required sections, 7 human-only commands', () => {
   const dirs = fs.readdirSync(path.join(PLUGIN, 'skills')).sort();
   assert.deepEqual(dirs, [...PROCEDURES, ...COMMANDS].sort());
   for (const name of PROCEDURES) {
@@ -115,6 +115,8 @@ test('templates: engineering artifacts carry the spec-required fields', () => {
   const settings = JSON.parse(readText(PLUGIN, 'templates', 'claude-settings.project.json'));
   assert.deepEqual(Object.keys(settings).sort(), ['enabledPlugins', 'extraKnownMarketplaces', 'permissions', 'sandbox']);
   assert.ok(settings.enabledPlugins['ai-eos@ai-eos-marketplace']);
+  const pluginVersion = JSON.parse(readText(PLUGIN, '.claude-plugin', 'plugin.json')).version;
+  assert.equal(settings.extraKnownMarketplaces['ai-eos-marketplace'].source.ref, `v${pluginVersion}`, 'settings template pins the release being shipped (tag it after merge)');
   const example = JSON.parse(readText(PLUGIN, 'templates', 'agent-report.example.json'));
   assert.deepEqual(validate(loadSchema('agent-report'), example), []);
 });
@@ -156,7 +158,7 @@ test('official validator: plugin and marketplace pass in strict mode', { skip: !
 test('official discovery: claude plugin details lists every component', { skip: !claude && 'claude CLI not available' }, () => {
   const r = runClaude(['--plugin-dir', path.join(REPO, 'plugins', 'ai-eos'), 'plugin', 'details', 'ai-eos']);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Skills \(18\)/);
+  assert.match(r.stdout, /Skills \(19\)/);
   assert.match(r.stdout, /Agents \(9\)/);
-  assert.match(r.stdout, /Hooks \(7\)\s+SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStop, Stop, PreCompact/);
+  assert.match(r.stdout, /Hooks \(8\)\s+SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStop, Stop, PreCompact, Notification/);
 });

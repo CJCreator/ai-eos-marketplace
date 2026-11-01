@@ -35,8 +35,9 @@ protocol exactly:
    packet as the prompt, verbatim. The engine routes small tasks to fast models and large, sensitive or
    previously failed tasks to the strongest one; do not override it.
 4. As each agent finishes, review its report and diff. Once **every agent of the wave has finished**
-   (`AIEOS lock list` shows no locks), run each reported task's validation checks with `AIEOS check run <CHK>` and
-   `AIEOS task done <TASK>`. Running checks while other agents are still editing produces stale or misleading evidence.
+   (`AIEOS lock list` shows no locks), run the union of the reported tasks' validation checks in **one** call,
+   `AIEOS check run-many <CHK>... --if-stale` (parallel; each check once even if several tasks share it), then
+   `AIEOS task done <TASK>` for each. Running checks while other agents are still editing produces stale or misleading evidence.
    Failures follow the **failure-recovery** skill. Blocked agents: resolve their blockers with the developer or re-plan.
 5. Loop until every task is `VERIFIED` or explicitly blocked.
 
@@ -44,13 +45,14 @@ protocol exactly:
 
 1. `AIEOS integrate check`. Investigate every ownership violation, concurrent edit, orchestrator edit and unreported change.
 2. `AIEOS state set INTEGRATING --reason "all tasks reported"`.
-3. Run every mandatory check once (`AIEOS check list`, then `AIEOS check run <CHK>`) to catch cross-task regressions.
+3. Run every mandatory check once in one call (`AIEOS check list`, then `AIEOS check run-many <CHK>... --if-stale`) to
+   catch cross-task regressions. `--if-stale` reuses a PASS only when the code has not changed since it ran.
 4. `AIEOS state set VERIFYING --reason "integration complete"`, then `AIEOS trace`.
 
 ## Report
 
 Tasks and their states, evidence IDs per task, integration results, open problems.
-Next steps, in this order: `/ai-eos:review`, then `/ai-eos:verify`.
+Next steps, in this order: `/ai-eos:review`, then `/ai-eos:verify` (or `/ai-eos:ship` next time to do all three).
 
 ## Never
 

@@ -9,7 +9,16 @@ the model's prose.
 Run summaries, copied verbatim: [evidence/live/](evidence/live/). Raw JSON outputs stay local in
 `tests/e2e/results/<stamp>/raw/` (git-ignored).
 
-## Final result
+## Latest run: 1.4.0 (run 4, 2026-11-01)
+
+Linux container (CI image) · Claude Code 2.1.316 · Node 22.23.4 · model `sonnet`. Scenarios C and P only (the
+scenarios the 1.1–1.4 changes affect most): **both PASS**, $0.96 in total, 75 s and 111 s.
+Summary and transcript facts: [evidence/live/run-4-1.4.0-C-P.md](evidence/live/run-4-1.4.0-C-P.md). Scenario P
+(new in 1.1.0) runs `/ai-eos:run` and `/ai-eos:verify` with no pre-approved tools and fails on any permission prompt;
+it passed with zero denials, 4 evidence records for the whole run (check reuse) and the routed model on every dispatch.
+A–B and D–G were last run on 1.0.0 (below).
+
+## Final result (1.0.0, runs 1–3)
 
 | Scenario | Fixture | Result | Run | Cost |
 |---|---|---|---|---|

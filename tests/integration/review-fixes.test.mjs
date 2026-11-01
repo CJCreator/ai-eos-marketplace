@@ -181,3 +181,40 @@ describe('engine fixes from the review (node-web, approval not required)', () =>
     assert.ok(fs.existsSync(abs(`engineering/archive/${archives[0]}/.ai-eos/recovery.json`)));
   });
 });
+
+describe('small behaviours flagged as untested', () => {
+  const dir = tempProject('node-web');
+  after(() => cleanup(dir));
+  const abs = (rel) => path.join(dir, rel);
+
+  test('notification hook: no workspace → nothing; secrets redacted; message truncated', () => {
+    const bare = tempProject('node-web', { init: false });
+    try {
+      const r = hook('notification', { cwd: bare, hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'x' });
+      assert.equal(r.code, 0);
+      assert.ok(!fs.existsSync(path.join(bare, 'engineering/.ai-eos/prompts.jsonl')));
+    } finally { cleanup(bare); }
+    const long = `Claude needs permission to run export API_KEY=sk-live-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij ${'x'.repeat(400)}`;
+    assert.equal(hook('notification', { cwd: dir, hook_event_name: 'Notification', notification_type: 'permission_prompt', message: long }).code, 0);
+    const line = JSON.parse(read(dir, 'engineering/.ai-eos/prompts.jsonl').trim().split('\n').at(-1));
+    assert.ok(!line.message.includes('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'), 'redacted');
+    assert.ok(line.message.length <= 300, 'truncated');
+    assert.equal(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: abs('engineering/.ai-eos/prompts.jsonl') } }).json.hookSpecificOutput.permissionDecision, 'deny', 'engine record');
+  });
+
+  test('run-many: unknown and duplicate IDs; init upgrades an old .gitignore; packet without a dependency report', () => {
+    assert.match(aieos(dir, ['check', 'run-many', 'CHK-NOPE']).stderr, /Unknown check/);
+    assert.equal(aieos(dir, ['check', 'add', 'CHK-OK', '--name', 'ok check', '--command', 'node -e "process.exit(0)"', '--category', 'other']).code, 0);
+    const r = aieos(dir, ['check', 'run-many', 'CHK-OK', 'CHK-OK', '--json']);
+    assert.equal(r.json.results.length, 1, 'duplicates run once');
+    write(dir, 'engineering/.ai-eos/.gitignore', '# old\ncheckpoints/\n');
+    assert.match(aieos(dir, ['init']).stdout, /\.gitignore/);
+    assert.match(read(dir, 'engineering/.ai-eos/.gitignore'), /checkpoints\/\n[\s\S]*locks\.json[\s\S]*evidence\/logs\//);
+    const tasks = { schema_version: 1, plan_id: 'PLAN-001', tasks: [task('BE-001', 'backend-engineer', { files_owned: ['src/server/**'] }), task('FE-001', 'frontend-engineer', { files_owned: ['src/frontend/**'], depends_on: ['BE-001'] })] };
+    write(dir, 'engineering/.ai-eos/tasks.json', tasks);
+    assert.match(aieos(dir, ['task', 'packet', 'FE-001']).stdout, /### BE-001\n_No captured report\._/);
+    const ps = aieos(dir, ['guard', 'explain', '--tool', 'PowerShell', '--json', '--', 'Remove-Item', 'src/server/app.js']);
+    assert.equal(ps.json.decision, 'ask');
+    assert.equal(ps.json.tool, 'PowerShell');
+  });
+});

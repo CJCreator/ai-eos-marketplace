@@ -73,7 +73,12 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   const plannedChange = (kind) => {
     if (!planCovered || !planActive) return false;
     if (actor.kind === 'aieos-impl') return ownsSensitiveKind(ownLock?.files_owned, kind, extraSensitive);
-    if (actor.kind === 'main') return ownsSensitiveKind(planFiles, kind, extraSensitive);
+    if (actor.kind === 'main') {
+      // Only tasks being worked right now (dispatched, reported, under correction) extend their
+      // sensitive ownership to the orchestrator; a verified or not-yet-started task does not.
+      const active = tasks.filter((t) => ['READY', 'IN_PROGRESS', 'REPORTED', 'FAILED', 'BLOCKED'].includes(state?.tasks?.[t.task_id]?.state));
+      return ownsSensitiveKind(active.flatMap((t) => t.files_owned || []), kind, extraSensitive);
+    }
     return false;
   };
 

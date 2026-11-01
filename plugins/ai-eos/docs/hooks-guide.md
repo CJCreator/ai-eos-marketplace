@@ -6,7 +6,7 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 
 | Event | Matcher | Script | Behavior | Blocks? |
 |---|---|---|---|---|
-| SessionStart | `startup\|resume\|clear\|compact` | session-start | Injects workflow status, approvals, ready/blocked tasks, last checkpoint, rules and the CLI path | no |
+| SessionStart | `startup\|resume\|clear\|compact\|fork` | session-start | Injects workflow status, approvals, ready/blocked tasks, last checkpoint, rules and the CLI path | no |
 | UserPromptExpansion | `^ai-eos:(plan\|release\|verify\|review)$` | prompt-expansion | Human-only actions typed by the developer: `plan approve`, `release approve`, `verify reopen REC-NNN <reason>`, `verify unblock <STATE> <reason>`, `review accept F-NNN <reason>` | no |
 | PreToolUse | `Bash\|PowerShell` | guard-bash | Command policy: catastrophic deny, secret exposure deny, engine-record tampering deny, deploy gating, P2 ask, read-only agents, `claim` binding | deny/ask |
 | PreToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | guard-write | Secrets/.git/engine records deny; approval gate; claim + ownership; read-only confinement; P2 ask | deny/ask |

@@ -1,6 +1,6 @@
 ---
 name: status
-description: AI-EOS status at any time. Shows the workflow state, plan approval, task states and locks (including stale ones), ready tasks, latest check verdicts, open recovery items and findings, release status and where the time went. Read-only; changes nothing.
+description: AI-EOS status at any time. Shows the workflow state, plan approval, task states and locks (including stale ones), ready tasks, latest check verdicts, open recovery items and findings, release status and where the time went. Touches no source file, lock or approval.
 argument-hint: "[--timing] [--trace]"
 disable-model-invocation: true
 ---
@@ -8,7 +8,8 @@ disable-model-invocation: true
 # /ai-eos:status
 
 You are the **AI-EOS orchestrator**. `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
-This command only reads. Do not change state, files or locks.
+This command changes no source file, lock or approval. (The engine refreshes `progress.md` and may move a workflow
+whose approval lapsed back to `AWAITING_APPROVAL`; report that if it happens.)
 
 Arguments: `$ARGUMENTS`
 

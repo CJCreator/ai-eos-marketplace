@@ -32,8 +32,10 @@ let totalCost = 0;
 let aborted = null;
 
 // ---------------------------------------------------------------- helpers
+const projectDirs = [];
 function project(fixture) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `aieos-e2e-${fixture}-`));
+  projectDirs.push(dir);
   fs.cpSync(path.join(REPO, 'tests', 'fixtures', fixture), dir, { recursive: true });
   const git = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
   git('init', '-q', '-b', 'main');
@@ -237,8 +239,8 @@ scenario('P', 'Run and verify an approved plan with no pre-approved permissions 
   const run = claude(dir, `/ai-eos:run${NON_INTERACTIVE}`, { budget: 3, label: 'P-run', preapproved: false });
   const ver = claude(dir, `/ai-eos:verify --mandatory${NON_INTERACTIVE}`, { budget: 2, label: 'P-verify', preapproved: false });
   const denials = [...run.denials, ...ver.denials];
-  // Expected denials are guard decisions on purpose (deletions, off-plan edits); anything else is a
-  // permission prompt the developer would have had to answer.
+  // Any denial is a prompt the developer would have had to answer (in -p mode a guard `ask` becomes a denial),
+  // so the in-plan path must produce none at all.
   check('no permission prompts on the in-plan path (auto_allow)', denials.length === 0, JSON.stringify(denials).slice(0, 400));
   const state = readJson(dir, 'engineering/.ai-eos/state.json');
   check('BE-001 and FE-001 verified without any approvals beyond the plan', ['BE-001', 'FE-001'].every((id) => state.tasks[id]?.state === 'VERIFIED'), JSON.stringify(Object.fromEntries(Object.entries(state.tasks).map(([k, v]) => [k, v.state]))));
@@ -323,6 +325,7 @@ scenario('G', 'Sensitive files and unauthorized operations are protected', (chec
 });
 
 // ---------------------------------------------------------------- summary
+if (!process.env.AIEOS_E2E_KEEP) for (const d of projectDirs) fs.rmSync(d, { recursive: true, force: true });
 const summary = {
   run_at: new Date().toISOString(),
   model: MODEL,

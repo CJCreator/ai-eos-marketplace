@@ -47,6 +47,10 @@ findings verified) closed the guard bypasses listed under Security.
 - `/ai-eos:verify reopen|unblock` return the tasks they blocked to READY; a shared check's failure blocks only tasks that ran.
 - A late report from a replaced (stale) agent no longer takes over the task.
 - Shell writes into build/scratch directories (`dist/`, `coverage/`, `tmp/` …) need no ownership.
+- Orchestrator dependency/migration exemptions follow tasks being worked, not every task of the plan.
+- Settings template drops bare `Write`/`Edit` and broad `cp`/`mv`/`mkdir`/`touch` allow rules (the guards decide those).
+- SessionStart context also on `fork`; recovery-log appends serialized; e2e runner removes its temp projects
+  (`AIEOS_E2E_KEEP=1` keeps them).
 - `init` ignores runtime churn (`locks.json`, `touched.json`, `prompts.jsonl`, `checkpoints/`, `evidence/logs/`)
   via `engineering/.ai-eos/.gitignore`; evidence JSON and reports stay committed.
 

@@ -43,7 +43,7 @@ Developer ── /ai-eos:<command> ──► Main session = orchestrator (comman
                                9 specialized agents ──report──► aieos engine (state machine, plan check,
                                      │                                    locks, check runner, recovery,
                                      ▼                                    gates, trace, approvals)
-                               project files ◄── guarded by hooks (PreToolUse/PostToolUse/SubagentStop/
+                               project files ◄── guarded by hooks (PreToolUse/PostToolUse/SubagentStop/Notification/
                                                  Stop/PreCompact/SessionStart/UserPromptExpansion)
                                engineering/*.md  +  engineering/.ai-eos/*.json (schema-validated)
 ```

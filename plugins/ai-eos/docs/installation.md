@@ -43,7 +43,8 @@ permissions and sandbox, is `templates/claude-settings.project.json`:
 Teammates are prompted to trust the marketplace. Each person still installs once
 (`claude plugin install ai-eos@ai-eos-marketplace --scope project`).
 
-Then initialize the workspace in the project: run `/ai-eos:analyze` (it calls `aieos init`). Commit `engineering/`.
+Then initialize the workspace in the project: run `/ai-eos:setup` (it calls `aieos init`, surveys the repository, registers the checks and proposes the autopilot
+envelope), then type `/ai-eos:decide approve autopilot`. Commit `engineering/`.
 
 ## Local development of the plugin
 
@@ -73,10 +74,10 @@ Third-party marketplaces do not auto-update by default. Enable it per marketplac
 Pin the marketplace to a release tag (`#ref`):
 
 ```bash
-claude plugin marketplace add CJCreator/ai-eos-marketplace#v1.7.0
+claude plugin marketplace add CJCreator/ai-eos-marketplace#v1.8.0
 ```
 
-or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v1.7.0" }`. The
+or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v1.8.0" }`. The
 settings template pins the current release; the tag is created when the release is merged (see release management).
 Removing a marketplace uninstalls its plugins. To re-pin: `marketplace remove` → `marketplace add …#vX` → `install`.
 
@@ -100,7 +101,7 @@ Workspace files in your projects (`engineering/`) are untouched.
 - [x] Publish the marketplace repository (github.com/CJCreator/ai-eos-marketplace, private) and tag `v1.0.0`
 - [ ] Give each pilot developer read access to the private repository
 - [ ] Two developers (one Windows, one macOS/Linux) install with the commands above
-- [ ] Run `/ai-eos:analyze` → `/ai-eos:release` on a small real change in a non-critical repository
+- [ ] Run `/ai-eos:setup` → `/ai-eos:go` → `/ai-eos:release` on a small real change in a non-critical repository
 - [ ] Tune `guards` (noise vs. safety) and `mandatory_categories` per repository; record decisions
 - [ ] Verify an upgrade (1.0.1) and a rollback on one machine
 - [ ] Collect feedback; triage into `CHANGELOG.md` / backlog

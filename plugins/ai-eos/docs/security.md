@@ -48,7 +48,7 @@ workflow runs without permission prompts. Only these still stop for you:
 | **Outward-facing / governance** | `git push`, `gh pr merge`, `.claude/` and `ai-eos.config.json` edits, `config install-settings`, `archive --force` |
 
 Everything denied before is still denied: secrets, engine records, catastrophic commands, writes outside a task's
-ownership, and deployments without `/ai-eos:release approve`. Implementation agents are confined to their claimed
+ownership, and deployments without `/ai-eos:decide approve release`. Implementation agents are confined to their claimed
 files either way, so "in the plan" is enforced, not assumed.
 
 What counts as approved by the plan:
@@ -95,18 +95,26 @@ model instead of prompting). Write/Edit decisions are never handed over: auto mo
 without any classifier review, so they keep asking. Governance edits, outward-facing commands, plan changes and
 modified scripts always ask you. In other modes the setting has no effect.
 
-What a fully unattended `/ai-eos:ship` still stops for, with the default config: a deletion the plan does not list,
+What a `/ai-eos:go` run **without** an approved autopilot envelope still stops for, with the default config: a deletion the plan does not list,
 an edit outside the plan, an unplanned P2 change, a modified script being run, a write target the guard cannot
 resolve (`$VAR`, `$(…)`), and Claude Code's own prompts (critical-path removals, your `ask` rules). With
 `concerns: "classifier"`, the deletion, off-plan and unplanned-P2 *commands* go to the classifier instead; edits, plan
-changes and modified scripts still ask. `AskUserQuestion` calls in the analysis stage are prompts too: pass
-`--no-questions` to `/ai-eos:analyze` to record open questions with defaults instead.
+changes and modified scripts still ask. `AskUserQuestion` calls in the analysis stage are prompts too.
+
+**With an approved autopilot envelope** (`/ai-eos:decide approve autopilot`), `/ai-eos:go` analyses with
+`--no-questions` and the guards decide every tagged ask themselves: inside the envelope it is allowed, on the
+never-list it behaves as above, and anything else is **parked** ("parked as D-NNN") in the inbox instead of
+prompting, while unrelated tasks keep running. What reaches you then is the inbox (`/ai-eos:decide D-NNN <option>`),
+the never-list, and Claude Code's own prompts. `aieos report prompts` lists the prompts that still happened, by tool,
+command and tag, with suggested allow rules for the read-only ones; `config install-settings --auto
+--apply-suggested` writes them when you run it. What autopilot may never decide:
+[governance](governance.md#autopilot).
 
 ## Recommended settings (plugins cannot install these)
 
 Run `node <plugin>/scripts/aieos.mjs config install-settings` (or `--local` for `.claude/settings.local.json`) to merge
 `templates/claude-settings.project.json` into the project's settings; it only adds rules and keeps yours. It also
-covers projects before `/ai-eos:analyze` creates the workspace. It includes `PowerShell(...)`
+covers projects before `/ai-eos:setup` creates the workspace. It includes `PowerShell(...)`
 equivalents of the `Bash(...)` rules, because on Windows the PowerShell tool is enabled by default and Bash rules do not
 cover it:
 

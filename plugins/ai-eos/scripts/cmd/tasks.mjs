@@ -13,26 +13,30 @@ import { syncApprovalState } from '../lib/preconditions.mjs';
 import { loadState, taskState } from '../lib/state.mjs';
 import { selectDispatchable } from '../lib/schedule.mjs';
 import { readyTasks } from '../lib/status.mjs';
+import { parkedTasks } from '../lib/inbox.mjs';
 
 // Pick what to dispatch now. "rolling" (default): any ready task from any wave, critical path first, skipping
 // tasks whose ownership overlaps a running lock or an earlier pick. "waves": the exact 1.5.0 path (first wave
 // with a ready task only). Both return the same shape so ready/dispatch render one way.
-function schedule({ check, state, locks, config, max }) {
+function schedule({ check, state, locks, config, max, parked = null }) {
   const scheduling = config.scheduling === 'waves' ? 'waves' : 'rolling';
-  const sel = selectDispatchable({ plan: check.plan, state, locks, config, max: scheduling === 'rolling' ? max : undefined });
+  const sel = selectDispatchable({ plan: check.plan, state, locks, config, max: scheduling === 'rolling' ? max : undefined, parked });
   if (scheduling === 'rolling') return { scheduling, ...sel };
   const ready = readyTasks(check.plan, state, locks);
   const freeSlots = Math.max(0, config.max_parallel_agents - locks.locks.length);
   const waveIndex = check.waves.findIndex((w) => w.some((id) => ready.includes(id)));
   const firstWave = waveIndex === -1 ? [] : check.waves[waveIndex];
   const limit = max === undefined ? freeSlots : Math.min(freeSlots, max);
-  const dispatchable = firstWave.filter((id) => ready.includes(id)).slice(0, limit);
-  return { scheduling, dispatchable, ready, blocked_by_overlap: [], free_slots: freeSlots, rank: sel.rank, critical_path: sel.critical_path };
+  const dispatchable = firstWave.filter((id) => ready.includes(id) && !sel.parked.some((p) => p.task_id === id)).slice(0, limit);
+  return { scheduling, dispatchable, ready, blocked_by_overlap: [], parked: sel.parked, free_slots: freeSlots, rank: sel.rank, critical_path: sel.critical_path };
 }
 
 const waveOf = (check, id) => check.waves.findIndex((w) => w.includes(id)) + 1;
 const overlapText = (blocked) => blocked.length
   ? `. Held back by ownership overlap: ${blocked.map((b) => `${b.task_id} (with ${b.conflicts_with.join(', ')})`).join(', ')}`
+  : '';
+const parkedText = (parked = []) => parked.length
+  ? `. Parked (waiting for /ai-eos:decide): ${parked.map((p) => `${p.task_id} (${p.items.join(', ')})`).join(', ')}`
   : '';
 
 export async function run({ root, args, flags, out }) {
@@ -54,7 +58,7 @@ export async function run({ root, args, flags, out }) {
     const locks = loadLocks(root);
     // Respect ownership overlap: only a non-overlapping batch is dispatchable now, and only as many as
     // there are free parallel slots after running tasks.
-    const sel = schedule({ check, state, locks, config });
+    const sel = schedule({ check, state, locks, config, parked: parkedTasks(root) });
     const { ready, dispatchable, free_slots: freeSlots } = sel;
     // Model per dispatchable task: pass it as the Agent tool's `model` (omit when 'inherit').
     const recovery = loadRecovery(root);
@@ -70,10 +74,10 @@ export async function run({ root, args, flags, out }) {
       ? `. OVERDUE: ${annotated.filter((l) => l.overdue).map((l) => `${l.task_id} (running ${l.elapsed_minutes}m, estimate ${Math.round(l.estimate_ms / 60000)}m)`).join(', ')}`
       : '';
     out.print(
-      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots, ${sel.scheduling}): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}${overlapText(sel.blocked_by_overlap)}${overdueText}`,
+      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots, ${sel.scheduling}): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}${overlapText(sel.blocked_by_overlap)}${parkedText(sel.parked)}${overdueText}`,
       {
         state: state.state, ready, running: locks.locks.map((l) => l.task_id), free_slots: freeSlots, dispatchable, models, max_parallel_agents: config.max_parallel_agents,
-        scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, overdue,
+        scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked, overdue,
       },
     );
     return 0;
@@ -83,7 +87,7 @@ export async function run({ root, args, flags, out }) {
     // orchestrator launches the Agent calls straight away (2N+1 engine calls become 1).
     const locks = loadLocks(root);
     const max = flags.max ? Math.max(1, Number(flags.max) || 1) : undefined;
-    const sel = schedule({ check, state, locks, config, max });
+    const sel = schedule({ check, state, locks, config, max, parked: parkedTasks(root) });
     const { ready, dispatchable, free_slots: freeSlots } = sel;
     const recovery = loadRecovery(root);
     const minutes = dispatchable.length ? taskMinutes(root, config) : null;
@@ -104,11 +108,11 @@ export async function run({ root, args, flags, out }) {
     }
     const text = dispatches.length
       ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.packet}`).join('\n\n')
-      : `Nothing to dispatch (ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}.`;
+      : `Nothing to dispatch (ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${parkedText(sel.parked)}.`;
     const held = dispatches.length && sel.blocked_by_overlap.length ? `\n\n${overlapText(sel.blocked_by_overlap).slice(2)}.` : '';
     out.print(`${text}${held}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}`, {
       state: loadState(root).state, dispatches, errors, ready, free_slots: freeSlots,
-      scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap,
+      scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked,
     });
     return errors.length && !dispatches.length ? 1 : 0;
   }

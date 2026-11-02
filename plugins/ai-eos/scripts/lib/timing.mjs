@@ -253,3 +253,166 @@ export function renderTiming(t) {
     : 'Permission prompts: none recorded.');
   return lines.join('\n');
 }
+
+// ---- Prompts that still happen (`aieos report prompts`) -----------------------------------
+// prompts.jsonl holds one entry per permission prompt (Notification hook) and, from 1.8.0, the
+// guard's own asks with `tool`, `command` and `tag`. Older entries name only the tool in their
+// message; their command is taken from the next PostToolUse `tool` event of the same actor.
+// Suggested allow rules cover read-only inspection commands only: never a write, delete, push,
+// deploy, install or anything a guard asked about (a guard ask is not lifted by an allow rule).
+
+/** Read-only tools a bare allow rule may cover (Read of secrets stays denied by the template's deny rules). */
+export const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
+
+/** Commands whose second word is an argument, not a subcommand: grouped by their first word. */
+const SINGLE_WORD_HEADS = new Set(['cat', 'head', 'tail', 'ls', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'echo', 'tree', 'which', 'pwd', 'stat', 'file', 'du', 'df', 'diff', 'sort', 'uniq', 'jq', 'realpath', 'dirname', 'basename', 'whoami', 'date', 'env', 'printenv', 'type', 'cut', 'column', 'less', 'more', 'find', 'sed', 'awk', 'rm', 'mv', 'cp', 'mkdir', 'touch', 'chmod', 'chown', 'ln', 'curl', 'wget']);
+
+/**
+ * Read-only command heads and the allow rule each one gets (same rule style as
+ * templates/claude-settings.project.json). Only inspection: nothing here can write, delete,
+ * push, deploy or install. `find` (-delete/-exec), `sed` (-i), `git branch` (-D) and every
+ * test/build runner (they execute project code) are deliberately absent.
+ */
+export const READ_ONLY_HEADS = {
+  'git status': 'git status*', 'git diff': 'git diff*', 'git log': 'git log*', 'git show': 'git show*',
+  'git rev-parse': 'git rev-parse*', 'git ls-files': 'git ls-files*', 'git blame': 'git blame*',
+  'git remote': 'git remote -v', 'git describe': 'git describe*', 'git shortlog': 'git shortlog*',
+  ls: 'ls*', pwd: 'pwd', cat: 'cat *', head: 'head *', tail: 'tail *', wc: 'wc *', tree: 'tree*', which: 'which *',
+  echo: 'echo *', diff: 'diff *', sort: 'sort *', jq: 'jq *', grep: 'grep *', rg: 'rg *', stat: 'stat *', file: 'file *',
+  du: 'du *', df: 'df*', realpath: 'realpath *', whoami: 'whoami', date: 'date*',
+  'npm ls': 'npm ls*', 'npm view': 'npm view *', 'npm outdated': 'npm outdated*', 'pnpm ls': 'pnpm ls*', 'yarn list': 'yarn list*',
+  'pip list': 'pip list*', 'pip show': 'pip show*', 'pip freeze': 'pip freeze*',
+  'node --version': 'node --version', 'npm --version': 'npm --version', 'python --version': 'python --version', 'python3 --version': 'python3 --version',
+  'go version': 'go version', 'go env': 'go env*', 'go list': 'go list*', 'cargo tree': 'cargo tree*', 'dotnet --info': 'dotnet --info',
+  'gh pr': null, 'gh issue': null, // subcommand-level below
+  'gh pr view': 'gh pr view*', 'gh pr list': 'gh pr list*', 'gh pr diff': 'gh pr diff*', 'gh pr checks': 'gh pr checks*',
+  'gh issue view': 'gh issue view*', 'gh issue list': 'gh issue list*', 'gh run view': 'gh run view*', 'gh run list': 'gh run list*',
+  'docker ps': 'docker ps*', 'docker images': 'docker images*', 'docker logs': 'docker logs *',
+  'kubectl get': 'kubectl get *', 'kubectl describe': 'kubectl describe *', 'kubectl logs': 'kubectl logs *',
+};
+
+/** Arguments that turn an otherwise read-only command into a write (any sample with one: no suggestion). */
+const WRITE_ARGS = /(^|\s)(-i|--in-place|-delete|-exec|-execdir|--output|-o|--write|--fix)(\s|=|$)|(^|[^<>&0-9])>{1,2}(?!&)|\btee\b/;
+
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+
+/** Tool from "Claude needs your permission to use Bash" style messages, else null. */
+export function promptTool(message) {
+  const m = /permission to use ([A-Za-z0-9_:.-]+)/.exec(String(message || ''));
+  return m ? m[1] : null;
+}
+
+/** First command of a shell line, with env assignments and a leading `cd … &&` removed. */
+function firstCommand(command) {
+  let c = String(command || '').trim();
+  for (;;) {
+    const cd = /^cd\s+\S+\s*(&&|;)\s*/.exec(c);
+    if (!cd) break;
+    c = c.slice(cd[0].length);
+  }
+  c = c.split(/\s*(?:&&|\|\||;|\||\n)\s*/)[0] || '';
+  const words = c.split(/\s+/).filter(Boolean);
+  while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  return words;
+}
+
+/** Normalized head of a command: its first two words, or one when the second is an argument. */
+export function commandHead(command) {
+  const words = firstCommand(command).map((w) => w.replace(/^["']|["']$/g, ''));
+  if (!words.length) return null;
+  const first = words[0].replace(/^.*[\\/]/, '').replace(/\.exe$/i, '');
+  const second = words[1];
+  if (SINGLE_WORD_HEADS.has(first) || !second) return first;
+  // `--version`-style probes keep their flag; other flags, paths and values end the head.
+  if (/^--version$|^--info$/.test(second) || /^[a-z][a-z0-9:_-]*$/i.test(second)) {
+    const third = words[2];
+    const two = `${first} ${second}`;
+    if (READ_ONLY_HEADS[two] === null && third && /^[a-z][a-z0-9_-]*$/i.test(third)) return `${two} ${third}`;
+    return two;
+  }
+  return first;
+}
+
+/** The allow rule for one group, or null with the reason none is suggested. */
+export function suggestRule(group) {
+  if (group.tag) return { rule: null, reason: `asked by the AI-EOS guard (${group.tag}); an allow rule does not lift a guard ask` };
+  if (!SHELL_TOOLS.has(group.tool)) {
+    if (READ_ONLY_TOOLS.has(group.tool)) return { rule: group.tool, reason: 'read-only tool' };
+    return { rule: null, reason: group.tool ? `${group.tool} is not read-only` : 'tool unknown' };
+  }
+  if (!group.head) return { rule: null, reason: 'command unknown (no matching tool event)' };
+  const pattern = READ_ONLY_HEADS[group.head];
+  if (!pattern) return { rule: null, reason: 'not a read-only command' };
+  if (group.samples.some((s) => WRITE_ARGS.test(s))) return { rule: null, reason: 'a recorded call writes (redirect or write flag)' };
+  return { rule: `${group.tool}(${pattern})`, reason: 'read-only command' };
+}
+
+/** Allow rules already in the project's Claude Code settings (settings.json and settings.local.json). */
+export function projectAllowRules(root) {
+  const out = new Set();
+  for (const f of ['settings.json', 'settings.local.json']) {
+    const s = readJson(`${root}/.claude/${f}`, null);
+    for (const r of s?.permissions?.allow || []) out.add(r);
+  }
+  return out;
+}
+
+const CORRELATE_MS = 15 * 60 * 1000;
+
+/**
+ * `aieos report prompts`: prompts grouped by tool + command head + tag, with counts, last seen and
+ * a suggested allow rule for the read-only ones. Shape:
+ * { count, groups: [{ key, tool, head, tag, count, last_seen, actors, samples, rule, reason, already_allowed }], suggested: [rule] }
+ */
+export function buildPromptsReport(root, { prompts = null, events = null, allowed = null } = {}) {
+  const log = prompts ?? promptLog(root);
+  let tools = events;
+  if (tools === null) {
+    try { tools = readEvents(root, { types: ['tool'] }); } catch { tools = []; }
+  }
+  tools = tools.filter((e) => e.type === 'tool' || e.type === undefined).map((e) => ({ ...e, t: Date.parse(e.ts) })).filter((e) => Number.isFinite(e.t)).sort((a, b) => a.t - b.t);
+  const have = allowed ?? projectAllowRules(root);
+  const used = new Set();
+  const groups = new Map();
+  for (const p of log) {
+    const tool = p.tool || promptTool(p.message) || null;
+    let command = typeof p.command === 'string' ? p.command : null;
+    if (command === null && tool) {
+      // The call the prompt was about: the next tool event of the same tool and actor.
+      const at = Date.parse(p.at);
+      const actor = p.agent_type || 'main';
+      const hit = Number.isFinite(at) && tools.find((e, i) => !used.has(i) && e.t >= at - 1000 && e.t - at <= CORRELATE_MS && e.tool === tool && (e.agent_type || 'main') === actor && (used.add(i) || true));
+      if (hit) command = SHELL_TOOLS.has(tool) ? String(hit.summary || '') : null;
+    }
+    const head = command && SHELL_TOOLS.has(tool) ? commandHead(command) : null;
+    const tag = p.tag || null;
+    const key = `${tool || '?'}|${head || ''}|${tag || ''}`;
+    const g = groups.get(key) || { key, tool, head, tag, count: 0, last_seen: null, actors: {}, samples: [] };
+    g.count++;
+    if (p.at && (!g.last_seen || p.at > g.last_seen)) g.last_seen = p.at;
+    const actor = p.agent_type || 'main session';
+    g.actors[actor] = (g.actors[actor] || 0) + 1;
+    if (command && g.samples.length < 3 && !g.samples.includes(command)) g.samples.push(command.slice(0, 160));
+    groups.set(key, g);
+  }
+  const rows = [...groups.values()].map((g) => {
+    const { rule, reason } = suggestRule(g);
+    return { ...g, rule, reason, already_allowed: rule !== null && have.has(rule) };
+  }).sort((a, b) => b.count - a.count || String(b.last_seen).localeCompare(String(a.last_seen)));
+  const suggested = [...new Set(rows.filter((r) => r.rule && !r.already_allowed).map((r) => r.rule))];
+  return { count: log.length, groups: rows, suggested };
+}
+
+export function renderPromptsReport(r) {
+  if (!r.count) return 'Permission prompts: none recorded.';
+  const lines = [`Permission prompts: ${r.count}, in ${r.groups.length} group(s) (tool · command · guard tag):`];
+  for (const g of r.groups) {
+    const what = [g.tool || '?', g.head, g.tag ? `[${g.tag}]` : null].filter(Boolean).join(' · ');
+    const note = g.rule ? (g.already_allowed ? `allowed already: ${g.rule}` : `suggest allow ${g.rule}`) : g.reason;
+    lines.push(`  ${String(g.count).padStart(4)}×  ${what.padEnd(36)} last ${g.last_seen || '—'}  ${note}`);
+  }
+  lines.push('', r.suggested.length
+    ? `Suggested allow rules (read-only only): ${r.suggested.join(', ')}\nTo add them to .claude/settings.json: aieos config install-settings --auto --apply-suggested`
+    : 'No allow rules to suggest: the prompts left are not for read-only commands.');
+  return lines.join('\n');
+}

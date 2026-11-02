@@ -11,7 +11,7 @@
    |---|---|
    | Check verdict | `aieos check run`: real exit code, redacted log, SHA-256 |
    | Plan validity | `aieos plan check`: schema, DAG, requirement coverage, ownership overlap |
-   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:plan approve` / `/ai-eos:release approve` |
+   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:decide …` (and the deprecated `/ai-eos:plan approve` / `/ai-eos:release approve` aliases); `plan check --submit` for a plan inside an approved autopilot envelope |
    | Task verified | `aieos task done`: valid report + fresh PASS evidence for its validation checks |
    | Retry limit | `aieos` recovery engine (≤ 3 attempts, refuses unchanged retries) |
    | Completion | `aieos gate --complete` (+ Stop hook) |
@@ -62,7 +62,7 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
 
 ## Execution model
 
-1. `/ai-eos:run` asks the engine for dispatchable tasks (`scripts/lib/schedule.mjs`): ready tasks from any wave
+1. The run stage of `/ai-eos:go` asks the engine for dispatchable tasks (`scripts/lib/schedule.mjs`): ready tasks from any wave
    (dependencies VERIFIED), highest critical-path rank first, ownership disjoint from running and already-picked
    tasks, ≤ `max_parallel_agents` (default 7) minus running locks. `scheduling: "waves"` restricts it to the first
    wave with a ready task.

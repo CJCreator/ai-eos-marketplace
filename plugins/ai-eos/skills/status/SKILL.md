@@ -1,6 +1,6 @@
 ---
 name: status
-description: AI-EOS status at any time. Shows the workflow state, plan approval, ETA, task states and locks (including stale and overdue ones), ready tasks, latest check verdicts, open recovery items and findings, release status and where the time went. Touches no source file, lock or approval.
+description: AI-EOS status at any time. Shows the workflow state, the decisions waiting in the inbox, the autopilot policy and envelope, plan approval, ETA, task states and locks (including stale and overdue ones), ready tasks, latest check verdicts, open recovery items and findings, release status and where the time went. Touches no source file, lock or approval.
 argument-hint: "[--timing] [--trace]"
 disable-model-invocation: true
 ---
@@ -17,24 +17,34 @@ Arguments: `$ARGUMENTS`
 
 1. `AIEOS state get` (state, the progress percent of the plan and, while running, the estimated time left:
    `progress.eta_ms` in `--json`) and `AIEOS approval status`. Without a
-   workspace, say so and suggest `/ai-eos:analyze`.
-2. `AIEOS tasks ready --json` (ready tasks, free parallel slots, routed models, critical path, `blocked_by_overlap`)
+   workspace, say so and suggest `/ai-eos:setup`.
+2. `AIEOS inbox` (open decisions: `D-NNN`, kind, summary, options with the recommended one, what each blocks) and
+   `AIEOS autopilot status` (valid, invalid with the reason, or absent). When a policy exists, read
+   `engineering/ai-eos.config.json → autopilot` for the envelope summary: allowed and forbidden paths, `p2` (kinds, ecosystems,
+   `dependency_allowlist`), `enabled`, `max_tasks`/`max_estimate_minutes`, recovery budgets, `commit`, `questions.ask`.
+3. `AIEOS tasks ready --json` (ready tasks, free parallel slots, routed models, critical path, `blocked_by_overlap`)
    and `AIEOS lock list` (locks, idle time, `STALE` and `OVERDUE` markers; `overdue[]` in `tasks ready --json`).
    `AIEOS review status --kind code` and `--kind security` (tasks reviewed incrementally).
-3. `AIEOS check list`, `AIEOS recovery list`, `AIEOS finding list`.
-4. With `--timing`: `AIEOS report timing --tokens` (time per stage, agent and check; tokens and cost per workflow,
+4. `AIEOS check list`, `AIEOS recovery list`, `AIEOS finding list`.
+5. With `--timing`: `AIEOS report timing --tokens` (time per stage, agent and check; tokens and cost per workflow,
    agent and task; the **Concurrency per stage** table: wall time, agent-busy time, average and peak agents running,
    orchestrator-only time, and a `serial` flag). With `--trace`: `AIEOS trace`.
-5. `AIEOS worktree list` when this is the main checkout and features run in worktrees: each registered worktree's
+6. `AIEOS worktree list` when this is the main checkout and features run in worktrees: each registered worktree's
    branch, workflow state, progress percent, ETA and path (`missing` when its directory is gone). It only reads.
    Status of one feature's workflow comes from a session in that worktree.
-6. When something looks stuck or you need what just happened: `AIEOS events tail` (the last events of the run:
+7. When something looks stuck or you need what just happened: `AIEOS events tail` (the last events of the run:
    dispatches, reports, checks, prompts, tool activity).
 
 ## Report (short, in this order)
 
-- Workflow state, the progress percent, the ETA while running (`~38m left`), and what it means for the developer (for example `AWAITING_APPROVAL`: type `/ai-eos:plan approve`;
-  `BLOCKED`: `/ai-eos:verify reopen REC-NNN <reason>` or `unblock`).
+- Workflow state, the progress percent, the ETA while running (`~38m left`), and what it means for the developer (for
+  example `AWAITING_APPROVAL`: the parked plan's `/ai-eos:decide D-NNN <option>`, or `/ai-eos:decide approve plan`
+  without a policy; `BLOCKED`: `/ai-eos:decide reopen REC-NNN <reason>` or `/ai-eos:decide unblock <STATE> <reason>`).
+- **Inbox**: one line per open item (`D-004  command  npm install left-pad (dependency not in the allowlist)  →
+  /ai-eos:decide D-004 allow`), recommended option first, and what it blocks. None → "inbox empty".
+- **Autopilot**: `✓ valid` with a one-line envelope summary (`src/**, tests/** · ≤ 12 tasks · ≤ 180 min · reopen 1,
+  replan 1 · commit`), or `✗` with the reason and the fix: approval needed (`/ai-eos:decide approve autopilot`), the
+  block changed since the approval (review it, then approve again), or absent (`/ai-eos:setup`).
 - Tasks by state; stale locks with the exact command to release them (`AIEOS lock release --stale`); overdue tasks
   (running past `overdue_factor` × estimate) with how long they have run.
 - Latest check verdicts with evidence IDs; failing checks (a `FAIL (concurrent)` is a pending re-run, not a failure)
@@ -47,4 +57,5 @@ Arguments: `$ARGUMENTS`
   1.5 running, or more than half the stage with no agent running), say why (one analyst on a large repo, a plan
   written without planners, a chain of dependent tasks, ownership overlaps, checks or reviews waiting for each other)
   and how to widen it next time (shards, planner fan-out, narrower ownership, split critical-path tasks, more slots).
-- The single next command to type.
+- The single next command to type: an open item's `/ai-eos:decide …` line first, else `/ai-eos:go` (resume) or
+  `/ai-eos:go <request>`.

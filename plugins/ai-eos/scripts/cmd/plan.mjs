@@ -5,7 +5,8 @@ import { table, writeSection } from '../lib/markers.mjs';
 import { workspace } from '../lib/paths.mjs';
 import { planCheck, planHash } from '../lib/plan.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
-import { renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
+import { autoApprovePlan, renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
+import { autopilotStatus, evaluatePlan, park } from '../lib/autopilot.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { atomicWriteJson, readJson } from '../lib/io.mjs';
 import { loadDrafts, mergeDrafts } from '../lib/drafts.mjs';
@@ -210,8 +211,34 @@ export async function run({ root, args, flags, out }) {
     }
     if (config.require_plan_approval) {
       if (state.state === 'PLANNING') setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'plan submitted for approval' });
-      renderApprovalSection(root, 'plan');
-      data.next = 'AWAITING_APPROVAL: the developer must type /ai-eos:plan approve';
+      const ap = autopilotStatus(root);
+      if (ap.valid) {
+        // Autopilot: inside the approved envelope → approval with source "autopilot"; outside → parked.
+        const verdict = evaluatePlan(root, config, data.estimate);
+        data.autopilot = { valid: true, inside: verdict.inside, reasons: verdict.reasons, policy_approval: ap.approval.id };
+        if (verdict.inside) {
+          const r = autoApprovePlan(root, ap.approval);
+          data.autopilot.approval = r.record || null;
+          data.next = r.ok
+            ? `READY: auto-approved by autopilot (${r.record.id}, inside the envelope approved as ${ap.approval.id})`
+            : `AWAITING_APPROVAL: auto-approval refused (${r.reason})`;
+        } else {
+          const item = park(root, {
+            kind: 'plan',
+            summary: `Plan ${data.hash ? data.hash.slice(0, 12) : ''} is outside the autopilot envelope (${verdict.reasons.length} reason(s))`.replace('  ', ' '),
+            detail: { reasons: verdict.reasons, plan_sha256: data.hash },
+            options: ['approve', 'reject'],
+            recommended: 'approve',
+            key: `plan:${data.hash}`,
+          });
+          renderApprovalSection(root, 'plan');
+          data.autopilot.parked = item.id;
+          data.next = `AWAITING_APPROVAL: parked as ${item.id} (outside the envelope: ${verdict.reasons.slice(0, 3).join('; ')}${verdict.reasons.length > 3 ? '; …' : ''}). The developer answers /ai-eos:decide ${item.id} approve, or /ai-eos:decide approve plan`;
+        }
+      } else {
+        renderApprovalSection(root, 'plan');
+        data.next = 'AWAITING_APPROVAL: the developer must type /ai-eos:plan approve';
+      }
     } else {
       setWorkflowState(root, 'READY', { actor: 'engine:plan', reason: 'plan valid; approval not required by config' });
       data.next = 'READY (require_plan_approval is false)';

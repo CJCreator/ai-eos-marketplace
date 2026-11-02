@@ -65,6 +65,29 @@ export function approve(root, type, { source, sessionId = null }) {
 }
 
 /**
+ * Autopilot: record a plan approval with source "autopilot" for a plan inside the approved envelope and
+ * move to READY. Hash-bound to the plan exactly like a human approval (an edit voids it), and it names the
+ * policy approval it relied on. Callers (`plan check --submit`) must have checked autopilotStatus().valid
+ * and evaluatePlan().inside; this re-checks the plan preconditions.
+ */
+export function autoApprovePlan(root, policyApproval, { reasons = [] } = {}) {
+  if (!policyApproval?.id) return { ok: false, reason: 'No valid autopilot policy approval' };
+  const pre = planApprovalPrecondition(root);
+  if (!pre.ok) {
+    recordAttempt(root, 'plan', false, pre.reason);
+    return { ok: false, reason: pre.reason };
+  }
+  const record = addApproval(root, 'plan', {
+    source: 'autopilot', approver: 'autopilot', policyId: policyApproval.id,
+    note: `Inside the autopilot envelope approved by ${policyApproval.approver} (${policyApproval.id})${reasons.length ? `; ${reasons.join('; ')}` : ''}`,
+  });
+  // AWAITING_APPROVAL->READY is reserved to recorded approvals: a human one (hook:approval) or this autopilot one.
+  setWorkflowState(root, 'READY', { actor: 'autopilot', reason: `Plan auto-approved by autopilot (${record.id} under policy ${policyApproval.id})` });
+  renderApprovalSection(root, 'plan');
+  return { ok: true, reason: `Auto-approved (${record.id})`, record };
+}
+
+/**
  * If an approved plan/release changed, move back to awaiting approval. Returns a list of
  * human-readable changes made (empty when nothing changed).
  */

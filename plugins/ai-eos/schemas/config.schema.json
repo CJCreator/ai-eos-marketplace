@@ -133,6 +133,46 @@
         "post_deploy_checks": { "type": "array", "items": { "type": "string", "pattern": "^CHK-[A-Z0-9][A-Z0-9-]{1,40}$" } }
       }
     },
+    "autopilot": {
+      "description": "Autopilot envelope, proposed by `aieos autopilot propose` from the setup analysis and approved once by the developer typing /ai-eos:decide approve autopilot. The approval is bound to the SHA-256 of this block (canonical JSON, without proposed_from and summary): any other change voids it. Absent, disabled or unapproved: 1.7.0 behaviour (every plan and concern asks).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_paths", "forbidden_paths", "max_tasks", "max_estimate_minutes"],
+      "properties": {
+        "enabled": { "description": "false switches autopilot off without removing the envelope.", "type": "boolean" },
+        "proposed_from": { "description": "Hash of the analysis the envelope was derived from (not part of the approval hash).", "type": ["string", "null"] },
+        "allowed_paths": { "description": "Root-anchored globs a plan may own (source and test modules).", "$ref": "#/$defs/stringList" },
+        "forbidden_paths": { "description": "Root-anchored globs no auto-approved plan may own or overlap (CI, infra, migrations, lockfiles, vendored and generated code).", "$ref": "#/$defs/stringList" },
+        "p2": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow": { "description": "P2 change kinds allowed inside the envelope.", "type": "array", "uniqueItems": true, "items": { "enum": ["dependency_add"] } },
+            "ecosystems": { "description": "Dependency ecosystems dependency_add is allowed for (detected by `aieos detect`).", "type": "array", "uniqueItems": true, "items": { "enum": ["npm", "pypi", "maven", "nuget", "go", "cargo", "composer", "pub", "rubygems", "cocoapods"] } },
+            "dependency_allowlist": { "description": "Package name patterns (globs) dependency_add may install without parking.", "$ref": "#/$defs/stringList" }
+          }
+        },
+        "max_tasks": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "max_estimate_minutes": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "recovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "auto_reopen": { "description": "Fresh attempt budgets the engine grants a recovery item at its limit (strongest model, actor autopilot).", "type": "integer", "minimum": 0, "maximum": 3 },
+            "auto_replan": { "description": "Re-plans of one task the orchestrator may make after the reopen budget is spent.", "type": "integer", "minimum": 0, "maximum": 3 }
+          }
+        },
+        "commit": { "description": "Commit the result of a completed run (never push).", "type": "boolean" },
+        "questions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ask": { "description": "Question categories that are parked for the developer instead of defaulted.", "$ref": "#/$defs/stringList" }
+          }
+        },
+        "summary": { "description": "One line per rule: why it is there and the evidence (not part of the approval hash).", "type": "array", "items": { "type": "string" } }
+      }
+    },
     "live": {
       "description": "Live view inside Claude Code: the AI-EOS pane, the band above the prompt, step cards, notifications. Display only; nothing here changes what the guards allow or deny.",
       "type": "object",

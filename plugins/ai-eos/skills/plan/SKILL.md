@@ -1,25 +1,25 @@
 ---
 name: plan
-description: AI-EOS Stage 2. Create an executable, dependency-ordered task plan with agent assignments, file ownership and validation commands, validated by the engine and submitted for human approval. `approve` records the developer's approval; `status` shows it.
-argument-hint: "[REQ-IDs to scope] | approve | status"
-disable-model-invocation: true
+description: AI-EOS Stage 2. Create an executable, dependency-ordered task plan with agent assignments, file ownership and validation commands, validated by the engine and submitted: approved automatically inside the approved autopilot envelope, otherwise parked for the developer's `/ai-eos:decide`. Internal procedure loaded by `/ai-eos:go`.
+argument-hint: "[REQ-IDs to scope] | status"
+user-invocable: false
 ---
 
-# /ai-eos:plan
+# AI-EOS plan (internal procedure)
+
+Loaded by `/ai-eos:go` with the Skill tool (`ai-eos:plan`); the developer no longer types it. When it finishes, return
+to `/ai-eos:go` and continue with its next section.
 
 You are the **AI-EOS orchestrator**. `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
 
 Arguments: `$ARGUMENTS`
 
-## If the first argument is `approve`
+## Approvals
 
-The developer typed this command. The AI-EOS hook has **already** recorded the approval, or refused it,
-deterministically, before you read this. Your only job:
-
-1. Run `AIEOS approval status plan` and report its output verbatim (including any refusal reason).
-2. If approved, say that `/ai-eos:ship` (run → review → verify) or `/ai-eos:run` executes the plan. Do not modify any file.
-
-Never try to record, repeat, simulate or work around an approval yourself.
+The developer approves a plan by typing `/ai-eos:decide approve plan` (or answers a parked plan's inbox item,
+`/ai-eos:decide D-NNN <option>`). The prompt hook records it; `/ai-eos:decide` reports it. The 1.7 typed `/ai-eos:plan approve` is a deprecated
+alias the hook still records the same way; if you see it, run `AIEOS approval status plan`, report it verbatim and
+stop. Never try to record, repeat, simulate or work around an approval yourself.
 
 ## If the first argument is `status`
 
@@ -28,18 +28,21 @@ Run `AIEOS approval status` and `AIEOS state get`; report; stop.
 ## Otherwise: create or revise the plan
 
 1. `AIEOS state get`, then enter `PLANNING` legally:
-   - `PLANNING`: continue. `DRAFT`: stop and ask the developer to run `/ai-eos:analyze` first (you cannot start it).
-   - `AWAITING_APPROVAL` or `COMPLETED`: confirm with the developer (it invalidates any approval), then
+   - `PLANNING`: continue. `DRAFT`: return to `/ai-eos:go`, which analyses first.
+   - `AWAITING_APPROVAL` or `COMPLETED`: confirm with the developer (it invalidates any approval; under a valid
+     autopilot policy, a re-plan that `/ai-eos:go` started needs no confirmation), then
      `AIEOS state set PLANNING --reason "re-plan: <why>"`. For a **new** feature after `COMPLETED`, use
-     `/ai-eos:analyze` instead: it archives the finished workflow first.
-   - `READY`, `IN_PROGRESS`, `INTEGRATING`, `VERIFYING`, `RECOVERING`: confirm with the developer and check that
+     `/ai-eos:go <request>` instead: its analysis archives the finished workflow first.
+   - `READY`, `IN_PROGRESS`, `INTEGRATING`, `VERIFYING`, `RECOVERING`: confirm with the developer (an `auto_replan`
+     of one task that `/ai-eos:go` starts under a valid policy needs no confirmation) and check that
      `AIEOS lock list` shows no running tasks. Then `AIEOS state set AWAITING_APPROVAL --reason "re-plan"` followed
      by `state set PLANNING`.
-   - `BLOCKED`: stop. The developer types `/ai-eos:verify unblock PLANNING <reason>`.
+   - `BLOCKED`: stop. The developer types `/ai-eos:decide unblock PLANNING <reason>`.
 2. Read `requirements.md`, `repo-analysis.md`, `architecture.md`, `risks.md`, `ai-eos.config.json` and any existing
    `engineering/.ai-eos/tasks.json` (keep IDs of unchanged tasks).
 3. Scoping with REQ IDs in the arguments: the engine requires every active requirement to be covered. Ask the
-   developer to confirm deferring the others, then set their `Status` to `deferred` in `requirements.md`.
+   developer to confirm deferring the others (under a valid autopilot policy: defer only what the request itself
+   excludes, and note it in plan.md; a real scope conflict is an open `scope_conflict` question), then set their `Status` to `deferred` in `requirements.md`.
 4. Load the **engineering-planning** and **test-strategy** skills (Skill tool: `ai-eos:engineering-planning`,
    `ai-eos:test-strategy`) and follow them: decomposition, ownership, dependencies, task-scoped validation or waivers,
    project-wide checks (`AIEOS check add`), baselines, and the impact scope of every check (`paths`, plus
@@ -69,12 +72,23 @@ Run `AIEOS approval status` and `AIEOS state get`; report; stop.
    ownership overlap (narrow the globs) and check its parallelism line: speedup near 1 means the plan is serial.
    If `time_budget_minutes` is set and the estimate exceeds it, split the critical-path tasks it names (narrowing
    their ownership) and re-check before submitting.
-7. `AIEOS plan check --submit`. With approval required (default), the workflow moves to `AWAITING_APPROVAL`; if the
-   config disables approval, to `READY`.
+7. Before submitting under a valid autopilot policy (`AIEOS autopilot status`), keep the plan inside the envelope
+   where the work allows it honestly (`AIEOS autopilot evaluate` previews the verdict and its reasons): `max_tasks`, `max_estimate_minutes`, ownership inside `allowed_paths` and clear
+   of `forbidden_paths`, P2 kinds the policy allows. Never misstate ownership or estimates to fit; a plan that truly
+   needs more is parked for the developer, which is correct.
+   `AIEOS plan check --submit`:
+   - valid policy, plan inside the envelope → approval recorded with source `autopilot`, workflow `READY`;
+   - valid policy, outside the envelope → parked as inbox item `D-NNN` (kind `plan`) with the reasons, workflow
+     `AWAITING_APPROVAL`;
+   - no valid policy → `AWAITING_APPROVAL` (approval required, the default), or `READY` if the config disables it.
 8. Present the plan: tasks (ID, title, agent, depends on, ownership), waves, the critical path and speedup, the
    estimate line as printed (`estimate: ~1h10m with 7 slots …`; it calibrates from past workflows, so say when it
    still uses the defaults), P2 tasks, checks per requirement, waivers, pre-existing failures and risks.
-9. If awaiting approval, tell the developer exactly:
-   > Review `engineering/plan.md`. To approve, type **`/ai-eos:plan approve`**. Any later edit to the plan requires approval again.
-
-   Then stop. Do not start implementation in this turn.
+9. If the plan was approved automatically (`READY`), say so in one line and return to `/ai-eos:go`, which ships it in
+   this turn. Otherwise tell the developer exactly, then stop (no implementation in this turn):
+   - parked: the `D-NNN`, its reasons and options (`AIEOS inbox`), and
+     > Review `engineering/plan.md`. To approve it, type **`/ai-eos:decide D-NNN approve`** (the item's ID; `reject`
+     > sends it back). Any later edit to the plan requires approval again.
+   - no valid policy:
+     > Review `engineering/plan.md`. To approve, type **`/ai-eos:decide approve plan`**. Any later edit to the plan
+     > requires approval again. Then `/ai-eos:go` runs it.

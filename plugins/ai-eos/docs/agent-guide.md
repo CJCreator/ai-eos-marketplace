@@ -109,6 +109,13 @@ Optional fields: `tests_proposed`, `findings` (severity, title, file, line, requ
 
 A `completed` report never verifies a task. `aieos task done` requires fresh PASS evidence produced after the report.
 
+**Parked calls (1.8).** Under an approved autopilot policy, a tool call outside the envelope is denied with
+"parked as D-NNN: <reason>" and the decision goes to the developer's inbox. Every agent's definition tells it not to
+retry or work around the call, but to finish what it can and report `status: "blocked"` with that ID and reason in
+`blockers` (for example `"D-004 parked: npm install left-pad (dependency not in the allowlist)"`). The task waits for
+`/ai-eos:decide D-004 <option>`; the scheduler keeps dispatching the others, and the orchestrator re-dispatches the
+task once the item is answered.
+
 ## Task packets
 
 `aieos task packet <TASK>` renders `templates/task-packet.md` with the task's requirements, ownership, acceptance

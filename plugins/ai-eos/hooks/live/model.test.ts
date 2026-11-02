@@ -99,7 +99,7 @@ test('BLOCKED names the recovery to reopen; agent status merges by id and by des
     ev('recovery', { id: 'REC-001', check_id: 'CHK-LINT', action: 'blocked', attempts: 3, max_attempts: 3 }),
     ev('state', { from: 'RECOVERING', to: 'BLOCKED', reason: 'REC-001 exhausted' }),
   ], NOW)
-  expect(nextCommand(board)).toBe('/ai-eos:verify reopen REC-001 <reason>')
+  expect(nextCommand(board)).toBe('/ai-eos:decide reopen REC-001 <reason>')
   expect(attention(board, NOW)).toMatch(/BLOCKED/)
   expect(attention(board, NOW)).toMatch(/REC-001 attempt 3\/3 blocked/)
   const merged = mergeAgentStatus(board, [
@@ -110,9 +110,9 @@ test('BLOCKED names the recovery to reopen; agent status merges by id and by des
   expect(merged.tasks[1].live).toBe('running')
   expect(merged.tasks[1].agent_id).toBe('agent-2')
   expect(wave(merged)).toEqual({ current: 1, total: 1 })
-  expect(nextCommand({ ...ws, state: 'AWAITING_APPROVAL' })).toBe('/ai-eos:plan approve')
-  expect(nextCommand({ ...ws, state: 'READY' })).toBe('/ai-eos:ship')
-  expect(nextCommand({ ...ws, state: 'COMPLETED' })).toBe('/ai-eos:analyze')
+  expect(nextCommand({ ...ws, state: 'AWAITING_APPROVAL' })).toBe('/ai-eos:decide approve plan')
+  expect(nextCommand({ ...ws, state: 'READY' })).toBe('/ai-eos:go')
+  expect(nextCommand({ ...ws, state: 'COMPLETED' })).toBe('/ai-eos:go <request>')
 })
 
 test('rolling dispatch: rank, critical path, slots and a wave span', async () => {

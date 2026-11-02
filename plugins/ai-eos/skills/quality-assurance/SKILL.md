@@ -1,6 +1,6 @@
 ---
 name: quality-assurance
-description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Runs quality gates with real execution evidence through `aieos check run` (build, lint, typecheck, unit, integration, E2E, security, dependency…), records honest NOT APPLICABLE/BLOCKED verdicts, and evaluates the completion gate. Used by /ai-eos:verify (Stage 5).
+description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Runs quality gates with real execution evidence through `aieos check run` (build, lint, typecheck, unit, integration, E2E, security, dependency…), records honest NOT APPLICABLE/BLOCKED verdicts, and evaluates the completion gate. Used by the verify stage of /ai-eos:go (Stage 5).
 user-invocable: false
 ---
 

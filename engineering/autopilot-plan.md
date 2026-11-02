@@ -1,6 +1,6 @@
 # AI-EOS 1.8.0: five commands, setup learns the repository, and autopilot runs the rest
 
-Status: IN PROGRESS. Built on 1.7.0.
+Status: IMPLEMENTED (engine, guards, inbox, commands, docs, live view; full suite green). Live unattended run (AP-7) still to do. Built on 1.7.0.
 
 ## Goal
 

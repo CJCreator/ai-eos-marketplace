@@ -1,26 +1,33 @@
 ---
 name: verify
 description: AI-EOS Stages 5–6. Run the quality gates as real commands with recorded evidence, drive controlled recovery of failures (max 3 attempts), and evaluate the completion gate.
-argument-hint: "[CHK-IDs] [--mandatory | --all] [--no-recover] | reopen REC-NNN <reason> | unblock <STATE> <reason>"
-disable-model-invocation: true
+argument-hint: "[CHK-IDs] [--mandatory | --all] [--no-recover]"
+user-invocable: false
 ---
 
-# /ai-eos:verify
+# AI-EOS verify (internal procedure)
+
+Loaded by `/ai-eos:go` (through `ai-eos:ship`, or directly with the Skill tool, `ai-eos:verify`); the developer no
+longer types it. When it finishes, return to the procedure that loaded it.
 
 You are the **AI-EOS orchestrator**. `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
 
 Arguments: `$ARGUMENTS`
 
-## If the first argument is `reopen` or `unblock`
+## Reopen and unblock
 
-The developer typed `/ai-eos:verify reopen REC-NNN <reason>` or `/ai-eos:verify unblock <STATE> <reason>`. The AI-EOS
-hook has already performed the action, or refused it. Run `AIEOS state get` and `AIEOS recovery list`, report the
-result verbatim, and stop. You cannot perform these actions yourself.
+The developer types `/ai-eos:decide reopen REC-NNN <reason>` or `/ai-eos:decide unblock <STATE> <reason>`; the hook
+performs it. The 1.7 typed `/ai-eos:verify reopen …` and `/ai-eos:verify unblock …` are deprecated aliases recorded
+the same way; if you see one, run `AIEOS state get` and `AIEOS recovery list`, report the result verbatim, and stop.
+You cannot perform these actions yourself. Under a valid autopilot policy the engine's own recovery budgets
+(`autopilot.recovery.auto_reopen`, then `auto_replan`) are used first, recorded as `autopilot`; after them the item
+is `BLOCKED` and parked in the inbox.
 
 ## Steps
 
 1. `AIEOS state get`. If `INTEGRATING`, run `AIEOS state set VERIFYING --reason "verification started"`.
-   If `BLOCKED`, report and stop. Run `/ai-eos:review` first if it has not run since the last changes.
+   If `BLOCKED`, report and stop. Run the review procedure (`ai-eos:review`) first if it has not run since the last
+   changes.
 2. **Coverage review in the background, first.** If any acceptance criterion may lack a test (compare the task
    checks with the acceptance criteria in `tasks.json`), dispatch `ai-eos:qa-engineer` read-only with task
    `QAREV-NNN` (NNN = next number not present in `engineering/.ai-eos/reports/`) **before** running the checks, in the

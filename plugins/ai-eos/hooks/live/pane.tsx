@@ -8,9 +8,9 @@ import type { EngineInterface, On, RenderElement, RenderInput } from 'claude-cod
 import {
   CONCURRENT_FAIL_GLYPH, CRITICAL_GLYPH, DEFAULT_OVERDUE_FACTOR, OVERDUE_GLYPH, PANE_ID, REVIEWED_GLYPH, SECURITY_REVIEWED_GLYPH, STATE_GLYPH,
 } from './contract'
-import type { Board, LiveConfig, TaskRow, TaskState } from './contract'
+import type { Board, InboxRow, LiveConfig, TaskRow, TaskState } from './contract'
 import { fmtCost, fmtElapsed, fmtMinutes, fmtTokens, truncate } from './format'
-import { attention, isOverdue, nextCommand, overdueTasks, reviewCounts, runningCount, taskElapsedMs, waveSpan, waveSpanText } from './model'
+import { attention, decideCommand, decisionsText, isOverdue, nextCommand, overdueTasks, reviewCounts, runningCount, taskElapsedMs, waveSpan, waveSpanText } from './model'
 import { barCells, barText, flash, pulse, spinner } from './motion'
 import { BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, MOTION_SHAPE, getConfig } from './state'
 
@@ -18,7 +18,7 @@ import { BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, MOTION_SHAPE, getConfig } f
 const board = atom({ plugin: 'ai-eos', key: 'board' } as const, INITIAL_BOARD, { shape: BOARD_SHAPE })
 const motion = atom({ plugin: 'ai-eos', key: 'motion' } as const, INITIAL_MOTION, { shape: MOTION_SHAPE })
 
-export const NO_WORKSPACE_TEXT = 'No AI-EOS workspace here. Run /ai-eos:analyze.'
+export const NO_WORKSPACE_TEXT = 'No AI-EOS workspace here. Run /ai-eos:setup.'
 export const PROMPT_BLINK_MS = 10_000
 export const PANE_BAR_WIDTH = 12
 
@@ -153,6 +153,17 @@ export function reviewText(b: Board): string | null {
   return parts.join(' · ')
 }
 
+/** The pane's rows for one open decision: what it is, then the recommended option and how to answer it. */
+export function inboxLines(item: InboxRow): [string, string] {
+  const head = `🛎 ${item.id}  ${item.kind}${item.summary ? ` · ${item.summary}` : ''}`
+  const options = item.options.length ? ` (${item.options.join(' | ')})` : ''
+  const rec = item.recommended ? `recommended: ${item.recommended} · ` : ''
+  return [head, `   ${rec}answer with ${decideCommand(item.id)}${options}`]
+}
+
+/** How many decisions the pane lists before counting the rest. */
+export const INBOX_ROWS = 3
+
 export function budgetNote(b: Board): string | null {
   if (b.budget_usd === null || b.budget_usd <= 0) return null
   const share = b.usage.workflow.cost_usd / b.budget_usd
@@ -200,7 +211,11 @@ export function registerPane(on: On): void {
     // Rows: as many as the body shows, running ones first; the rest counted.
     const rows = paneRows(b)
     const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 24
-    const room = Math.max(1, Math.floor((bodyRows - 7 - (reviewText(b) === null ? 0 : 1)) / 2))
+    const inbox = b.inbox ?? []
+    const inboxShown = inbox.slice(0, INBOX_ROWS)
+    const inboxHidden = inbox.length - inboxShown.length
+    const inboxRows = inbox.length === 0 ? 0 : 2 + inboxShown.length * 2 + (inboxHidden > 0 ? 1 : 0)
+    const room = Math.max(1, Math.floor((bodyRows - 7 - inboxRows - (reviewText(b) === null ? 0 : 1)) / 2))
     const shown = rows.slice(0, room)
     const hidden = rows.length - shown.length
 
@@ -222,6 +237,22 @@ export function registerPane(on: On): void {
         <Text dimColor>{rule}</Text>
         <Text wrap="truncate-end">{line(countersText(b))}</Text>
         <Text dimColor>{rule}</Text>
+        {inbox.length > 0 && (
+          <Box key="inbox" flexDirection="column">
+            <Text color="warning" bold wrap="truncate-end">{line(`${decisionsText(b) ?? ''} waiting on you`)}</Text>
+            {inboxShown.map(item => {
+              const [head, how] = inboxLines(item)
+              return (
+                <Box key={`inbox:${item.id}`} flexDirection="column">
+                  <Text wrap="truncate-end">{line(head)}</Text>
+                  <Text dimColor wrap="truncate-end">{line(how)}</Text>
+                </Box>
+              )
+            })}
+            {inboxHidden > 0 && <Text dimColor>{`… ${inboxHidden} more decision${inboxHidden === 1 ? '' : 's'} (aieos inbox)`}</Text>}
+            <Text dimColor>{rule}</Text>
+          </Box>
+        )}
         {shown.map(t => {
           const changed = flash(t.changed_at, now, 1500) && config.motion !== 'off'
           const color = t.state === 'FAILED' ? 'error' : t.state === 'BLOCKED' ? 'warning' : t.state === 'VERIFIED' ? 'success' : undefined

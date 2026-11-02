@@ -1,5 +1,9 @@
 // Failure recovery: one item per failing check, at most `max_recovery_attempts` (<= 3)
 // correction attempts, refusal of unchanged retries, escalation to BLOCKED.
+// Under a valid autopilot policy (lib/autopilot.mjs) an item at its limit first gets `auto_reopen` fresh
+// budgets (actor autopilot, strongest model), then its tasks may be re-planned `auto_replan` times
+// (recordAutoReplan); only then is it BLOCKED and parked in the inbox. Without a policy: 1.7.0 behaviour.
+import { autoReplanAllowed, park, recoveryBudget } from './autopilot.mjs';
 import { buildCatalog, concurrentMessage, latestByCheck, listEvidence, runCheck } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { RuleError } from './errors.mjs';
@@ -14,6 +18,7 @@ import { loadState, setTaskState, setWorkflowState, taskState } from './state.mj
 
 export const FAILURE_CATEGORIES = ['build', 'test', 'lint', 'type', 'security', 'integration', 'environment', 'flaky', 'other'];
 const EMPTY = { items: [] };
+// REPLANNED: the item's tasks were re-planned by autopilot; the item no longer blocks a new one for its check.
 
 function recoveryEvent(root, item, action) {
   appendEvent(root, 'recovery', { id: item.id, check_id: item.check_id, action, attempts: item.attempts.length, max_attempts: item.max_attempts });
@@ -155,6 +160,9 @@ export function runCheckWithRecovery(root, checkId) {
   }
   const n = open.attempts.length + 1;
   const evidence = runCheck(root, checkId, { recoveryId: open.id, attempt: n, fingerprint });
+  const budget = evidence.verdict === 'PASS' || evidence.concurrent ? null : recoveryBudget(root);
+  const { config } = loadConfig(root);
+  let autoReopened = false;
   if (evidence.concurrent) {
     log(root, `#### ${open.id} · concurrent run (not an attempt) · ${evidence.verdict} · ${evidence.evidence_id} · ${evidence.finished_at}\n- ${concurrentMessage(evidence)}`);
     return { evidence, recovery: loadRecovery(root).items.find((i) => i.id === open.id) || open, concurrent: true };
@@ -166,13 +174,27 @@ export function runCheckWithRecovery(root, checkId) {
       it.status = 'RESOLVED';
       it.resolved_at = evidence.finished_at;
     } else if (it.attempts.length >= it.max_attempts) {
-      it.status = 'BLOCKED';
-      it.escalated_at = evidence.finished_at;
+      if (budget && (it.auto_reopens || 0) < budget.auto_reopen) {
+        // Autopilot reopen: a fresh budget on the strongest model (models.recoveryLevel is already at the
+        // top of the ladder after max_attempts failures; model_floor records the intent).
+        it.auto_reopens = (it.auto_reopens || 0) + 1;
+        it.max_attempts = it.attempts.length + config.max_recovery_attempts;
+        it.model_floor = 'opus';
+        it.notes.push({ at: evidence.finished_at, reopened_by: 'autopilot', auto_reopen: `${it.auto_reopens}/${budget.auto_reopen}` });
+        autoReopened = true;
+      } else {
+        it.status = 'BLOCKED';
+        it.escalated_at = evidence.finished_at;
+      }
     }
     return structuredClone(it);
   });
 
   recoveryEvent(root, item, 'attempt');
+  if (autoReopened) {
+    recoveryEvent(root, item, 'auto_reopened');
+    log(root, `#### ${item.id} · reopened by autopilot (${item.auto_reopens}/${budget.auto_reopen}) · ${evidence.finished_at}\n- New attempt budget: ${item.max_attempts}, strongest model (${item.model_floor}).`);
+  }
   if (item.status === 'RESOLVED') recoveryEvent(root, item, 'resolved');
   else if (item.status === 'BLOCKED') recoveryEvent(root, item, 'blocked');
   log(root, `#### ${item.id} · attempt ${n}/${item.max_attempts} · ${evidence.verdict} · ${evidence.evidence_id} · ${evidence.finished_at}\n- Result: ${evidence.actual_result}`);
@@ -184,6 +206,28 @@ export function runCheckWithRecovery(root, checkId) {
     if (!remaining.length && state.state === 'RECOVERING') {
       setWorkflowState(root, 'VERIFYING', { actor: 'engine:recovery', reason: `${item.id} resolved` });
     }
+  } else if (item.status === 'BLOCKED' && budget && item.task_ids.some((t) => autoReplanAllowed(root, t).allowed)) {
+    // Autopilot re-plan: the tasks stop, the workflow keeps RECOVERING, and the orchestrator re-plans them
+    // (`aieos autopilot replan <TASK> --reason ...`, then `plan check --submit` through the envelope).
+    const replannable = item.task_ids.filter((t) => autoReplanAllowed(root, t).allowed);
+    const states = loadState(root);
+    for (const taskId of item.task_ids) {
+      if (['PENDING', 'READY', 'IN_PROGRESS'].includes(taskState(states, taskId))) continue;
+      try {
+        setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} exhausted its attempts; awaiting autopilot re-plan` });
+      } catch { /* terminal */ }
+    }
+    updateJson(workspace(root).recovery, EMPTY, (data) => {
+      const it = data.items.find((i) => i.id === item.id);
+      if (it) it.awaiting_replan = replannable;
+    });
+    item.awaiting_replan = replannable;
+    recoveryEvent(root, item, 'awaiting_replan');
+    log(root, [
+      `#### ${item.id} · attempts exhausted — autopilot re-plan · ${item.escalated_at}`,
+      `- ${checkId} still fails after ${item.attempts.length} attempts (${item.auto_reopens || 0} automatic reopen(s)).`,
+      `- Re-plan ${replannable.join(', ')} (split or narrow it): \`aieos autopilot replan <TASK> --reason "..."\`, then \`aieos plan check --submit\`.`,
+    ].join('\n'));
   } else if (item.status === 'BLOCKED') {
     const states = loadState(root);
     for (const taskId of item.task_ids) {
@@ -200,6 +244,23 @@ export function runCheckWithRecovery(root, checkId) {
       `- Diagnostic evidence preserved: ${item.attempts.map((a) => a.evidence_id).join(', ')}`,
       '- Developer action: investigate, then `aieos human reopen ' + item.id + ' --reason "..."` or re-plan.',
     ].join('\n'));
+    if (budget) {
+      // Autopilot budgets are spent: park the decision for the developer.
+      const parked = park(root, {
+        kind: 'recovery',
+        summary: `${item.id}: ${checkId} still fails after ${item.attempts.length} attempts, ${item.auto_reopens || 0} automatic reopen(s) and the re-plan budget`,
+        detail: { recovery_id: item.id, check_id: checkId, evidence: item.attempts.map((a) => a.evidence_id), excerpt: item.failure_excerpt },
+        options: ['reopen', 'leave'],
+        recommended: 'reopen',
+        blocks: item.task_ids,
+        key: `recovery:${item.id}`,
+      });
+      updateJson(workspace(root).recovery, EMPTY, (data) => {
+        const it = data.items.find((i) => i.id === item.id);
+        if (it) it.parked = parked.id;
+      });
+      item.parked = parked.id;
+    }
   }
   renderRecovery(root);
   return { evidence, recovery: item, concurrent: false };
@@ -228,4 +289,59 @@ export function reopen(root, recId, reason) {
   }
   renderRecovery(root);
   return item;
+}
+
+/**
+ * Autopilot re-plan of one task (the orchestrator calls `aieos autopilot replan <TASK> --reason ...`).
+ * Allowed only under a valid policy with auto_replan budget left for the task. Records the use, marks the
+ * task's BLOCKED recovery items REPLANNED, puts the task back to READY, and moves the workflow to
+ * AWAITING_APPROVAL so the changed plan is re-submitted through the envelope (`plan check --submit`).
+ * Over budget: the items stay BLOCKED, the workflow goes BLOCKED, and an inbox item is parked.
+ */
+export function recordAutoReplan(root, taskId, reason) {
+  if (!reason || String(reason).trim().length < 5) throw new RuleError('A re-plan needs --reason (at least 5 characters)');
+  const allowed = autoReplanAllowed(root, taskId);
+  if (!allowed.allowed) {
+    const blocked = loadRecovery(root).items.filter((i) => i.status === 'BLOCKED' && i.task_ids.includes(taskId));
+    let parked = null;
+    if (recoveryBudget(root) && blocked.length) {
+      parked = park(root, {
+        kind: 'recovery',
+        summary: `${taskId}: re-plan budget spent (${allowed.used}/${allowed.budget}); ${blocked.map((i) => `${i.id} ${i.check_id}`).join(', ')} still failing`,
+        detail: { task_id: taskId, recovery_ids: blocked.map((i) => i.id), reason },
+        options: ['reopen', 'leave'],
+        recommended: 'reopen',
+        blocks: [taskId],
+        key: `recovery:${blocked[0].id}`,
+      });
+      const state = loadState(root);
+      if (!['BLOCKED', 'FAILED', 'COMPLETED'].includes(state.state)) {
+        setWorkflowState(root, 'BLOCKED', { actor: 'engine:recovery', reason: `${taskId}: autopilot re-plan budget spent (${parked.id})` });
+      }
+    }
+    return { ok: false, reason: allowed.reason, parked: parked?.id || null };
+  }
+  const at = nowIso();
+  const items = updateJson(workspace(root).recovery, EMPTY, (data) => {
+    data.replans = data.replans || [];
+    const touched = data.items.filter((i) => i.status === 'BLOCKED' && i.task_ids.includes(taskId));
+    data.replans.push({ task_id: taskId, at, reason: String(reason), recovery_ids: touched.map((i) => i.id), actor: 'autopilot' });
+    for (const it of touched) {
+      it.status = 'REPLANNED';
+      it.notes.push({ at, replanned_by: 'autopilot', task_id: taskId, reason: String(reason) });
+      delete it.awaiting_replan;
+    }
+    return touched.map((i) => i.id);
+  });
+  for (const id of items) appendEvent(root, 'recovery', { id, action: 'replanned', task_id: taskId });
+  const states = loadState(root);
+  if (['BLOCKED', 'FAILED'].includes(taskState(states, taskId))) {
+    try { setTaskState(root, taskId, 'READY', { actor: 'autopilot', reason: `re-planned: ${reason}` }); } catch { /* ignore */ }
+  }
+  if (['RECOVERING', 'VERIFYING', 'IN_PROGRESS', 'INTEGRATING', 'READY'].includes(states.state)) {
+    setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'autopilot', reason: `re-plan of ${taskId}: ${reason}` });
+  }
+  log(root, `#### autopilot re-plan of ${taskId} (${allowed.used + 1}/${allowed.budget}) · ${at}\n- Reason: ${reason}\n- Items: ${items.join(', ') || '—'}. Re-submit with \`aieos plan check --submit\`.`);
+  renderRecovery(root);
+  return { ok: true, reason: `${taskId} re-planned (${allowed.used + 1}/${allowed.budget})`, recovery_ids: items, used: allowed.used + 1, budget: allowed.budget };
 }

@@ -1,6 +1,6 @@
 ---
 name: multi-agent-execution
-description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Executes an approved plan through specialized subagents in a rolling, critical-path-first loop: ready-task selection, locks and file ownership, parallel dispatch with task packets, report review, per-task evidence-based verification, incremental review, integration checks and escalation. Used by /ai-eos:run (Stage 3).
+description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Executes an approved plan through specialized subagents in a rolling, critical-path-first loop: ready-task selection, locks and file ownership, parallel dispatch with task packets, report review, per-task evidence-based verification, incremental review, integration checks and escalation. Used by the run stage of /ai-eos:go (Stage 3).
 user-invocable: false
 ---
 

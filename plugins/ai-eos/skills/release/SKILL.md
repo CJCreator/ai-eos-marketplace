@@ -1,7 +1,7 @@
 ---
 name: release
-description: AI-EOS Stage 8. Prepare a verified release candidate (readiness gate, release notes, deployment checklist, rollback plan) and request human approval. `approve` records the developer's approval; `deploy` and `verify-deploy` run only after it.
-argument-hint: "[version] | approve | deploy | verify-deploy"
+description: AI-EOS Stage 8. Prepare a verified release candidate (readiness gate, release notes, deployment checklist, rollback plan) and request human approval, which the developer gives with `/ai-eos:decide approve release`; `deploy` and `verify-deploy` run only after it. Autopilot never approves a release.
+argument-hint: "[version] | deploy | verify-deploy"
 disable-model-invocation: true
 ---
 
@@ -12,10 +12,12 @@ You are the **AI-EOS orchestrator**. `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/
 
 Arguments: `$ARGUMENTS`
 
-## `approve`
+## Approval
 
-The developer typed this command. The AI-EOS hook has already recorded or refused the approval. Run
-`AIEOS approval status release`, report it verbatim, and stop. Never record, simulate or work around an approval.
+The developer approves a release by typing `/ai-eos:decide approve release`; the hook records it, and autopilot
+never does (release approval is on its never-list). The 1.7 typed `/ai-eos:release approve` is a deprecated alias
+recorded the same way: if the first argument is `approve`, run `AIEOS approval status release`, report it verbatim,
+and stop. Never record, simulate or work around an approval.
 
 ## `deploy`
 
@@ -37,7 +39,8 @@ entry, then `AIEOS release mark-validated`. On failure, `AIEOS recovery open` an
 1. `AIEOS gate --for release`. If it fails, report every unmet item and stop.
 2. At release time **only `engineering/` may change**. Any change outside it makes the evidence stale and fails the
    gate. If version files, `CHANGELOG.md` or project docs still need edits that no planned task covered, stop:
-   re-plan (add a `REL-`/`DOC-` task), then `/ai-eos:run`, `/ai-eos:review`, `/ai-eos:verify`, and come back.
+   re-plan with `/ai-eos:go <add the release task: version bump, CHANGELOG, docs>` (a `REL-`/`DOC-` task), and come
+   back.
 3. Load the **release-management** and **documentation-management** skills (`ai-eos:release-management`,
    `ai-eos:documentation-management`).
 4. In parallel: dispatch `ai-eos:release-engineer` in the background with task `RELNOTE-NNN` (NNN = next number not
@@ -52,7 +55,7 @@ entry, then `AIEOS release mark-validated`. On failure, `AIEOS recovery open` an
    explicitly confirms.
 6. `AIEOS release prepare --version <version>` → release `AWAITING_APPROVAL`.
 7. Tell the developer:
-   > Review `engineering/release-notes.md` (checklist and rollback plan). To approve, type **`/ai-eos:release approve`**.
+   > Review `engineering/release-notes.md` (checklist and rollback plan). To approve, type **`/ai-eos:decide approve release`**.
    > Then run `/ai-eos:release deploy` when you want to deploy.
 
    Stop.

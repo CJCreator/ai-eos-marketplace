@@ -4,42 +4,51 @@
 
 | Step | You | AI-EOS |
 |---|---|---|
-| 1 | `/ai-eos:analyze FEATURE_REQUEST.md` | Initializes `engineering/`, detects the stack, dispatches the requirement, repository and architecture analysts in parallel (one repository analyst per shard of a large repo, one requirement analyst per source document); asks you focused questions |
-| 2 | Answer questions | Updates `requirements.md`; state → `PLANNING` |
-| 3 | `/ai-eos:plan` | Writes `tasks.json` + `plan.md` (a larger plan through parallel task planners and `aieos plan merge`), registers project-wide checks, runs baselines, validates with `aieos plan check`; state → `AWAITING_APPROVAL` |
-| 4 | Read `engineering/plan.md`, then type `/ai-eos:plan approve` | Hook records approval bound to the plan hash; state → `READY` |
-| 5 | `/ai-eos:run` | Dispatches ready tasks in parallel, critical path first; verifies each as it reports and refills the free slot; reviews verified tasks in the background; state → `VERIFYING` |
-| 6 | `/ai-eos:verify` | Runs every mandatory check, recovers failures (≤ 3 attempts), evaluates the gate → `COMPLETED` |
-| 7 | `/ai-eos:review` | Code, security (and architecture) review of the diff; findings in `review-report.md` |
-| 8 | `/ai-eos:release 1.4.0` | Release notes, checklist, rollback plan; release → `AWAITING_APPROVAL` |
-| 9 | Read `release-notes.md`, then type `/ai-eos:release approve` | Hook records the release approval |
-| 10 | `/ai-eos:release deploy` | Runs the configured deploy command, which still asks you to confirm |
+| 1 | `/ai-eos:setup` (once per repository) | Initializes `engineering/`, detects the stack, surveys the repository (one repository analyst per shard, plus the architecture analyst, in one message), registers the checks with their `paths` and `scoped_command`, runs their baselines and proposes the autopilot envelope (`aieos autopilot propose`) |
+| 2 | Read the envelope summary, then type `/ai-eos:decide approve autopilot` (once) | Hook records the policy approval bound to the hash of the `autopilot` block |
+| 3 | `/ai-eos:go FEATURE_REQUEST.md` | Analyses the request (`--no-questions`: defaults recorded, blocking questions parked), plans it (a larger plan through parallel task planners and `aieos plan merge`), `plan check --submit` approves it automatically inside the envelope, then runs the tasks in parallel (critical path first, each verified as it reports), reviews in the background, verifies every mandatory check, recovers failures, passes the gate → `COMPLETED`, and commits (never pushes) |
+| 4 | Read the final report; answer anything parked with `/ai-eos:decide D-NNN <option>`, then `/ai-eos:go` | The answer releases the parked work; a bare `/ai-eos:go` resumes where the workflow is |
+| 5 | `/ai-eos:release 1.8.0` | Release notes, checklist, rollback plan; release → `AWAITING_APPROVAL` |
+| 6 | Read `release-notes.md`, then type `/ai-eos:decide approve release` | Hook records the release approval (autopilot never does) |
+| 7 | `/ai-eos:release deploy` | Runs the configured deploy command, which still asks you to confirm |
 
-You can stop between any steps. The SessionStart hook restores context in new sessions, and PreCompact checkpoints
-preserve it across compaction.
+Without an approved envelope, step 3 stops at the plan (`AWAITING_APPROVAL`): read `engineering/plan.md`, type
+`/ai-eos:decide approve plan`, then `/ai-eos:go`; guard asks stay prompts, as in 1.7. You can stop between any steps.
+The SessionStart hook restores context in new sessions, and PreCompact checkpoints preserve it across compaction.
 
 ## What you approve, and when
 
-- **Plans** (`/ai-eos:plan approve`) before any implementation, if `require_plan_approval` is true (default).
-- **Releases** (`/ai-eos:release approve`) before any deployment. This is always required.
-- **P2 changes** are approved with the plan when a task owns them (`plan.md` lists them). During execution you are
-  asked only for deletions and for changes outside the approved plan (`auto_allow`, see docs/security.md).
+- **The autopilot envelope** (`/ai-eos:decide approve autopilot`) once, after `/ai-eos:setup`; again after any edit
+  to the `autopilot` block (the edit voids the approval). See [Autopilot](#autopilot-18).
+- **Plans** before any implementation, if `require_plan_approval` is true (default): automatic for a plan inside the
+  approved envelope (source `autopilot`); otherwise parked as `D-NNN` (`/ai-eos:decide D-NNN <option>`), or, with
+  no valid policy, `/ai-eos:decide approve plan`.
+- **Releases** (`/ai-eos:decide approve release`) before any deployment. This is always required.
+- **P2 changes** are approved with the plan when a task owns them (`plan.md` lists them). During execution, asks
+  inside the envelope are allowed; others are parked in the inbox (without a valid policy you are asked for deletions
+  and changes outside the approved plan, `auto_allow`, see docs/security.md).
 - **Recovery decisions** (typed by you; the model cannot trigger them):
-  `/ai-eos:verify reopen REC-NNN <reason>` (new attempt budget for a BLOCKED failure),
-  `/ai-eos:verify unblock RECOVERING|PLANNING|ANALYZING <reason>` (leave BLOCKED),
-  `/ai-eos:review accept F-NNN <reason>` (accept a finding as a known risk).
+  `/ai-eos:decide reopen REC-NNN <reason>` (new attempt budget for a BLOCKED failure),
+  `/ai-eos:decide unblock RECOVERING|PLANNING|ANALYZING <reason>` (leave BLOCKED),
+  `/ai-eos:decide accept F-NNN <reason>` (accept a finding as a known risk).
+
+The 1.7 typed verbs (`/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept …`,
+`/ai-eos:verify reopen …`, `/ai-eos:verify unblock …`) still work in 1.8 as deprecated aliases, recorded the same way.
 
 ## The next feature
 
-A workflow ends `COMPLETED`. Type `/ai-eos:analyze <next request>`: it runs `aieos archive` first, which copies every
-record of the finished workflow (plan, evidence, logs, reports, approvals, state) to
+A workflow ends `COMPLETED`. Type `/ai-eos:go <next request>`: its analysis runs `aieos archive` first, which copies
+every record of the finished workflow (plan, evidence, logs, reports, approvals, state) to
 `engineering/archive/<workflow_id>/`, marks the requirements it verified `implemented` (closed: new work needs new
 `REQ-` IDs), resets the workflow-specific artifacts, and keeps `requirements.md`, `repo-analysis.md`,
-`architecture.md`, `risks.md`, `decisions.md` and the config with its checks. To change the finished feature instead,
-`/ai-eos:plan` re-plans the same workflow. `aieos archive --force --reason "<why>"` closes an unfinished one.
+`architecture.md`, `risks.md`, `decisions.md` and the config with its checks and envelope. The autopilot approval is
+not workflow-specific: it stays valid while the block is unchanged. `aieos archive --force --reason "<why>"` closes
+an unfinished one. Re-run `/ai-eos:setup` after big structural changes (new modules, a new ecosystem): it refreshes
+the survey and re-proposes the envelope, showing the diff.
 
-To build a second feature **while** the first is still running, do not re-analyze: open it in its own git worktree
-(`aieos worktree new <name>`, see [Worktrees](#worktrees-17)). Each worktree runs its own workflow.
+To build a second feature **while** the first is still running, do not re-analyze: `/ai-eos:go --worktree <name>
+<request>` opens it in its own git worktree (`aieos worktree new <name>`, see [Worktrees](#worktrees-17)). Each
+worktree runs its own workflow.
 
 `/ai-eos:status` shows where everything stands at any time; `aieos report timing` shows where the time went
 (`--tokens` adds tokens and cost); `aieos guard explain <command>` explains a permission decision. While a run is on,
@@ -52,6 +61,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
+| Added in 1.8 | `autopilot evaluate [--json]` (is the current plan inside the envelope, and why not) · `autopilot replan <TASK> --reason <text>` (spend one `auto_replan` of that task, or park it) · `autopilot propose [--json]` (derive the envelope from the analysis into `ai-eos.config.json → autopilot`; shows the diff) · `autopilot status [--json]` (valid, invalid with the reason, or absent) · `inbox [--json]` (open and answered decisions) · `plan check --submit` approves automatically inside a valid envelope or parks `D-NNN` · `report prompts [--json]` (prompts by tool, command and tag, with suggested allow rules) · `config install-settings --auto --apply-suggested` |
 | Added in 1.7 | `check affected [--task T \| --files a,b \| --since-pass] [--json]` · `check run <CHK> --files a,b` (scoped run) · `worktree new <name> [--base <ref>] [--json]` · `worktree list [--json]` · `worktree remove <name> [--force]` · `lock reserve <ID> --agent <type>` (ad-hoc reservation; `claim <ID>` binds it) |
 | Added in 1.6 | `analyze shards [--max N] [--json]` · `analyze merge [--kind survey\|requirements] [--json]` · `plan merge [--json]`; `report timing` adds Concurrency per stage; `review [pending] [--kind code\|security] [--json]` · `review mark <TASK...> [--kind code\|security] [--reviewer REVIEW-NNN]` (orchestrator only) · `review status [--kind …]`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`, `overdue`, `estimate_ms`; `plan check` reports parallelism and the estimate; `lock list` marks `OVERDUE` |
 | Added in 1.1–1.5 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing [--tokens]`, `archive`, `guard explain`, `lock release --stale`, `plan amend`, `events [tail\|list]` |
@@ -66,6 +76,90 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 Built-in checks can be written as `aieos <args>` in shared config (for example `aieos scan secrets --fail-on-findings`).
 They resolve to each developer's installed copy at run time.
+
+## Autopilot (1.8)
+
+Autopilot replaces per-plan approvals and in-run prompts with one envelope the developer approves once. Without an
+approved envelope, nothing changes from 1.7.
+
+### The envelope
+
+`/ai-eos:setup` runs `aieos autopilot propose`, which derives the envelope from the survey and the shards and writes
+it to `engineering/ai-eos.config.json → autopilot`, under `proposed_from: <analysis sha>`:
+
+| Field | Meaning | Proposed from |
+|---|---|---|
+| `allowed_paths` | Globs a plan's `files_owned` must stay inside (`src/**`, `tests/**`) | the source and test modules the survey and shards found |
+| `forbidden_paths` | Globs no plan may touch: CI and infra (`.github/**`, `infra/**`, `deploy/**`, `terraform/**`, `k8s/**`, `Dockerfile*`), migrations, lockfiles edited only through the package manager, vendored and generated code | the survey's CI, deployment, data and generated-code sections |
+| `enabled` | `false` switches autopilot off without removing the envelope (1.7 behaviour) | `true` |
+| `p2.allow`, `p2.ecosystems` | P2 kinds allowed inside the envelope (`dependency_add`) and the ecosystems it applies to (`npm`, `pypi`, …) | `aieos detect` and the survey |
+| `p2.dependency_allowlist` | Package name patterns (globs) that may be added without parking; starts empty | (empty) |
+| `max_tasks`, `max_estimate_minutes` | Plan size and the rolling estimate a plan may reach (about 12 tasks / 180 minutes for a small repository, 25 / 360 for a large one) | shard file counts |
+| `recovery` | `{ auto_reopen: 1, auto_replan: 1 }`: budgets autopilot may use after the attempt limit | default |
+| `commit` | Commit after a passing gate (`true`); never push | default |
+| `questions.ask` | Question categories that still reach the developer, through the inbox: `security`, `data_loss`, `scope_conflict` | default |
+| `summary` | One line per rule: why it is there and the evidence (file or survey section) | the analysis |
+
+Re-running `/ai-eos:setup` re-proposes the envelope and shows the diff. Review it in the config; you may narrow or
+widen it by hand.
+
+### Approval
+
+`/ai-eos:decide approve autopilot`, typed by you, is recorded by the prompt hook and bound to the canonical JSON of
+the `autopilot` block (without `proposed_from` and `summary`). Any change to the block voids it. There is no CLI path
+to the approval and the hook acts only on typed input, so the model cannot record one. `aieos autopilot status`
+reports `valid`, `invalid` with the reason (for example "the block changed since the approval"), or `absent`; the
+live view status line shows `autopilot ✓` or `autopilot ✗`.
+
+### What a valid policy changes
+
+- **Plans.** `plan check --submit` evaluates the plan against the envelope: its task count and rolling estimate are
+  within the limits; every `files_owned` glob is inside `allowed_paths` and overlaps no `forbidden_paths`; its P2
+  kinds are allowed; it deletes only owned files; it touches no governance file; it has no open question in a
+  `questions.ask` category. Inside → a plan approval with source `autopilot`, hash-bound to the plan like yours, and
+  `READY`. Outside → inbox item `D-NNN` (kind `plan`) with the reasons.
+- **Guard asks.** Every ask carries a tag. Inside the envelope (`off_plan` inside `allowed_paths`, `removal` of owned
+  files, `p2:dependency_add` matching the allowlist in an allowed ecosystem) → allowed. Never-list → unchanged.
+  Anything else → **parked**: the call is denied with "parked as D-NNN: <reason>", the item goes to the inbox, and the
+  subagent reports `blocked` with that ID.
+- **Questions.** `/ai-eos:go` analyses with `--no-questions`: every question gets a recorded default, except those in
+  `questions.ask`, which park the plan.
+- **Recovery budgets.** At the attempt limit the engine grants `auto_reopen` new budgets (strongest model, recorded as
+  `autopilot`); then `auto_replan` lets the orchestrator re-plan only that task (split or narrow it) and re-submit it
+  through the envelope. After that the item is `BLOCKED` and parked.
+
+### The never-list
+
+Hard-coded, not configurable: secrets, engine records and policy files, governance files, `git push`, history
+rewrites, deploy, release approval, risk acceptance, unblock, writes outside the project or into sibling worktrees,
+and unresolvable targets. Autopilot never allows or decides any of them; they behave exactly as in 1.7. See
+[governance](governance.md#autopilot).
+
+### The inbox
+
+`engineering/.ai-eos/inbox.json`, read with `aieos inbox [--json]`, `/ai-eos:status` or the live view (`🛎 2
+decisions`). Each item is `{ id, kind, summary, detail, options[], recommended, blocks[], created_at, status, answer }`.
+The scheduler skips only the tasks an open item blocks; the rest keep running. An answer releases its work: a plan
+approval, a one-shot allow for the exact command or path, a question answer written to `requirements.md`, a reopen or
+an unblock. `/ai-eos:go` ends every turn with one report listing the open items and the exact line to type.
+
+### `/ai-eos:decide` grammar
+
+| Typed | Effect |
+|---|---|
+| `/ai-eos:decide D-NNN <option> [D-NNN <option> …]` | answers inbox items with one of their `options[]`: `allow`/`deny` (a parked call), `approve`/`reject` (a plan), `reopen`/`leave` (recovery), `unblock`/`leave`, or free text (a question) |
+| `/ai-eos:decide approve autopilot` | approves the current `autopilot` block |
+| `/ai-eos:decide approve plan` | approves the current plan (needed only without a valid policy, or instead of a parked plan item) |
+| `/ai-eos:decide approve release` | approves the prepared release |
+| `/ai-eos:decide accept F-NNN <reason>` | accepts a finding as a known risk |
+| `/ai-eos:decide reopen REC-NNN <reason>` | new attempt budget for a blocked recovery item |
+| `/ai-eos:decide unblock RECOVERING\|PLANNING\|ANALYZING <reason>` | leaves `BLOCKED` |
+
+### Prompts that still happen
+
+`aieos report prompts [--json]` groups `engineering/.ai-eos/prompts.jsonl` by tool, command and tag and suggests
+Claude Code allow rules for the read-only ones. `aieos config install-settings --auto --apply-suggested` writes those
+rules into your settings, only when you run it.
 
 ## Parallel execution (1.6)
 
@@ -117,7 +211,7 @@ mandatory check with no lock held, so a regression between tasks cannot slip thr
 (the merge-base diff plus untracked files, matched against ownership and the report's `files_created`/
 `files_modified`) were never reviewed for that kind or changed since their last review, and changed files no task owns:
 `{ pending: [{ task_id, agent, files, reason: "never reviewed" | "changed since review" }], unowned: [path] }`.
-`review status` prints `{ verified, reviewed, pending, unowned, pending_tasks }`. During `/ai-eos:run` and `/ai-eos:ship`, after about three VERIFIED
+`review status` prints `{ verified, reviewed, pending, unowned, pending_tasks }`. During a run (`/ai-eos:go`), after about three VERIFIED
 tasks the orchestrator dispatches `code-reviewer` (`REVIEW-NNN`, `--kind code`) and `security-engineer` (`SEC-NNN`,
 `--kind security`) in the background on their lists, one slot each, then
 `aieos review mark <TASK...> --kind code|security --reviewer …` records `engineering/.ai-eos/review.json`
@@ -130,7 +224,7 @@ subagents; `review mark` is denied to them. `archive` keeps `review.json` in the
 **Analysis fan-out.** `aieos analyze shards [--max N] --json` splits the tracked source tree (`git ls-files`, else a
 walk; `engineering/` and build-artifact directories excluded) into at most N shards of similar file counts by top-level
 directory, splitting a dominant directory one level deeper: `{ files, shards: [{ id: "S1", globs, files }] }`.
-Default N = min(`max_parallel_agents` − 2, ceil(files / 300)), at least 1. `/ai-eos:analyze` dispatches one
+Default N = min(`max_parallel_agents` − 2, ceil(files / 300)), at least 1. `/ai-eos:setup` and the analysis of `/ai-eos:go` dispatch one
 `repository-analyst` per shard (`REPO-NNN`, consecutive) in the same message as the requirement and architecture
 analysts; each writes only its fragment `engineering/.ai-eos/analysis/<TASK_ID>.md` (policy-enforced). `aieos analyze
 merge` replaces the region between `<!-- ai-eos:survey:start -->` and `<!-- ai-eos:survey:end -->` in
@@ -150,16 +244,16 @@ already there, refuses duplicate task IDs (listed) and `depends_on` that resolve
 prints its result (errors, overlaps, parallelism, estimate). The orchestrator fixes cross-group seams and overlaps,
 then `plan check --submit`. Small plans are written by the orchestrator directly.
 
-**Overlapping stages.** `/ai-eos:ship` starts the final reviewers in the background and runs the mandatory
+**Overlapping stages.** `/ai-eos:go` (its ship stage) starts the final reviewers in the background and runs the mandatory
 `check run-many` at the same time (reviewers write no code); corrections after their findings are re-checked with
-`--if-stale`. `/ai-eos:verify` starts the `qa-engineer` coverage review in the background before the checks.
+`--if-stale`. The verify stage starts the `qa-engineer` coverage review in the background before the checks.
 `/ai-eos:release` runs the documentation check while `release-engineer` writes the notes.
 
 **Concurrency report.** The SubagentStart and SubagentStop hooks append `agent` events for AI-EOS agents (never
 blocking). `aieos report timing` adds a **Concurrency per stage** table: wall time, agent-busy time, average and peak
 agents running, and orchestrator-only time (stage time with no agent running). A stage that dispatched agents but
 averaged below 1.5 running, or spent more than 50 % orchestrator-only, is flagged `serial`. JSON: `concurrency: {
-STAGE: { wall_ms, agent_ms, avg, peak, solo_ms, flag } }`. `/ai-eos:ship` and `/ai-eos:status --timing` explain
+STAGE: { wall_ms, agent_ms, avg, peak, solo_ms, flag } }`. `/ai-eos:go` and `/ai-eos:status --timing` explain
 each `serial` stage and how to widen it.
 
 **Recovery in parallel.** Failures owned by different tasks with disjoint ownership are corrected at once (one
@@ -197,7 +291,7 @@ task `validation[]`) say what a check covers and how to run part of it:
 **How the workflow uses it.** Planning declares `paths` for every check, and `scoped_command` where the runner takes
 file arguments (engineering-planning, test-strategy). During a run each task is verified with
 `check run <CHK> --files <its test files>` when a scoped command exists, otherwise with `check run-many … --if-stale`.
-Integration and `/ai-eos:verify` run `check affected --since-pass` to see what must re-run, then
+Integration and the verify stage run `check affected --since-pass` to see what must re-run, then
 `check run-many … --if-stale`, which re-runs the affected checks with their full command and reuses path-fresh PASSes.
 
 **Getting `paths` right.** Too narrow, and a PASS is reused after a change it should have caught; include every source
@@ -215,7 +309,7 @@ give each its own git worktree with its own `engineering/` workflow:
    architecture, risks) when the base does not carry them, registers the worktree in the main checkout's
    `engineering/.ai-eos/worktrees.json` (git-ignored) and prints the path and the command to start a session there.
 2. Open a Claude Code session in the printed path (`cd <path> && claude`) and run the normal workflow there:
-   `/ai-eos:analyze <request>`, `/ai-eos:plan`, `/ai-eos:plan approve`, `/ai-eos:ship`. Approvals, locks, evidence and
+   `/ai-eos:go <request>` (approve the envelope there first if `aieos autopilot status` is not valid). Approvals, locks, evidence and
    agents belong to that worktree alone.
 3. `aieos worktree list [--json]` from the main checkout shows every registered worktree: branch, workflow state,
    progress percent, `eta_ms` and path. It reads each worktree's `state.json` read-only and marks a vanished one
@@ -270,8 +364,8 @@ its ID the way implementation agents are bound to their locks:
    the first one's fragment.
 4. The reservation is released when the agent stops (SubagentStop) and cleared by `aieos archive`.
 
-`tasks dispatch` is unchanged: implementation tasks still get locks. `/ai-eos:analyze`, `/ai-eos:plan`,
-`/ai-eos:review`, `/ai-eos:verify`, `/ai-eos:run` and `/ai-eos:ship` reserve their ad-hoc IDs before each dispatch.
+`tasks dispatch` is unchanged: implementation tasks still get locks. `/ai-eos:setup` and every stage of
+`/ai-eos:go` (analyze, plan, run, review, verify, ship) reserve their ad-hoc IDs before each dispatch.
 
 ## Writing good requirements and plans
 
@@ -339,6 +433,8 @@ written by `scripts/lib/events.mjs` under the workspace lock, never throws, rota
 | `review` | `task_ids, reviewer, kind` (an incremental review recorded by `review mark`) |
 | `agent` | `action: start \| stop, agent_type, agent_id`, plus `task_id` on stop (SubagentStart/SubagentStop hooks; feeds the concurrency table) |
 | `reservation` | `id, action: reserved \| bound \| released, agent_type, agent_id` (an ad-hoc reservation, since 1.7) |
+| `inbox_open` | `id, kind, summary, blocks` (a decision parked in the inbox, since 1.8) |
+| `inbox_answer` | `id, kind, option, by` (the developer's `/ai-eos:decide D-NNN <option>`, since 1.8) |
 | `usage` | `scope: workflow \| agent \| task \| phase, id, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd, model` |
 
 `aieos events tail` prints the last events; `aieos events list --type check --json` filters. The same log feeds

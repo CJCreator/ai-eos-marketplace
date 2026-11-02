@@ -96,10 +96,12 @@ export function parallelism(plan, waves = []) {
  * Tasks to dispatch now, from any wave. Candidates are ready tasks (dependencies VERIFIED, not locked)
  * sorted by critical-path rank (descending), then priority, then ID. A candidate is skipped when its
  * files_owned may overlap a running lock or a task already picked. The pick stops at free_slots
- * (max_parallel_agents minus running locks) and at `max` when given.
- * Returns { dispatchable, ready, blocked_by_overlap: [{task_id, conflicts_with}], free_slots, rank, critical_path }.
+ * (max_parallel_agents minus running locks) and at `max` when given. A task held back by an open inbox
+ * item (`parked`: { task_id: [D-NNN…] }, from inbox.parkedTasks) is skipped and reported; other tasks run.
+ * Returns { dispatchable, ready, blocked_by_overlap: [{task_id, conflicts_with}], parked: [{task_id, items}],
+ * free_slots, rank, critical_path }.
  */
-export function selectDispatchable({ plan, state, locks, config, max } = {}) {
+export function selectDispatchable({ plan, state, locks, config, max, parked = null } = {}) {
   const running = locks?.locks || [];
   const ready = readyTasks(plan, state, { locks: running });
   const freeSlots = Math.max(0, (config?.max_parallel_agents ?? 1) - running.length);
@@ -110,7 +112,12 @@ export function selectDispatchable({ plan, state, locks, config, max } = {}) {
     || priorityOf(byId.get(a)) - priorityOf(byId.get(b)) || a.localeCompare(b));
   const picked = [];
   const blocked = [];
+  const held = [];
   for (const id of candidates) {
+    if (parked && Array.isArray(parked[id]) && parked[id].length) {
+      held.push({ task_id: id, items: [...parked[id]] });
+      continue;
+    }
     const owned = byId.get(id)?.files_owned || [];
     const conflicts = [
       ...running.filter((l) => anyOverlap(l.files_owned || [], owned, ANCHORED)).map((l) => l.task_id),
@@ -122,5 +129,5 @@ export function selectDispatchable({ plan, state, locks, config, max } = {}) {
     }
     if (picked.length < limit) picked.push(id);
   }
-  return { dispatchable: picked, ready, blocked_by_overlap: blocked, free_slots: freeSlots, rank: cp.rank, critical_path: cp.path };
+  return { dispatchable: picked, ready, blocked_by_overlap: blocked, parked: held, free_slots: freeSlots, rank: cp.rank, critical_path: cp.path };
 }

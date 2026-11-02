@@ -2,9 +2,9 @@
 // state file's progress for a cold start. Everything goes through `$.fs`; nothing here throws.
 import type { EngineInterface } from 'claude-code'
 import {
-  CONFIG_FILE, DEFAULT_LIVE_CONFIG, DEFAULT_MAX_PARALLEL_AGENTS, DEFAULT_OVERDUE_FACTOR, EVENTS_FILE, STATE_FILE, WORKSPACE_DIR, WORKTREE_POINTER_FILE, WORKTREES_FILE,
+  APPROVALS_FILE, AUTOPILOT_STATUS_FILE, AUTOPILOT_UNHASHED_KEYS, CONFIG_FILE, DEFAULT_LIVE_CONFIG, INBOX_FILE, DEFAULT_MAX_PARALLEL_AGENTS, DEFAULT_OVERDUE_FACTOR, EVENTS_FILE, STATE_FILE, WORKSPACE_DIR, WORKTREE_POINTER_FILE, WORKTREES_FILE,
 } from './contract'
-import type { FeatureRow, LiveConfig, LogEvent } from './contract'
+import type { FeatureRow, InboxRow, LiveConfig, LogEvent } from './contract'
 
 /** The reader needs only `$.fs`; typed structurally so tests can hand it a stub. */
 export type Reader = { fs: Pick<EngineInterface['fs'], 'read' | 'exists'> }
@@ -190,5 +190,84 @@ export async function readFeatures($: Reader): Promise<FeatureRow[]> {
     return rows
   } catch {
     return []
+  }
+}
+
+/** The open items of an inbox.json value, oldest first; anything malformed is left out. */
+export function openInboxItems(value: unknown): InboxRow[] {
+  const items = rec(value)?.items
+  if (!Array.isArray(items)) return []
+  const rows: InboxRow[] = []
+  for (const raw of items) {
+    const it = rec(raw)
+    if (!it || typeof it.id !== 'string' || (it.status !== undefined && it.status !== 'open')) continue
+    const options = Array.isArray(it.options)
+      ? it.options.map(o => (typeof o === 'string' ? o : typeof rec(o)?.id === 'string' ? String(rec(o)?.id) : null)).filter((o): o is string => o !== null)
+      : []
+    rows.push({
+      id: it.id,
+      kind: typeof it.kind === 'string' ? it.kind : 'decision',
+      summary: typeof it.summary === 'string' ? it.summary : '',
+      options,
+      recommended: typeof it.recommended === 'string' ? it.recommended : null,
+      created_at: typeof it.created_at === 'string' ? it.created_at : null,
+    })
+  }
+  return rows
+}
+
+/** The open decisions of engineering/.ai-eos/inbox.json; a missing or unreadable file is an empty inbox. */
+export async function readInbox($: Reader): Promise<InboxRow[]> {
+  return openInboxItems(await readJsonFile($, INBOX_FILE))
+}
+
+/** JSON with every object's keys sorted and no whitespace: the form the policy approval hashes. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(v => canonicalJson(v === undefined ? null : v)).join(',')}]`
+  if (value && typeof value === 'object') {
+    const o = value as Record<string, unknown>
+    return `{${Object.keys(o).filter(k => o[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/** The `autopilot` block without the keys the approval does not cover. */
+export function hashedPolicy(policy: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(policy)) if (!AUTOPILOT_UNHASHED_KEYS.includes(k)) out[k] = v
+  return out
+}
+
+export type Sha256 = (text: string) => Promise<string>
+
+/** SHA-256 hex through the environment's crypto.subtle. */
+export const sha256Hex: Sha256 = async (text) => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Whether the autopilot policy is approved and still valid: null when the config has no `autopilot`
+ * block (or `enabled: false`), true when the latest active `autopilot` approval's hash matches the
+ * block's canonical JSON, false otherwise. When the hash cannot be computed here, the `valid` flag of
+ * autopilot-status.json (written by `aieos autopilot status`) stands in.
+ */
+export async function readAutopilot($: Reader, hash: Sha256 = sha256Hex): Promise<boolean | null> {
+  const config = rec(await readJsonFile($, CONFIG_FILE))
+  const policy = rec(config?.autopilot)
+  if (!policy || policy.enabled === false) return null
+  const approvals = rec(await readJsonFile($, APPROVALS_FILE))?.approvals
+  const list = Array.isArray(approvals) ? approvals.map(rec) : []
+  let approval: Record<string, unknown> | null = null
+  for (let i = list.length - 1; i >= 0; i--) {
+    const a = list[i]
+    if (a && a.type === 'autopilot' && a.status === 'active') { approval = a; break }
+  }
+  if (!approval || typeof approval.artifact_sha256 !== 'string') return false
+  try {
+    return (await hash(canonicalJson(hashedPolicy(policy)))) === approval.artifact_sha256
+  } catch {
+    const status = rec(await readJsonFile($, AUTOPILOT_STATUS_FILE))
+    return status?.valid === true
   }
 }

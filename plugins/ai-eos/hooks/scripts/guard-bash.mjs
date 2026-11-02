@@ -3,7 +3,7 @@
 // implementation agents, or an ad-hoc reservation in adhoc.json for analysts, planners and reviewers).
 // The evaluation itself lives in scripts/lib/guardctx.mjs, shared with `aieos guard explain`.
 import { adhocAgentFor, bindReservation, loadReservations } from '../../scripts/lib/adhoc.mjs';
-import { applyConcernPolicy, explainCommand } from '../../scripts/lib/guardctx.mjs';
+import { applyAutopilot, applyConcernPolicy, explainCommand, logGuardPrompt } from '../../scripts/lib/guardctx.mjs';
 import { emit, hookRoot, preToolDecision, runHook } from '../../scripts/lib/hookio.mjs';
 import { bindAgent } from '../../scripts/lib/locks.mjs';
 import { actorOf } from '../../scripts/lib/policy.mjs';
@@ -28,13 +28,17 @@ runHook('guard-bash', async (input) => {
     }
     if (!bound.ok) return preToolDecision('deny', `AI-EOS guard: claim refused: ${bound.reason}`);
   }
-  const result = applyConcernPolicy(evaluated, { config: context.config, permissionMode: input.permission_mode });
+  // Autopilot (valid approved policy only): asks inside the envelope are allowed, never-list asks stay,
+  // any other ask is parked in the inbox and denied. Without a policy this returns `evaluated` unchanged.
+  const routed = applyAutopilot(root, evaluated, { context, actor, toolName: input.tool_name || 'Bash', key: `command:${command.trim()}`, subject: `\`${command.trim().slice(0, 160)}\`` });
+  const result = applyConcernPolicy(routed, { config: context.config, permissionMode: input.permission_mode });
   if (result.deferredToClassifier) {
     // guards.concerns = "classifier" in auto mode: no decision, so Claude Code's classifier reviews
     // the call; the guard's reason reaches the model as context.
     emit({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `AI-EOS guard note (left to the auto-mode classifier): ${result.reasons.join(' ')}` } });
     return;
   }
+  logGuardPrompt(root, { result, tool: input.tool_name || 'Bash', command, actor });
   if (result.decision === 'deny' || result.decision === 'ask') {
     return preToolDecision(result.decision, `AI-EOS guard: ${result.reasons.join(' ')}`);
   }

@@ -10,12 +10,12 @@ import type { EngineInterface, Register } from 'claude-code'
 import { registerBand } from './live/band'
 import { placeCards, registerCards } from './live/cards'
 import { PANE_ID, PANE_TITLE, USAGE_FILE } from './live/contract'
-import type { Board, FeatureRow, WorkflowState } from './live/contract'
+import type { Board, FeatureRow, InboxRow, WorkflowState } from './live/contract'
 import { fmtEta } from './live/format'
-import { applyEvents, attention, mergeAgentStatus, overdueTasks, runningCount, withSlots } from './live/model'
+import { applyEvents, attention, autopilotText, mergeAgentStatus, openDecisions, overdueTasks, runningCount, withSlots } from './live/model'
 import { tickMs, wantsTimer } from './live/motion'
 import { registerPane } from './live/pane'
-import { hasWorkspace, readFeatures, readLiveConfig, readNewEvents, readProgressFromState } from './live/reader'
+import { hasWorkspace, readAutopilot, readFeatures, readInbox, readLiveConfig, readNewEvents, readProgressFromState } from './live/reader'
 import {
   BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, INITIAL_PANE_CLOSED, INITIAL_USAGE, MOTION_SHAPE, PANE_SHAPE, USAGE_SHAPE, getConfig, setConfig,
 } from './live/state'
@@ -49,6 +49,8 @@ let lastUsageText = ''
 let lastWorkspaceCheckAt = 0
 let lastFeaturesAt = 0
 let features: FeatureRow[] = []
+let inboxKey = ''
+let autopilot: boolean | null = null
 let notifiedPromptSince: number | null = null
 let lastNotifiedState: WorkflowState | null = null
 const logged = new Set<string>()
@@ -69,6 +71,10 @@ export function statusLine(b: Board, now = b.updated_at): string {
   const overdue = overdueTasks(b, now, getConfig().overdue_factor).length
   if (overdue > 0) parts.push(`${overdue} overdue`)
   if (b.prompt) parts.push('1 prompt waiting')
+  const decisions = openDecisions(b)
+  if (decisions > 0) parts.push(`🛎 ${decisions} decision${decisions === 1 ? '' : 's'}`)
+  const pilot = autopilotText(b)
+  if (pilot !== null) parts.push(pilot)
   return parts.join(' · ')
 }
 
@@ -169,12 +175,22 @@ async function refresh($: Dollar): Promise<void> {
     }
     b = withSlots(b, getConfig().max_parallel_agents)
 
-    // Other worktrees' workflows (plan Q2): a few small reads, so every FEATURES_MS rather than every refresh.
-    if (now - lastFeaturesAt >= FEATURES_MS) {
+    // The inbox is one small file: read on every refresh, so an answered or new decision shows at once.
+    const inbox: InboxRow[] = await readInbox($)
+    const nextInboxKey = JSON.stringify(inbox)
+    const inboxChanged = nextInboxKey !== inboxKey
+    inboxKey = nextInboxKey
+
+    // Other worktrees' workflows (plan Q2) and the autopilot policy (config + approvals + a hash): a few
+    // small reads, so every FEATURES_MS rather than every refresh, or at once when the inbox changed.
+    if (now - lastFeaturesAt >= FEATURES_MS || inboxChanged) {
       lastFeaturesAt = now
       features = await readFeatures($)
+      autopilot = await readAutopilot($)
     }
     if (JSON.stringify(b.features ?? []) !== JSON.stringify(features)) b = { ...b, features }
+    if (JSON.stringify(b.inbox ?? []) !== nextInboxKey) b = { ...b, inbox }
+    if ((b.autopilot ?? null) !== autopilot) b = { ...b, autopilot }
 
     try {
       const usage = await $.session.usage()
@@ -267,7 +283,7 @@ export const register: Register = (on) => {
   on('command.run', { command: COMMAND }, async ($, e) => {
     const action = (e.args ?? '').trim().split(/\s+/)[0]?.toLowerCase() || 'toggle'
     const b = await read($, board)
-    if (action === 'status') return { text: b.has_workspace ? statusLine(b) : 'No AI-EOS workspace here. Run /ai-eos:analyze.' }
+    if (action === 'status') return { text: b.has_workspace ? statusLine(b) : 'No AI-EOS workspace here. Run /ai-eos:setup.' }
     if (action === 'close' || (action === 'toggle' && paneOpen)) {
       await closePane($)
       return { text: 'AI-EOS live view closed.' }
@@ -290,7 +306,12 @@ export const register: Register = (on) => {
   }).catch(($, e, next) => next(e))
 
   on('turn.start', ($, e, next) => {
-    if (e.agentId === undefined) isWorking = true
+    if (e.agentId === undefined) {
+      isWorking = true
+      // A typed /ai-eos:decide has just changed the inbox or the approvals: show it now.
+      lastFeaturesAt = 0
+      safeRefresh($)
+    }
     return next(e)
   })
 

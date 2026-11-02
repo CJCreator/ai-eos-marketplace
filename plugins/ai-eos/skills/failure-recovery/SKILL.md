@@ -54,7 +54,7 @@ attempt. Re-run it after the listed tasks report; only a FAIL that repeats witho
    - Overlapping ownership, or one root cause behind several tasks' failures → one at a time, the root cause first.
 9. **Escalate.** The last allowed failure marks the item, its tasks and the workflow **BLOCKED** automatically.
    Stop. Report the evidence IDs, root-cause notes and what was tried. Only the developer can reopen
-   (they type `/ai-eos:verify reopen REC-NNN <reason>`) or unblock (`/ai-eos:verify unblock RECOVERING <reason>`).
+   (they type `/ai-eos:decide reopen REC-NNN <reason>`) or unblock (`/ai-eos:decide unblock RECOVERING <reason>`).
 
 ## Rules and constraints
 

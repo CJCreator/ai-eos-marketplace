@@ -4,7 +4,7 @@
 import type { Board, LiveConfig, TaskState, Usage } from '../../types'
 
 export type {
-  AgentUsage, Board, FeatureRow, LiveConfig, LogEvent, Milestone, Motion, PromptWaiting, RecoveryRow, TaskRow, TaskState, Usage, WorkflowState,
+  AgentUsage, Board, FeatureRow, InboxRow, LiveConfig, LogEvent, Milestone, Motion, PromptWaiting, RecoveryRow, TaskRow, TaskState, Usage, WorkflowState,
 } from '../../types'
 
 export const EMPTY_USAGE: Usage = {
@@ -51,6 +51,13 @@ export const CONFIG_FILE = 'engineering/ai-eos.config.json'
 /** The main checkout's worktree registry and, in a worktree, its pointer to the main checkout (both from scripts/lib/worktree.mjs). */
 export const WORKTREES_FILE = `${WORKSPACE_DIR}/worktrees.json`
 export const WORKTREE_POINTER_FILE = `${WORKSPACE_DIR}/worktree.json`
+/** Decisions waiting on the person (scripts/lib/inbox.mjs) and the approvals the autopilot policy is checked against. */
+export const INBOX_FILE = `${WORKSPACE_DIR}/inbox.json`
+export const APPROVALS_FILE = `${WORKSPACE_DIR}/approvals.json`
+/** Written by `aieos autopilot status` ({ valid }); read only when the module cannot hash the policy itself. */
+export const AUTOPILOT_STATUS_FILE = `${WORKSPACE_DIR}/autopilot-status.json`
+/** Keys of `config.autopilot` the policy approval does not cover (mirrored from scripts/lib/autopilot.mjs). */
+export const AUTOPILOT_UNHASHED_KEYS = ['proposed_from', 'summary']
 
 /** Glyphs by task state, the same in every drawing so the person learns them once. */
 export const STATE_GLYPH: Record<TaskState, string> = {

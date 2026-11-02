@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ai-eos/approval.schema.json",
   "title": "AI-EOS approvals (engineering/.ai-eos/approvals.json)",
-  "description": "Written only by the UserPromptExpansion hook (human-typed /ai-eos:plan approve, /ai-eos:release approve) or the human-only CLI. Write-protected against agents.",
+  "description": "Written only by the UserPromptExpansion hook (human-typed /ai-eos:decide approve plan|release|autopilot and the deprecated aliases) or the human-only CLI. Write-protected against agents.",
   "type": "object",
   "required": ["approvals", "last_attempt"],
   "additionalProperties": false,
@@ -15,12 +15,13 @@
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string", "pattern": "^APR-[0-9]{3,}$" },
-          "type": { "enum": ["plan", "release"] },
+          "type": { "enum": ["plan", "release", "autopilot"] },
           "artifact_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "approver": { "type": "string", "minLength": 1 },
           "approved_at": { "type": "string", "format": "date-time" },
           "session_id": { "type": ["string", "null"] },
-          "source": { "enum": ["UserPromptExpansion", "human-cli"] },
+          "source": { "description": "UserPromptExpansion: typed by the developer. autopilot: a plan inside the approved autopilot envelope (policy_id names that policy approval).", "enum": ["UserPromptExpansion", "human-cli", "autopilot"] },
+          "policy_id": { "type": "string", "pattern": "^APR-[0-9]{3,}$" },
           "status": { "enum": ["active", "superseded", "revoked"] },
           "version": { "type": ["string", "null"] },
           "note": { "type": "string" }
@@ -36,7 +37,7 @@
           "additionalProperties": false,
           "properties": {
             "at": { "type": "string", "format": "date-time" },
-            "type": { "enum": ["plan", "release"] },
+            "type": { "enum": ["plan", "release", "autopilot"] },
             "ok": { "type": "boolean" },
             "reason": { "type": "string" }
           }

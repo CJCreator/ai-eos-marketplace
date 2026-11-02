@@ -2,10 +2,13 @@
 name: analyze
 description: AI-EOS Stages 0–1. Analyze requirements and the existing repository with the requirement, repository and architecture analysts (one repository analyst per shard of a large repository, one requirement analyst per source document), producing evidence-based requirements.md, repo-analysis.md, architecture.md and risks.md.
 argument-hint: "[request text | path/to/spec.md] [--repo-only | --requirements-only] [--no-questions]"
-disable-model-invocation: true
+user-invocable: false
 ---
 
-# /ai-eos:analyze
+# AI-EOS analyze (internal procedure)
+
+Loaded by `/ai-eos:go` with the Skill tool (`ai-eos:analyze`); the developer no longer types it. When it finishes, return
+to `/ai-eos:go` and continue with its next section.
 
 You are the **AI-EOS orchestrator** in the main session. Coordinate; do not hand orchestration to a subagent.
 `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"` (run from the project root).
@@ -22,16 +25,18 @@ Arguments: `$ARGUMENTS`
      `engineering/archive/<workflow_id>/`, requirements it verified become `implemented`, and the workspace resets;
      requirements, repo analysis, architecture, risks, decisions and the config with its checks are kept), then
      `AIEOS state set ANALYZING --reason "<request summary>"`. To change the finished feature instead of starting a
-     new one, the developer runs `/ai-eos:plan` (a re-plan of the same workflow).
+     new one, re-plan it instead (the `ai-eos:plan` procedure from `COMPLETED`).
    - From `READY`, `IN_PROGRESS`, `INTEGRATING`, `VERIFYING` or `RECOVERING`: re-analysis changes an approved plan.
-     Confirm with the developer (AskUserQuestion) and check that `AIEOS lock list` shows no running tasks. Then
+     `/ai-eos:go` never starts a new request here (it stops and offers `--worktree`). For a re-analysis of the same
+     feature, confirm with the developer (AskUserQuestion; under a valid autopilot policy, report and stop instead) and check that `AIEOS lock list` shows no running tasks. Then
      `AIEOS state set AWAITING_APPROVAL --reason "re-analysis requested"` followed by `state set ANALYZING`.
      If the request is a **different feature** to build while this one continues, offer a worktree instead (one of
      the AskUserQuestion options): `AIEOS worktree new <name>` creates a sibling checkout on branch `ai-eos/<name>`
      with its own workspace and prints its path; the developer opens a Claude Code session there
-     (`cd <path> && claude`) and runs `/ai-eos:analyze <request>` in it. Stop here in that case (see the developer
+     (`cd <path> && claude`) and runs `/ai-eos:go <request>` in it (`/ai-eos:go --worktree <name> <request>` does
+     both steps). Stop here in that case (see the developer
      guide, Worktrees).
-   - From `BLOCKED`/`FAILED`: stop. The developer types `/ai-eos:verify unblock ANALYZING <reason>`.
+   - From `BLOCKED`/`FAILED`: stop. The developer types `/ai-eos:decide unblock ANALYZING <reason>`.
 4. `AIEOS detect`. It records stack hints and candidate checks in `repo-analysis.md`.
 
 ## 2. Determine the requirement source
@@ -95,7 +100,12 @@ reservation (the ID is already reserved) means another agent holds it: take the 
    data model, security, a conflict between sources): at most 4 per round (AskUserQuestion, recommended option
    first). Every other question goes to `requirements.md` → Open questions with a recommended default, and the work
    continues with that default. With `--no-questions`, or when the request says to proceed without questions, record
-   all of them with defaults and ask nothing. Record answers in `requirements.md` and update affected requirements.
+   all of them with defaults and ask nothing. **Under a valid autopilot policy** (`AIEOS autopilot status`) never use
+   AskUserQuestion: a question in one of `autopilot.questions.ask` (`security`, `data_loss`, `scope_conflict`)
+   stays `open` in Open questions with a recommended answer and is parked with
+   `AIEOS inbox park --kind question --category <c> --summary "<question>" --options <a,b> --recommended <a>`
+   (an inbox item `D-NNN`; the envelope check keeps the plan parked until it is answered); every other question is
+   recorded with its default. Record answers in `requirements.md` and update affected requirements.
    Set `Status | approved` only for requirements the developer confirmed; anything out of scope or unresolved becomes
    `deferred` with their agreement. **Never fill gaps with invented requirements.**
 5. You own `engineering/risks.md`: add significant risks from all reports (stable `RISK-NNN`).
@@ -105,4 +115,4 @@ reservation (the ID is already reserved) means another agent holds it: take the 
 1. `AIEOS state set PLANNING --reason "analysis complete"`, then `AIEOS state get`.
 2. Report to the developer: requirement count by priority and status, status classification counts
    (COMPLETE/PARTIAL/MISSING/UNVERIFIED), top risks, open questions, detected stack and candidate checks.
-3. Next step: `/ai-eos:plan`.
+3. Return to `/ai-eos:go`, which continues with the plan (`ai-eos:plan`).

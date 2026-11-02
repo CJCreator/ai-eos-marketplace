@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Reviews actual diffs for correctness against acceptance criteria, edge cases, error handling, conventions, maintainability, architectural consistency, contract compatibility, performance and regression risk, producing severity-rated, line-referenced findings. Used by the code-reviewer agent and /ai-eos:review (Stage 4).
+description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Reviews actual diffs for correctness against acceptance criteria, edge cases, error handling, conventions, maintainability, architectural consistency, contract compatibility, performance and regression risk, producing severity-rated, line-referenced findings. Used by the code-reviewer agent and the review stage of /ai-eos:go (Stage 4).
 user-invocable: false
 ---
 

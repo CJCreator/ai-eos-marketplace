@@ -4,12 +4,12 @@ This page covers two things: releasing **your project** with AI-EOS, and releasi
 
 ## Releasing a project with AI-EOS
 
-1. Finish verification: `/ai-eos:verify` until the gate reports `COMPLETED`.
+1. Finish verification: `/ai-eos:go` until the gate reports `COMPLETED`.
 2. Include version files and `CHANGELOG.md` in the plan as a `release-engineer` task, so the bump is verified with
    everything else (a later bump would make evidence stale).
 3. `/ai-eos:release <version>`: readiness gate, release notes (changes by requirement with evidence IDs, known issues,
    security findings, deployment checklist, rollback plan, post-deploy validation). Release → `AWAITING_APPROVAL`.
-4. Review `engineering/release-notes.md`, then type `/ai-eos:release approve`. Editing the notes afterwards
+4. Review `engineering/release-notes.md`, then type `/ai-eos:decide approve release`. Editing the notes afterwards
    invalidates the approval.
 5. `/ai-eos:release deploy` runs `deploy.commands` from `ai-eos.config.json`. The guard asks you to confirm the exact
    command. Without an approval, deploy/publish/infra commands are denied.

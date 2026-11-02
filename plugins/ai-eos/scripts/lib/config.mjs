@@ -1,5 +1,5 @@
 // Project configuration: engineering/ai-eos.config.json merged over safe defaults.
-import { readJson } from './io.mjs';
+import { readJson, sha256Text } from './io.mjs';
 import { MODEL_DEFAULTS } from './models.mjs';
 import { workspace } from './paths.mjs';
 import { validateWith } from './schema.mjs';
@@ -65,7 +65,43 @@ export const DEFAULTS = Object.freeze({
   // motion: full | reduced (no tweens or marquee) | off (static redraw on change). cards: all |
   // milestones (dispatch, verified, failed, blocked, completed) | off. budget_usd is informational.
   live: { enabled: true, auto_open: true, motion: 'full', cards: 'milestones', notify: true, tick_ms: 1000, budget_usd: null },
+  // `autopilot` has no default: absent means 1.7.0 behaviour. `aieos autopilot propose` writes it (lib/autopilot.mjs).
 });
+
+// Keys of the autopilot block that are not part of its approval hash (provenance and explanation only).
+export const AUTOPILOT_UNHASHED = ['proposed_from', 'summary'];
+
+/** JSON with object keys sorted at every level (arrays keep their order). */
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().filter((k) => value[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** SHA-256 of the canonical autopilot block without proposed_from and summary; null for no block. */
+export function autopilotBlockHash(block) {
+  if (!block || typeof block !== 'object' || Array.isArray(block)) return null;
+  const copy = { ...block };
+  for (const k of AUTOPILOT_UNHASHED) delete copy[k];
+  return sha256Text(canonicalJson(copy));
+}
+
+/**
+ * The autopilot block exactly as written in ai-eos.config.json (not merged with anything), with the
+ * config's validation errors. { block, errors, present }.
+ */
+export function rawAutopilot(root) {
+  let raw;
+  try {
+    raw = readJson(workspace(root).config, null);
+  } catch (err) {
+    return { block: null, errors: [err.message], present: true };
+  }
+  if (raw === null) return { block: null, errors: [], present: false };
+  return { block: raw.autopilot ?? null, errors: validateWith('config', raw), present: true };
+}
 
 /**
  * Load config for a project root. Returns { config, errors }. Invalid config never

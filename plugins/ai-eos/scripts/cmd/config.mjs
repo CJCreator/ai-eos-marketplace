@@ -7,6 +7,7 @@ import { agentModels, BY_COMPLEXITY, reviewModels } from '../lib/models.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { pluginRoot } from '../lib/paths.mjs';
+import { buildPromptsReport } from '../lib/timing.mjs';
 
 export async function run({ root, args, flags = {}, out }) {
   const [sub = 'validate'] = args;
@@ -73,11 +74,22 @@ export async function run({ root, args, flags = {}, out }) {
         return 1;
       }
     }
-    const merged = mergeSettings(current, template, { local });
+    let merged = mergeSettings(current, template, { local });
     const added = Object.fromEntries(['allow', 'ask', 'deny'].map((k) => [k, merged.permissions[k].length - (current.permissions?.[k]?.length || 0)]));
+    // --apply-suggested: also the read-only allow rules `aieos report prompts` suggests (only when asked).
+    let suggestedAdded = null;
+    if (flags['apply-suggested'] !== undefined && flags['apply-suggested'] !== false) {
+      const { suggested } = buildPromptsReport(root, { allowed: new Set() });
+      ({ settings: merged, added: suggestedAdded } = applySuggested(merged, suggested));
+    }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${JSON.stringify(merged, null, 2)}\n`);
     const lines = [`Merged AI-EOS permissions into ${file}: +${added.allow} allow, +${added.ask} ask, +${added.deny} deny rules.`];
+    if (suggestedAdded) {
+      lines.push(suggestedAdded.length
+        ? `Added ${suggestedAdded.length} suggested read-only allow rule(s) from the prompt log: ${suggestedAdded.join(', ')}.`
+        : 'No suggested allow rules to add (none, or already present).');
+    }
     let userFile = null;
     if (flags.auto) {
       // Auto mode is honored only from user settings (project settings cannot set defaultMode to auto).
@@ -95,10 +107,28 @@ export async function run({ root, args, flags = {}, out }) {
       lines.push(`Set permissions.defaultMode = "auto" in ${userFile} (auto mode needs Claude Code 2.1.283+ and a supported model).`);
     }
     lines.push('Restart Claude Code (or /permissions) to apply.');
-    out.print(lines.join(' '), { ok: true, file, added, user_file: userFile });
+    out.print(lines.join(' '), { ok: true, file, added, user_file: userFile, ...(suggestedAdded ? { suggested_added: suggestedAdded } : {}) });
     return 0;
   }
-  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--base <ref>]] | aieos config settings-template | aieos config install-settings [--local] [--auto]');
+  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--base <ref>]] | aieos config settings-template | aieos config install-settings [--local] [--auto] [--apply-suggested]');
+}
+
+/**
+ * Add suggested allow rules (deduped; never a rule that is also in ask or deny). Returns the new
+ * settings and the rules actually added.
+ */
+export function applySuggested(settings, rules) {
+  const out = structuredClone(settings || {});
+  out.permissions = out.permissions || {};
+  const allow = out.permissions.allow || [];
+  const blocked = new Set([...(out.permissions.ask || []), ...(out.permissions.deny || [])]);
+  const added = [];
+  for (const r of rules || []) {
+    if (typeof r !== 'string' || allow.includes(r) || blocked.has(r) || added.includes(r)) continue;
+    added.push(r);
+  }
+  out.permissions.allow = [...allow, ...added];
+  return { settings: out, added };
 }
 
 /** Union of permission rules; marketplace/plugin/sandbox entries added only where absent. */

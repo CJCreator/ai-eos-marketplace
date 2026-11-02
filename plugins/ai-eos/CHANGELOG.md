@@ -4,6 +4,64 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.8.0] - 2026-11-02
+
+Fewer commands, fewer approvals. `/ai-eos:setup` learns the repository once and proposes an **autopilot envelope**
+the developer approves once; from then on every feature is `/ai-eos:go <request>`, a plan inside the envelope is
+approved automatically, and what genuinely needs the developer waits in one inbox, answered with `/ai-eos:decide`,
+while unrelated work keeps running.
+
+### Added
+- **`/ai-eos:setup`**: deep repository analysis (sharded repository analysts and the architecture analyst in one
+  message, each on a reserved ID, then `analyze merge`), checks registered with `paths` and `scoped_command`, one
+  baseline run (pre-existing failures recorded, not hidden), then `aieos autopilot propose`. It shows the envelope
+  summary and stops with `/ai-eos:decide approve autopilot`. Idempotent: re-running refreshes the survey,
+  re-proposes the envelope and shows the diff.
+- **`/ai-eos:go [request] [--worktree <name>]`**: setup if needed, analysis (`--no-questions`; questions in the
+  policy's `questions.ask` categories are parked), plan, `plan check --submit` (automatic approval inside the
+  envelope), then run, incremental review, verify, gate and commit (`autopilot.commit`; never push). It continues past
+  parked items and ends with one report naming the exact `/ai-eos:decide …` line for each. A bare `/ai-eos:go`
+  resumes; `--worktree <name>` starts the feature in its own git worktree.
+- **`/ai-eos:decide`**: every human decision in one command: `D-NNN <option>` (inbox), `approve autopilot|plan|release`,
+  `accept F-NNN <reason>`, `reopen REC-NNN <reason>`, `unblock <STATE> <reason>`. The prompt hook records it from the
+  typed text; the command only reports.
+- **Autopilot policy** (`ai-eos.config.json → autopilot`): `enabled`, `allowed_paths`, `forbidden_paths`,
+  `p2: { allow, ecosystems, dependency_allowlist }`, `max_tasks`, `max_estimate_minutes`, `recovery: { auto_reopen, auto_replan }`, `commit`,
+  `questions.ask`, `summary`, `proposed_from`. Its approval is hash-bound to the block (without `proposed_from` and
+  `summary`); any edit voids it. `aieos autopilot propose [--json]` and `aieos autopilot status`.
+- **Inbox** (`engineering/.ai-eos/inbox.json`, `aieos inbox [--json]`): parked plans, commands, paths, questions,
+  reopens and unblocks, each with options and a recommended one. The scheduler skips only the tasks an open item
+  blocks; an answer releases the work.
+- Guard asks carry a category tag. Under a valid policy, asks inside the envelope are allowed, never-list asks are
+  unchanged, and every other ask is denied with "parked as D-NNN: <reason>".
+- Recovery under the policy: `auto_reopen` new budgets on the strongest model, then `auto_replan` of only the failing
+  task through the envelope, then `BLOCKED` and parked.
+- `aieos report prompts` groups the prompts that still happen by tool, command and tag and suggests allow rules for
+  the read-only ones; `aieos config install-settings --auto --apply-suggested` writes them.
+- Live view: the band shows `🛎 N decisions` while inbox items are open, the pane lists them with their recommended
+  option, and the status line shows `autopilot ✓` or `autopilot ✗`.
+
+### Changed
+- **The slash menu is five commands:** `setup`, `go`, `decide`, `status`, `release`. `analyze`, `plan`, `run`,
+  `review`, `verify` and `ship` are internal procedures (`user-invocable: false`, no `disable-model-invocation`) that
+  `go` loads with the Skill tool; their content is kept. Under a valid policy they ask no questions except through the
+  inbox, and `plan` continues when the plan was approved automatically instead of stopping.
+- `/ai-eos:status` adds the inbox, `autopilot status` and the envelope summary, and names an open item's
+  `/ai-eos:decide …` line as the next command.
+- `/ai-eos:release`: approval moves to `/ai-eos:decide approve release` (autopilot never approves a release).
+- Agents: a call denied with "parked as D-NNN" is reported as `blocked` with that ID in `blockers`, never worked
+  around.
+- The `UserPromptExpansion` hook matches `ai-eos:decide` plus the deprecated typed verbs.
+
+### Deprecated
+- `/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept F-NNN <reason>`,
+  `/ai-eos:verify reopen REC-NNN <reason>` and `/ai-eos:verify unblock <STATE> <reason>` still work for this release
+  and are recorded the same way; use `/ai-eos:decide …`. They are no longer advertised.
+
+### Compatibility
+- Without an approved autopilot policy, behaviour is exactly 1.7.0: guard asks stay prompts and the developer
+  approves each plan (`/ai-eos:decide approve plan`).
+
 ## [1.7.0] - 2026-11-02
 
 Checks were the long pole once agents ran in parallel: each task and every integration round re-ran whole suites

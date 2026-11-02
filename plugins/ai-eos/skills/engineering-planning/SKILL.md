@@ -1,6 +1,6 @@
 ---
 name: engineering-planning
-description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Builds the executable, approvable plan by mapping requirements to tasks with IDs, agents, dependencies, file ownership, acceptance criteria, validation commands, outputs and complexity in tasks.json and plan.md, validated by `aieos plan check`. Used by /ai-eos:plan (Stage 2).
+description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Builds the executable, approvable plan by mapping requirements to tasks with IDs, agents, dependencies, file ownership, acceptance criteria, validation commands, outputs and complexity in tasks.json and plan.md, validated by `aieos plan check`. Used by the plan stage of /ai-eos:go (Stage 2).
 user-invocable: false
 ---
 
@@ -92,7 +92,7 @@ parallel without touching the same files, each with objective validation.
 - Acceptance criteria are copied or refined from requirements, never weakened.
 - Planner groups get disjoint REQ IDs and disjoint task-ID ranges. Planners write only their own draft; the
   orchestrator alone writes `tasks.json` (directly or through `aieos plan merge`) and `plan.md`.
-- After approval the plan is frozen. Any edit invalidates approval and needs `/ai-eos:plan approve` again.
+- After approval the plan is frozen. Any edit invalidates approval and needs approval again (`/ai-eos:decide approve plan`, or automatic inside the autopilot envelope).
 
 ## Expected outputs
 

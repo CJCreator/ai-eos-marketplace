@@ -56,7 +56,7 @@ test('an empty board draws the no-workspace line on every surface', async ($, on
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     const row = await ui.find({ type: 'Text', text: /No AI-EOS workspace/ })
-    expect(row?.text).toBe('No AI-EOS workspace here. Run /ai-eos:analyze.')
+    expect(row?.text).toBe('No AI-EOS workspace here. Run /ai-eos:setup.')
     await ui.unmount()
   }
 })

@@ -438,27 +438,44 @@ export function wave(board: Board): { current: number; total: number } | null {
 }
 
 /** The one command to type for the board's state. */
+/** Open inbox decisions on the board (0 when the board carries none). */
+export function openDecisions(board: Board): number {
+  return board.inbox?.length ?? 0
+}
+
+/** `🛎 2 decisions` while inbox items are open, else null. */
+export function decisionsText(board: Board): string | null {
+  const n = openDecisions(board)
+  return n > 0 ? `🛎 ${n} decision${n === 1 ? '' : 's'}` : null
+}
+
+/** `autopilot ✓` (policy valid), `autopilot ✗` (approval needed), or null without a policy. */
+export function autopilotText(board: Board): string | null {
+  if (board.autopilot === true) return 'autopilot ✓'
+  if (board.autopilot === false) return 'autopilot ✗'
+  return null
+}
+
+/** How to answer one item: `/ai-eos:decide D-001 <option>`. */
+export function decideCommand(id: string, option = '<option>'): string {
+  return `/ai-eos:decide ${id} ${option}`
+}
+
+/** The next command to type, in the 1.8.0 surface (setup, go, decide, status, release). */
 export function nextCommand(board: Board): string {
-  if (!board.has_workspace) return '/ai-eos:analyze'
+  if (!board.has_workspace) return '/ai-eos:setup'
   if (board.prompt) return 'answer the prompt'
+  const first = board.inbox?.[0]
+  if (first) return decideCommand(first.id)
   switch (board.state) {
-    case null:
-    case 'DRAFT':
-    case 'ANALYZING': return '/ai-eos:analyze'
-    case 'PLANNING': return '/ai-eos:plan'
-    case 'AWAITING_APPROVAL': return '/ai-eos:plan approve'
-    case 'READY': return board.tasks.length && board.tasks.every((t) => t.state === 'VERIFIED') ? '/ai-eos:verify' : '/ai-eos:ship'
-    case 'IN_PROGRESS': return board.tasks.some((t) => t.state === 'FAILED') ? '/ai-eos:run' : '/ai-eos:status'
-    case 'INTEGRATING': return '/ai-eos:review'
-    case 'VERIFYING':
-    case 'RECOVERING': return '/ai-eos:verify'
+    case 'AWAITING_APPROVAL': return '/ai-eos:decide approve plan'
     case 'BLOCKED': {
       const rec = board.recoveries.find((r) => r.status === 'blocked') ?? board.recoveries.find((r) => r.status !== 'resolved')
-      return rec ? `/ai-eos:verify reopen ${rec.id} <reason>` : '/ai-eos:verify unblock <STATE> <reason>'
+      return rec ? `/ai-eos:decide reopen ${rec.id} <reason>` : '/ai-eos:decide unblock <STATE> <reason>'
     }
-    case 'COMPLETED': return '/ai-eos:analyze'
+    case 'COMPLETED': return '/ai-eos:go <request>'
     case 'FAILED': return '/ai-eos:status'
-    default: return '/ai-eos:status'
+    default: return '/ai-eos:go'
   }
 }
 

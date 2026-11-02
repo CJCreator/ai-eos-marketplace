@@ -3,7 +3,7 @@ import { RuleError, UsageError } from './errors.mjs';
 import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
 
 const BOOLEAN_FLAGS = new Set([
-  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass',
+  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested',
 ]);
 
 export function parseArgs(argv) {
@@ -64,6 +64,8 @@ const COMMANDS = {
   review: '../cmd/review.mjs',
   analyze: '../cmd/analyze.mjs',
   worktree: '../cmd/worktree.mjs',
+  inbox: '../cmd/inbox.mjs',
+  autopilot: '../cmd/autopilot.mjs',
 };
 
 const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard', 'worktree']);
@@ -77,7 +79,7 @@ Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explai
             analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers)
 Planning    plan check [--submit] · plan merge (task-planner drafts → tasks.json, then plan check) · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
-            lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] · integrate check
+            lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] · report prompts [--json] · integrate check
 Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}']
             check affected [--task T | --files a,b | --since-pass] · check run <CHK> --files a,b (scoped run over those files)
@@ -88,10 +90,13 @@ Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · reco
 Release     release prepare --version <v> · release status · release mark-deployed · release mark-validated
             approval status [plan|release]
 Context     checkpoint · completion-report
+Autopilot   autopilot propose [--json] · autopilot status · inbox [list] [--all] [--json] (decisions waiting for the developer)
+            inbox park --kind question --category security|data_loss|scope_conflict --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2]
 Features    worktree new <name> [--base <ref>] (git worktree on ai-eos/<name> with its own workflow) · worktree list · worktree remove <name> [--force]
 Human-only  typed by the developer in Claude Code (never available to the model or this CLI):
-            /ai-eos:plan approve · /ai-eos:release approve · /ai-eos:verify reopen REC-NNN <reason>
-            /ai-eos:verify unblock RECOVERING|PLANNING|ANALYZING <reason> · /ai-eos:review accept F-NNN <reason>`;
+            /ai-eos:decide D-NNN <option> [D-NNN <option> …] · /ai-eos:decide approve autopilot|plan|release
+            /ai-eos:decide accept F-NNN <reason> · /ai-eos:decide reopen REC-NNN <reason>
+            /ai-eos:decide unblock RECOVERING|PLANNING|ANALYZING <reason>`;
 
 export function makeOut(json) {
   return {

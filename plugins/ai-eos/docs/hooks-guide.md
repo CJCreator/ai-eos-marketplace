@@ -7,7 +7,7 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 | Event | Matcher | Script | Behavior | Blocks? |
 |---|---|---|---|---|
 | SessionStart | `startup\|resume\|clear\|compact\|fork` | session-start | Injects workflow status, approvals, ready/blocked tasks, last checkpoint, rules and the CLI path | no |
-| UserPromptExpansion | `^ai-eos:(plan\|release\|verify\|review)$` | prompt-expansion | Human-only actions typed by the developer: `plan approve`, `release approve`, `verify reopen REC-NNN <reason>`, `verify unblock <STATE> <reason>`, `review accept F-NNN <reason>` | no |
+| UserPromptExpansion | `^ai-eos:(decide\|plan\|release\|verify\|review)$` | prompt-expansion | Human-only decisions typed by the developer: `/ai-eos:decide D-NNN <option>`, `approve autopilot\|plan\|release`, `accept F-NNN <reason>`, `reopen REC-NNN <reason>`, `unblock <STATE> <reason>`; the 1.7 verbs (`plan approve`, `release approve`, `verify reopen`, `verify unblock`, `review accept`) as deprecated aliases | no |
 | PreToolUse | `Bash\|PowerShell` | guard-bash | Command policy: catastrophic deny, secret exposure deny, engine-record tampering deny, deploy gating, P2 ask, read-only agents, `claim` binding (task locks and, since 1.7, ad-hoc reservations) | deny/ask |
 | PreToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | guard-write | Secrets/.git/engine records deny; approval gate; claim + ownership; read-only confinement; P2 ask | deny/ask |
 | PreToolUse | `Read\|Grep` | guard-read | Secret files (`.env`, keys, credentials, tfstate…) deny | deny |

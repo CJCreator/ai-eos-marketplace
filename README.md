@@ -2,7 +2,8 @@
 
 Internal Claude Code marketplace for **AI-EOS, the AI Engineering Operating System**. AI-EOS is a governed
 requirement-to-release workflow with specialized agents, deterministic quality gates, traceable evidence, human
-approval gates and guardrail hooks.
+approval gates and guardrail hooks. You approve an autopilot envelope once; every feature is then
+`/ai-eos:go <request>`.
 
 ```bash
 claude plugin marketplace add CJCreator/ai-eos-marketplace
@@ -35,6 +36,22 @@ files through a check's `scoped_command`. Several features run at once in git wo
 one workflow each), and analysts, planners and reviewers are bound to reserved IDs (`aieos lock reserve`, then
 `aieos claim`), so parallel agents cannot overwrite each other's fragments. Details:
 [plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#impact-based-checks-17).
+
+## Five commands, one approval (1.8)
+
+```text
+/ai-eos:setup                      # once: learns the repository, registers checks, proposes the autopilot envelope
+/ai-eos:decide approve autopilot   # once: you approve the envelope
+/ai-eos:go <request>               # every feature, end to end; a bare /ai-eos:go resumes
+```
+
+Since 1.8.0 the slash menu is `setup`, `go`, `decide`, `status` and `release`. `/ai-eos:setup` analyses the whole
+repository once and derives the **autopilot envelope** (the areas a plan may touch, what is off limits, dependency
+ecosystems, plan size and time limits); you approve it once. A plan inside it is approved automatically and the run
+never stops for prompts; anything else waits in one inbox, answered with `/ai-eos:decide D-NNN <option>`, while
+unrelated work keeps running. The 1.7 commands (`/ai-eos:analyze` … `/ai-eos:ship`, `/ai-eos:plan approve` …) map to
+`go` and `decide`: [migration table](plugins/ai-eos/README.md#migrating-from-17). Details:
+[plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#autopilot-18).
 
 ## Live view
 

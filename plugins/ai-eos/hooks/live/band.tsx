@@ -7,7 +7,7 @@ import type { On } from 'claude-code'
 import { CRITICAL_GLYPH, OVERDUE_GLYPH, STATE_GLYPH } from './contract'
 import type { Board, TaskRow } from './contract'
 import { fmtCost, fmtElapsed, fmtEta, fmtTokens, truncate } from './format'
-import { isOverdue, runningCount, waveSpan, waveSpanText } from './model'
+import { decisionsText, isOverdue, runningCount, waveSpan, waveSpanText } from './model'
 import { barText, flash, spinner } from './motion'
 import { BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, MOTION_SHAPE, getConfig } from './state'
 
@@ -99,10 +99,13 @@ export function registerBand(on: On): void {
     })
     const head = bandHead(b, bandGlyph(b, m.frame, e.props.isWorking), bar, now)
 
+    const decisions = decisionsText(b)
+
     if (e.props.bodyColumns < NARROW_COLUMNS) {
       return (
-        <Box>
+        <Box gap={1}>
           <Text wrap="truncate-end">{truncate(head, Math.min(COLLAPSED_COLUMNS, e.props.bodyColumns))}</Text>
+          {decisions !== null && <Text key="decisions" color="warning" bold wrap="truncate-end">{decisions}</Text>}
         </Box>
       )
     }
@@ -118,6 +121,7 @@ export function registerBand(on: On): void {
     return (
       <Box gap={1}>
         <Text wrap="truncate-end">{head}</Text>
+        {decisions !== null && <Text key="decisions" color="warning" bold wrap="truncate-end">{decisions}</Text>}
         <Box gap={1}>
           <Text key="wave:slots" wrap="truncate-end">{slotsText(b, config.max_parallel_agents)}</Text>
           {open.map(t => (

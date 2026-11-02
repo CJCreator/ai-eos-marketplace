@@ -1,0 +1,56 @@
+---
+name: decide
+description: AI-EOS human decisions in one command. Answers an inbox item (`D-NNN <option>`), approves the autopilot envelope, a plan or a release, accepts a finding's risk, reopens a recovery item or unblocks the workflow. The hook records each decision from the developer's typed command; this command only reports the result.
+argument-hint: "D-NNN <option> | approve autopilot|plan|release | accept F-NNN <reason> | reopen REC-NNN <reason> | unblock <STATE> <reason>"
+disable-model-invocation: true
+---
+
+# /ai-eos:decide
+
+You are the **AI-EOS orchestrator**. `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
+
+Arguments: `$ARGUMENTS`
+
+The developer typed this command. The AI-EOS prompt hook has **already** recorded the decision, or refused it,
+deterministically, before you read this, from the typed text alone. Your only job is to report what the engine now
+says, verbatim, and the next step. **Never try to record, repeat, simulate or work around a decision yourself**:
+there is no CLI path to one, and writing approval, inbox or recovery records is denied.
+
+## Grammar (what the hook accepts)
+
+| Typed | Records |
+|---|---|
+| `/ai-eos:decide D-NNN <option> [D-NNN <option> …]` | the answer to inbox item `D-NNN` (`allow`/`deny` for a parked call, `approve`/`reject` for a plan, `reopen`/`leave`, `unblock`/`leave`, free text for a question); it releases the parked work (a plan approval, a one-shot allow for the exact command or path, a question answer in `requirements.md`, a reopen or an unblock) |
+| `/ai-eos:decide approve autopilot` | the autopilot policy approval, bound to the hash of the `autopilot` block in `engineering/ai-eos.config.json` |
+| `/ai-eos:decide approve plan` | the plan approval, bound to the plan's SHA-256 |
+| `/ai-eos:decide approve release` | the release approval |
+| `/ai-eos:decide accept F-NNN <reason>` | a risk acceptance for finding `F-NNN` |
+| `/ai-eos:decide reopen REC-NNN <reason>` | new attempts for a blocked recovery item |
+| `/ai-eos:decide unblock <STATE> <reason>` | leaves `BLOCKED` for `RECOVERING`, `PLANNING` or `ANALYZING` |
+
+The 1.7 typed verbs (`/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept …`,
+`/ai-eos:verify reopen …`, `/ai-eos:verify unblock …`) are deprecated aliases for one release: the hook records them
+the same way.
+
+## Steps
+
+1. Report the engine's view of the decision, verbatim (including any refusal reason):
+   - `D-NNN …` → `AIEOS inbox` (the item's status and answer; the remaining open items);
+   - `approve autopilot` → `AIEOS autopilot status`;
+   - `approve plan` → `AIEOS approval status plan` and `AIEOS state get`;
+   - `approve release` → `AIEOS approval status release` and `AIEOS release status`;
+   - `accept F-NNN` → `AIEOS finding list`;
+   - `reopen REC-NNN` or `unblock <STATE>` → `AIEOS state get` and `AIEOS recovery list`.
+   - Anything else (no argument, an unknown verb) → `AIEOS inbox` and `AIEOS autopilot status`, then show the grammar
+     above. Nothing was recorded.
+2. If it was refused, say why (from the output) and what would make it valid, for example a plan that changed after
+   it was parked (`/ai-eos:go` re-submits it), an envelope edited after the proposal (`/ai-eos:setup --checks-only`
+   re-proposes it), or an option that is not one of the item's `options[]`.
+3. Next step, one line:
+   - work was released (an inbox answer, a plan approval, a reopen or an unblock) → `/ai-eos:go` resumes the feature;
+   - `approve autopilot` valid → `/ai-eos:go <request>` now runs unattended inside the envelope;
+   - `approve release` valid → `/ai-eos:release deploy` when you want to deploy;
+   - other open inbox items → list each `D-NNN` with its recommended option and the exact
+     `/ai-eos:decide D-NNN <option>` line.
+
+Do not modify any file in this command. Do not resume the feature here: the developer types `/ai-eos:go`.

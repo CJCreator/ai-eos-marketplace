@@ -111,6 +111,20 @@ export type Board = {
   reviewers_running?: number
   /** Other features' workflows (`aieos worktree`), read from the main checkout's registry; absent or empty when none. */
   features?: FeatureRow[]
+  /** Open decisions of engineering/.ai-eos/inbox.json (`aieos inbox`); absent or empty when none wait. */
+  inbox?: InboxRow[]
+  /** The autopilot policy: true approved and valid, false needs `/ai-eos:decide approve autopilot`, null/absent no policy configured. */
+  autopilot?: boolean | null
+}
+
+/** One open inbox item, as the band counts it and the pane lists it. */
+export type InboxRow = {
+  id: string                 // D-001
+  kind: string               // plan, ask, question, recovery, …
+  summary: string
+  options: string[]
+  recommended: string | null
+  created_at: string | null
 }
 
 /** Another worktree's workflow, as the band shows it (`auth 64%`). */

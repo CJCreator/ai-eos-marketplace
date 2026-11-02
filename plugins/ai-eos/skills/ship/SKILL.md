@@ -1,14 +1,17 @@
 ---
 name: ship
-description: AI-EOS Stages 3–6 in one go. After the developer approved the plan, execute it with parallel agents, review the diff, correct confirmed findings, verify every gate and report — stopping only for decisions that belong to the developer. Never releases or deploys.
+description: AI-EOS Stages 3–6 in one go, the execution part of `/ai-eos:go`. Once the plan is approved (by the developer or automatically inside the autopilot envelope), execute it with parallel agents, review the diff, correct confirmed findings, verify every gate and report — parking decisions that belong to the developer. Never releases or deploys.
 argument-hint: "[--no-review] [--max-parallel N]"
-disable-model-invocation: true
+user-invocable: false
 ---
 
-# /ai-eos:ship
+# AI-EOS ship (internal procedure)
 
-You are the **AI-EOS orchestrator**. This command chains `/ai-eos:run` → `/ai-eos:review` → `/ai-eos:verify` in this
-session so the developer types one command after `/ai-eos:plan approve`. Every rule of those commands still applies.
+Loaded by `/ai-eos:go` with the Skill tool (`ai-eos:ship`); the developer no longer types it. When it finishes, return
+to `/ai-eos:go` for its final report.
+
+You are the **AI-EOS orchestrator**. This procedure chains run (`ai-eos:run`) → review (`ai-eos:review`) → verify
+(`ai-eos:verify`) in this session. Every rule of those procedures still applies.
 `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
 
 Arguments: `$ARGUMENTS`
@@ -17,13 +20,17 @@ Arguments: `$ARGUMENTS`
 
 1. `AIEOS state get` and `AIEOS approval status plan`.
 2. Plan approval required and not valid → stop: the developer reviews `engineering/plan.md` and types
-   `/ai-eos:plan approve`. `BLOCKED` → report the blocking items and stop.
-3. Resume where the workflow is: `READY`/`IN_PROGRESS` → step 1; `INTEGRATING` → step 1, Integrate; `VERIFYING` or
+   `/ai-eos:decide approve plan` (or answers the parked plan's `D-NNN`). `BLOCKED` → report the blocking items and
+   the inbox, and stop.
+3. `AIEOS autopilot status`. Under a valid policy: no inline questions; asks outside the envelope come back as
+   "parked as D-NNN" and an agent reports `blocked` with that ID: release its lock, leave the item in the inbox and
+   keep dispatching the rest (`tasks dispatch` skips tasks blocked by open items).
+4. Resume where the workflow is: `READY`/`IN_PROGRESS` → step 1; `INTEGRATING` → step 1, Integrate; `VERIFYING` or
    `RECOVERING` → section 2, unless `engineering/review-report.md` already holds a verdict for the current changes
    (`AIEOS finding list` shows no unresolved blocker/major and the report is newer than the last code change), in
    which case section 3; `COMPLETED` → section 4, then report.
 
-## 1. Execute (as /ai-eos:run)
+## 1. Execute (as the run procedure)
 
 Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and follow it:
 
@@ -74,14 +81,14 @@ Reviewers write no code, so they never change what the checks test. Do not wait 
    `finding resolve … --evidence EV-NNNN`, and `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` and
    `AIEOS review mark <TASK>... --kind security --reviewer SEC-NNN`.
 
-## 3. Verify (as /ai-eos:verify)
+## 3. Verify (as the verify procedure)
 
 After the last correction, `AIEOS check run-many <every mandatory and task CHK>... --if-stale` re-runs exactly what the
 corrections made stale (a check with `paths` only when a correction touched them) and reuses the rest. Failures → **failure-recovery**. A correction after the reviewers marked
 their tasks re-lists them in `review pending`: review that delta (section 2 steps 1–2, smaller scope) before the gate. Then
 `AIEOS gate --complete`, `AIEOS trace`, `AIEOS completion-report`.
 
-## 4. Commit (only when `commit_on_ship` is true in `engineering/ai-eos.config.json`)
+## 4. Commit (when `autopilot.commit` is true under a valid policy, or `commit_on_ship` is true)
 
 After a passing gate, and only if `git status` shows uncommitted changes: `git add -A` and
 `git commit -m "<type>: <one line from the requirement titles>" -m "AI-EOS <workflow_id>: REQ-… verified; evidence
@@ -89,12 +96,18 @@ EV-…"`. Commit on the current branch only; never push, never amend.
 
 ## Stop and hand over to the developer when
 
-- the workflow becomes `BLOCKED` (3 failed attempts) or an agent reports `blocked`;
-- a confirmed blocker finding is a false positive or needs risk acceptance (`/ai-eos:review accept F-NNN <reason>`);
-- a fix needs files outside every task's ownership (a re-plan: `/ai-eos:plan`, re-approval);
+Under a valid autopilot policy, a single item that needs the developer is **parked**, not a stop: the work it blocks
+waits in the inbox, everything else continues. Stop only when nothing else can run, or when:
+
+- the workflow becomes `BLOCKED` (attempt limit, after the autopilot `auto_reopen`/`auto_replan` budgets when a policy
+  is valid) or an agent reports `blocked` without a `D-NNN`;
+- a confirmed blocker finding is a false positive or needs risk acceptance (`/ai-eos:decide accept F-NNN <reason>`);
+- a fix needs files outside every task's ownership (a re-plan: `ai-eos:plan`; approval again, automatic only inside
+  the envelope);
 - the developer declines a permission prompt.
 
-Report what is done, what is left and the exact command to continue (`/ai-eos:ship` resumes).
+Report what is done, what is left, the parked `D-NNN` items and the exact command to continue (`/ai-eos:decide …`,
+then `/ai-eos:go` resumes).
 
 ## Agents that never report
 
@@ -116,13 +129,14 @@ A second overrun → `AIEOS task set <TASK> BLOCKED --reason …`, or a re-plan 
    (for example: one repository analyst on a large repo, a plan written without planners, a chain of dependent tasks,
    ownership overlaps, reviews waiting for checks) and how to widen it next time (shards, planner fan-out, narrower
    ownership, splitting critical-path tasks, a higher `max_parallel_agents`).
-4. Next: `/ai-eos:release <version>` when you want to ship it, or `/ai-eos:analyze <next request>` for the next
+4. Next: `/ai-eos:release <version>` when you want to ship it, or `/ai-eos:go <next request>` for the next
    feature (it archives this workflow first). This command never releases or deploys. In a feature worktree
    (`AIEOS worktree list` in the main checkout lists it), the developer merges its branch back and then removes it
    from the main checkout with `AIEOS worktree remove <name>` (see the developer guide, Worktrees).
 
 ## Never
 
-- Record or simulate an approval, accept a finding, reopen or unblock: those are typed by the developer.
+- Record or simulate an approval, answer an inbox item, accept a finding, reopen or unblock: those are typed by the
+  developer (`/ai-eos:decide …`).
 - Claim a check passed without an evidence ID; weaken tests or criteria; edit files a running task owns.
 - Release, deploy, push or merge.

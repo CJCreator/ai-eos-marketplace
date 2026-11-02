@@ -1,6 +1,6 @@
 ---
 name: requirement-intelligence
-description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Converts requests, specifications and issues into structured, testable requirements (REQ-NNN) with acceptance criteria, priorities, non-functional requirements, risks and open questions in engineering/requirements.md. Used by the requirement-analyst agent and /ai-eos:analyze (Stage 0).
+description: AI-EOS procedure, used only inside an AI-EOS workflow (the project has engineering/.ai-eos/). Converts requests, specifications and issues into structured, testable requirements (REQ-NNN) with acceptance criteria, priorities, non-functional requirements, risks and open questions in engineering/requirements.md. Used by the requirement-analyst agent and the analyze stage of /ai-eos:go (Stage 0).
 user-invocable: false
 ---
 

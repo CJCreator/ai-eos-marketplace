@@ -1,14 +1,24 @@
 # Skills guide
 
-AI-EOS ships 20 skills in `skills/<name>/SKILL.md`.
+AI-EOS ships 23 skills in `skills/<name>/SKILL.md`: 5 commands, 6 stage procedures and 12 procedure skills.
 
 ## Command skills (developer entry points)
 
-`analyze`, `plan`, `run`, `verify`, `review`, `release`, `ship` (run → review → verify in one command) and `status`
-(read-only). These are invoked as `/ai-eos:<name>`. They use
-`disable-model-invocation: true`, verified in Claude Code 2.1.314 to make the Skill tool refuse model-initiated
-calls, so only you can start them. They use `$ARGUMENTS` and call the engine through
+`setup` (learn the repository, propose the autopilot envelope), `go` (one feature end to end; bare: resume),
+`decide` (every human decision), `status` (read-only) and `release`. These are the whole slash menu, invoked as
+`/ai-eos:<name>`. They use `disable-model-invocation: true`, verified in Claude Code 2.1.314 to make the Skill tool
+refuse model-initiated calls, so only you can start them. They use `$ARGUMENTS` and call the engine through
 `${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs`, which resolves on every machine.
+
+## Stage procedures (loaded by `/ai-eos:go`)
+
+`analyze`, `plan`, `run`, `review`, `verify` and `ship` were commands until 1.7. Since 1.8 they are internal:
+`user-invocable: false` (hidden from the slash menu) and without `disable-model-invocation`, so `/ai-eos:go` loads
+them with the Skill tool (`ai-eos:analyze`, …) instead of duplicating them. Their content is unchanged apart from
+autopilot: under a valid policy they ask no inline questions (what needs you is parked in the inbox), and `plan`
+continues when the plan was approved automatically. Their old human-decision branches (`plan approve`,
+`review accept`, `verify reopen|unblock`) moved to `/ai-eos:decide`; the typed verbs still work as deprecated aliases
+recorded by the prompt hook.
 
 `/ai-eos-live open|close|toggle` is not a skill: the hooks module registers it (`hooks/register.tsx`) for the live
 view pane. It is display only and shares nothing with the command skills above.
@@ -24,16 +34,16 @@ constraints, Expected outputs, Validation requirements and Failure handling (enf
 
 | Skill | Stage | Used by | References |
 |---|---|---|---|
-| requirement-intelligence | 0 | requirement-analyst, /ai-eos:analyze | requirement-format, nfr-checklist |
+| requirement-intelligence | 0 | requirement-analyst, analyze stage | requirement-format, nfr-checklist |
 | repository-intelligence | 1 | repository-analyst | stack-signals, status-classification |
 | architecture-analysis | 1, 4 | architecture-analyst | assessment-checklist |
-| engineering-planning | 2 | /ai-eos:plan, task-planner | task-decomposition |
-| multi-agent-execution | 3 | /ai-eos:run | dispatch-protocol |
-| test-strategy | 2, 3, 5 | engineers, qa-engineer, task-planner, /ai-eos:plan | test-levels-by-stack |
-| quality-assurance | 5 | /ai-eos:verify (orchestrator) | check-catalog-by-stack |
+| engineering-planning | 2 | plan stage, task-planner | task-decomposition |
+| multi-agent-execution | 3 | run stage | dispatch-protocol |
+| test-strategy | 2, 3, 5 | engineers, qa-engineer, task-planner, plan stage | test-levels-by-stack |
+| quality-assurance | 5 | verify stage (orchestrator) | check-catalog-by-stack |
 | security-assessment | 4, 5 | security-engineer, backend-engineer | security-checklist, regulated-data |
-| code-review | 4 | code-reviewer, /ai-eos:review | review-checklist |
-| failure-recovery | 6 | /ai-eos:verify, /ai-eos:run | failure-taxonomy |
+| code-review | 4 | code-reviewer, review stage | review-checklist |
+| failure-recovery | 6 | verify and run stages | failure-taxonomy |
 | documentation-management | 7 | release-engineer, orchestrator | doc-sync-rules |
 | release-management | 8 | release-engineer, /ai-eos:release | deployment-checklist |
 

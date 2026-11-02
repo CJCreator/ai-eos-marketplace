@@ -21,9 +21,9 @@ import { notifyEvent } from '../lib/notify.mjs';
 // tasks whose ownership overlaps a running lock or an earlier pick. "waves": the exact 1.5.0 path (first wave
 // with a ready task only). Both return the same shape so ready/dispatch render one way.
 function schedule({ check, state, locks, config, max, parked = null }) {
-  const scheduling = config.scheduling === 'waves' ? 'waves' : 'rolling';
-  const sel = selectDispatchable({ plan: check.plan, state, locks, config, max: scheduling === 'rolling' ? max : undefined, parked });
-  if (scheduling === 'rolling') return { scheduling, ...sel };
+  const scheduling = config.scheduling === 'waves' ? 'waves' : config.scheduling === 'speculative' ? 'speculative' : 'rolling';
+  const sel = selectDispatchable({ plan: check.plan, state, locks, config, max: scheduling !== 'waves' ? max : undefined, parked });
+  if (scheduling !== 'waves') return { scheduling, ...sel };
   const ready = readyTasks(check.plan, state, locks);
   const freeSlots = Math.max(0, config.max_parallel_agents - locks.locks.length);
   const waveIndex = check.waves.findIndex((w) => w.some((id) => ready.includes(id)));
@@ -119,7 +119,7 @@ export async function run({ root, args, flags, out }) {
       out.print(`Nothing to dispatch: ${budget.reason}. ${budget.text}`, {
         state: state.state, dispatches: [], errors: [], ready: [], free_slots: Math.max(0, config.max_parallel_agents - locks.locks.length),
         reason: budget.reason, budget: budget.status, item: budget.item ? { id: budget.item.id, status: budget.item.status } : null,
-        scheduling: config.scheduling === 'waves' ? 'waves' : 'rolling', critical_path: [], blocked_by_overlap: [], parked: [],
+        scheduling: ['waves', 'speculative'].includes(config.scheduling) ? config.scheduling : 'rolling', critical_path: [], blocked_by_overlap: [], parked: [],
       });
       return 0;
     }
@@ -139,7 +139,7 @@ export async function run({ root, args, flags, out }) {
         continue;
       }
       const { model, reason } = resolveModel(config, { agent: task.agent, task, recoveryLevel: recoveryLevel(recovery, id, loadState(root)) });
-      const dispatch = { task_id: id, agent: task.agent, subagent_type: `ai-eos:${task.agent}`, model, wave: waveOf(check, id), rank: sel.rank[id] ?? 0, critical: sel.critical_path.includes(id), estimate_ms: taskEstimateMs(task, minutes), description: `${id}: ${task.title}` };
+      const dispatch = { task_id: id, agent: task.agent, subagent_type: `ai-eos:${task.agent}`, model, wave: waveOf(check, id), rank: sel.rank[id] ?? 0, critical: sel.critical_path.includes(id), estimate_ms: taskEstimateMs(task, minutes), speculative: sel.speculative?.includes(id) ?? false, description: `${id}: ${task.title}` };
       appendEvent(root, 'dispatch', { ...dispatch, scheduling: sel.scheduling });
       dispatches.push({ ...dispatch, model_reason: reason, packet: renderPacket(root, task) });
     }

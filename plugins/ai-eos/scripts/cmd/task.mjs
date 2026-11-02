@@ -11,6 +11,7 @@ import { changedFiles, taskFiles } from '../lib/review.mjs';
 import { validateReport } from '../lib/reports.mjs';
 import { loadState, setTaskState, taskState } from '../lib/state.mjs';
 import { loadReport } from '../lib/trace.mjs';
+import { reconcileSpeculative } from '../lib/speculative.mjs';
 
 // States the orchestrator may set by hand. VERIFIED only via `task done`; REPORTED only via report capture.
 const MANUAL = ['READY', 'BLOCKED', 'PENDING'];
@@ -56,6 +57,8 @@ export async function run({ root, args, flags, out }) {
     }
     const unmet = [];
     if (current !== 'REPORTED') unmet.push(`${taskId} is ${current}; it must be REPORTED by its agent first`);
+    // A speculative start (1.9) is verified only after every dependency is.
+    for (const dep of task.depends_on || []) if (taskState(state, dep) !== 'VERIFIED') unmet.push(`Dependency ${dep} is ${taskState(state, dep)}; a speculative start is verified only after its dependencies`);
     const report = loadReport(root, taskId);
     if (!report) {
       unmet.push(`No captured agent report for ${taskId}`);
@@ -132,6 +135,7 @@ export async function run({ root, args, flags, out }) {
       actor: 'orchestrator',
       reason: task.validation.length ? `evidence ${evidence.map(label).join(', ')}` : `validation waived: ${task.validation_waiver}`,
     });
+    reconcileSpeculative(root); // confirms speculative starts whose dependencies are now all VERIFIED
     out.print(`✓ ${taskId} VERIFIED (${evidence.map(label).join(', ') || 'waiver'})`, { ok: true, task_id: taskId, evidence, concurrent_evidence: concurrentEvidence, paths_evidence: pathsEvidence, scoped_evidence: scopedEvidence });
     return 0;
   }

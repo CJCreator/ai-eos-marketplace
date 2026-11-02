@@ -119,7 +119,7 @@ parked items) and the next line, `/ai-eos:go` (bare, it continues with the plan 
 Load `ai-eos:ship` (Skill tool) with `--no-review`/`--max-parallel N`/`--no-recover`/`--mandatory` when given. It runs the tasks in parallel,
 reviews incrementally, verifies, recovers and runs the completion gate. Under a valid policy:
 
-- **Budget** (`live.budget_usd`): when `AIEOS tasks dispatch` returns nothing with the reason `budget reached`, do
+- **Budget** (`budget_usd`): when `AIEOS tasks dispatch` returns nothing with the reason `budget reached`, do
   not dispatch by other means. Let the running agents finish and report; the `budget` item in the inbox offers
   `raise <usd>` or `stop`, and only the developer answers it.
 - **Speculative tasks** (`scheduling: "speculative"`, marked `⚡`): a dispatched task may depend on tasks that are

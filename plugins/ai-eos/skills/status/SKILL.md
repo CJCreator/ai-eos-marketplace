@@ -47,7 +47,7 @@ Arguments: `$ARGUMENTS`
   /ai-eos:decide D-004 allow`), recommended option first, and what it blocks. None → "inbox empty". An item of
   another feature: prefix `[auth]` and say it is answered in that worktree's session. A `budget` item:
   `raise <usd>` or `stop`, with the spend so far.
-- **Budget** when `live.budget_usd` is set: spend so far against the cap (`$ 8.1 / 10`), and `budget reached` when
+- **Budget** when `budget_usd` is set: spend so far against the cap (`$ 8.1 / 10`), and `budget reached` when
   dispatch has stopped.
 - **Autopilot**: `✓ valid` with a one-line envelope summary (`src/**, tests/** · ≤ 12 tasks · ≤ 180 min · reopen 1,
   replan 1 · commit`), or `✗` with the reason and the fix: approval needed (`/ai-eos:decide approve autopilot`), the

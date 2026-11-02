@@ -14,6 +14,7 @@ import { appendEntry, table, writeSection } from './markers.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
 import { redact } from './secrets.mjs';
+import { cancelSpeculative } from './speculative.mjs';
 import { loadState, setTaskState, setWorkflowState, taskState } from './state.mjs';
 
 export const FAILURE_CATEGORIES = ['build', 'test', 'lint', 'type', 'security', 'integration', 'environment', 'flaky', 'other'];
@@ -115,6 +116,8 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
       setWorkflowState(root, 'RECOVERING', { actor: 'engine:recovery', reason: `${item.id} opened for ${checkId}` });
     }
     renderRecovery(root);
+    // A failing task cannot stay the base of speculative starts: cancel and revert its dependents (1.9).
+    for (const t of item.task_ids) cancelSpeculative(root, t);
   }
   return { item, created };
 }

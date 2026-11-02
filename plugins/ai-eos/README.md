@@ -109,7 +109,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Report contract:** every agent ends with a schema-validated JSON report. Invalid reports are sent back automatically.
 - **Unattended runs (1.9):** decisions, blocks, completion and the budget reach you outside the terminal (`notify`:
   a shell command, a webhook or the desktop), each with a one-time reply code you type from any session
-  (`/ai-eos:decide D-003 allow 7F2K`); `live.budget_usd` stops dispatching at the cap and parks a `raise`/`stop`
+  (`/ai-eos:decide D-003 allow 7F2K`); `budget_usd` stops dispatching at the cap and parks a `raise`/`stop`
   decision; `aieos inbox --all-features` shows every worktree's decisions in one list. See
   [docs/developer-guide.md](docs/developer-guide.md#unattended-operation-19).
 - **Live view:** while a run is on, a pane beside the transcript and a band above the prompt show each agent's task,
@@ -313,7 +313,7 @@ Full list: [docs/security.md](docs/security.md#known-limitations).
 | Workflow `BLOCKED` | Investigate `engineering/recovery-log.md`, then type `/ai-eos:decide reopen REC-NNN <reason>` |
 | `report timing` flags a stage `serial` | It ran mostly one agent or the orchestrator alone; [troubleshooting](docs/troubleshooting.md) names the cause per stage and how to widen it |
 | A prompt you did not expect | `node <plugin>/scripts/aieos.mjs guard explain <command>` (or `--write <path>`) prints the guard's decision, why, and the autopilot step (envelope, never-list, grant or park) |
-| `budget reached` | The workflow hit `live.budget_usd`: `/ai-eos:decide D-NNN raise <usd>` or `/ai-eos:decide D-NNN stop` |
+| `budget reached` | The workflow hit `budget_usd`: `/ai-eos:decide D-NNN raise <usd>` or `/ai-eos:decide D-NNN stop` |
 | A reply code is refused | Wrong or expired: use the latest notification's code, in a session of the worktree it names |
 | An agent never reported | `/ai-eos:status` flags its lock `STALE`; `aieos lock release --stale`, then re-dispatch |
 

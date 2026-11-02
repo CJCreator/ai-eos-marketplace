@@ -54,7 +54,7 @@ unrelated work keeps running. The 1.7 commands (`/ai-eos:analyze` … `/ai-eos:s
 [plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#autopilot-18).
 
 Since 1.9 a run needs no one at the keyboard: `notify` sends decisions, blocks, completion and budget alerts outside
-the terminal with a one-time reply code (`/ai-eos:decide D-003 allow 7F2K` from any session), `live.budget_usd` caps
+the terminal with a one-time reply code (`/ai-eos:decide D-003 allow 7F2K` from any session), `budget_usd` caps
 the spend, and `aieos inbox --all-features` gathers every worktree's decisions.
 
 ## Live view

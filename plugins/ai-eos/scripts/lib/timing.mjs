@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import { listEvidence } from './checks.mjs';
 import { readEvents } from './events.mjs';
+import { speculativeTiming } from './speculative.mjs';
 import { loadConfig } from './config.mjs';
 import { readJson } from './io.mjs';
 import { resolveModel } from './models.mjs';
@@ -205,7 +206,7 @@ export function buildTiming(root, now = new Date().toISOString(), { tokens = fal
 
   return {
     workflow: { state: state.state, since: h[0]?.at ?? null, elapsed_ms: ms(h[0]?.at, now) },
-    stages, concurrency: buildConcurrency(root, state, now), tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
+    stages, concurrency: buildConcurrency(root, state, now), speculative: speculativeTiming(root), tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
     prompts: { count: prompts.length, by_actor: byActor, last: prompts.slice(-5) },
     adhoc_agents: adhoc,
     ...(tokens ? { usage: usage ? { workflow: usageRow(usage.workflow), by_phase: usage.by_phase || {}, by_agent: usage.by_agent || {}, updated_at: usage.updated_at ?? null } : null } : {}),
@@ -248,6 +249,10 @@ export function renderTiming(t) {
     for (const c of t.checks) lines.push(`  ${c.check_id.padEnd(20)} ${String(c.runs).padStart(3)} run(s)  total ${fmt(c.total_ms).padStart(7)}  slowest ${fmt(c.max_ms).padStart(7)}${c.fails ? `  ${c.fails} not PASS` : ''}`);
   }
   if (t.adhoc_agents.length) lines.push('', `Analysis/review agents: ${t.adhoc_agents.map((a) => `${a.task_id} (${a.agent}, ${a.model})`).join(', ')}`);
+  const sp = t.speculative;
+  if (sp && sp.starts) {
+    lines.push('', `Speculative starts: ${sp.starts} (${sp.confirmed} confirmed, ${sp.cancelled} cancelled${sp.running ? `, ${sp.running} running` : ''}); saved ${fmt(sp.saved_ms)}, lost ${fmt(sp.lost_ms)}, net ${sp.net_ms < 0 ? '-' : ''}${fmt(Math.abs(sp.net_ms))}`);
+  }
   lines.push('', t.prompts.count
     ? `Permission prompts: ${t.prompts.count} (${Object.entries(t.prompts.by_actor).map(([a, n]) => `${a}: ${n}`).join(', ')}). Recent: ${t.prompts.last.map((p) => `"${String(p.message || '').slice(0, 60)}"`).join('; ')}`
     : 'Permission prompts: none recorded.');

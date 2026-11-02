@@ -331,6 +331,7 @@ export function planEstimate(plan, est, { slots = 1 } = {}) {
   return {
     rolling_ms: simulate({ ...base, scheduling: 'rolling' }).makespan_ms,
     waves_ms: simulate({ ...base, scheduling: 'waves' }).makespan_ms,
+    speculative_ms: simulate({ ...base, scheduling: 'speculative' }).makespan_ms,
     serial_ms: simulate({ ...base, scheduling: 'serial' }).makespan_ms,
     slots,
     minutes_per_complexity: est.minutes,

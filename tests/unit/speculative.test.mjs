@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import { acquireLock } from '../../plugins/ai-eos/scripts/cmd/lock.mjs';
 import { DEFAULTS } from '../../plugins/ai-eos/scripts/lib/config.mjs';
 import { simulate, simulatePhased } from '../../plugins/ai-eos/scripts/lib/estimate.mjs';
-import { loadLocks } from '../../plugins/ai-eos/scripts/lib/locks.mjs';
+import { loadLocks, removeLock } from '../../plugins/ai-eos/scripts/lib/locks.mjs';
 import { computeWaves } from '../../plugins/ai-eos/scripts/lib/plan.mjs';
 import { selectDispatchable, speculativeDeps } from '../../plugins/ai-eos/scripts/lib/schedule.mjs';
 import { cancelSpeculative, loadSpeculative, reconcileSpeculative, speculativeTiming } from '../../plugins/ai-eos/scripts/lib/speculative.mjs';
@@ -187,4 +187,28 @@ test('lock release <T> --reason speculative reverts and re-queues; without a rec
   const again = aieos(dir, ['lock', 'release', 'TXT-002', '--reason', 'speculative']);
   assert.notEqual(again.code, 0);
   assert.match(again.stdout + again.stderr, /no running speculative start/);
+});
+
+test('wiring: opening a recovery item for a dependency cancels its speculative dependent; task done waits for the dependencies', () => {
+  const dir = chainProject();
+  report(dir, 'TXT-001');
+  acquireLock(dir, TXT2(), { config: SPEC });
+  write(dir, 'src/text/normalize.js', 'export const normalize = (w) => w;\n');
+  report(dir, 'TXT-002');
+  // task done refuses TXT-002 while its dependency TXT-001 is only REPORTED.
+  const done = aieos(dir, ['task', 'done', 'TXT-002', '--json']);
+  assert.notEqual(done.code, 0);
+  assert.match(done.stdout + done.stderr, /Dependency TXT-001 is REPORTED/);
+  // The agent stopped (its report releases the lock, as subagent-stop does). Then TXT-001's check really fails
+  // on the quiet tree and a recovery item opens for it: TXT-002 is cancelled and reverted.
+  removeLock(dir, 'TXT-002');
+  write(dir, 'test/tokenize.test.js', "import test from 'node:test';\nimport assert from 'node:assert';\ntest('broken', () => assert.equal(1, 2));\n");
+  const run = aieos(dir, ['check', 'run', 'CHK-NODE-UNIT', '--json']);
+  assert.equal(run.json?.evidence?.verdict, 'FAIL', run.stdout + run.stderr);
+  const chk = { check_id: 'CHK-NODE-UNIT' };
+  const open = aieos(dir, ['recovery', 'open', '--check', chk.check_id, '--category', 'test', '--json']);
+  assert.equal(open.code, 0, open.stdout + open.stderr);
+  assert.equal(taskState(loadState(dir), 'TXT-002'), 'READY');
+  assert.equal(loadSpeculative(dir).entries.at(-1).status, 'cancelled');
+  assert.ok(!fs.existsSync(path.join(dir, 'src/text/normalize.js')));
 });

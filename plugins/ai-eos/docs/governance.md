@@ -121,7 +121,7 @@ item blocks wait. The developer answers with `/ai-eos:decide D-NNN <option>`; th
 
 ## Budget (1.9)
 
-Under a valid autopilot policy, `live.budget_usd` caps the workflow's spend (from `usage.json`). At 80 % a `budget`
+Under a valid autopilot policy, `budget_usd` caps the workflow's spend (from `usage.json`). At 80 % a `budget`
 notification; at 100 % `tasks dispatch` dispatches nothing (`budget reached`), running agents finish, and an inbox
 item of kind `budget` parks with the options `raise <usd>` and `stop`. Only the developer answers it; autopilot never
 raises its own budget. Without usage data the cap only warns, it never blocks.

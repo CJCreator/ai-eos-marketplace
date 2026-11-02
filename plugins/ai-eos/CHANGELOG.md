@@ -20,7 +20,7 @@ Plan: `engineering/v1.9-plan.md`.
   `/ai-eos:decide D-003 allow 7F2K` in any session attached to the repository (a remote or mobile Claude Code session
   too) records it like a typed answer. The code binds the answer to that notification and expires with it; a wrong or
   expired code is refused. No web endpoint accepts answers.
-- **Spending cap:** `live.budget_usd` is enforced under autopilot from the live view's `usage.json`. At 80 % a `budget`
+- **Spending cap:** `budget_usd` (new top-level key; `live.budget_usd` is read as a fallback) is enforced under autopilot from the live view's `usage.json`. At 80 % a `budget`
   notification and `$ 8.1 / 10` in the band; at 100 % `tasks dispatch` returns nothing (`budget reached`), running
   agents finish, and an inbox item of kind `budget` offers `raise <usd>` or `stop`. `plan check` warns when the cost
   estimate (token history per complexity) exceeds the budget. Without usage data the cap only warns.

@@ -66,7 +66,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
-| Added in 1.9 | `inbox --all-features [--json]` (open items of every worktree, `[auth] D-002 …`) · `guard explain` shows the autopilot step (`--json`: `autopilot: { valid, step, category, grant, would_park }`) · `tasks dispatch` refuses at `live.budget_usd` (`budget reached`) · `lock release <T> --reason speculative` · `report timing` shows speculative time saved and lost |
+| Added in 1.9 | `inbox --all-features [--json]` (open items of every worktree, `[auth] D-002 …`) · `guard explain` shows the autopilot step (`--json`: `autopilot: { valid, step, category, grant, would_park }`) · `tasks dispatch` refuses at `budget_usd` (`budget reached`) · `lock release <T> --reason speculative` · `report timing` shows speculative time saved and lost |
 | Added in 1.8 | `autopilot evaluate [--json]` (is the current plan inside the envelope, and why not) · `autopilot replan <TASK> --reason <text>` (spend one `auto_replan` of that task, or park it) · `autopilot propose [--json]` (derive the envelope from the analysis into `ai-eos.config.json → autopilot`; shows the diff) · `autopilot status [--json]` (valid, invalid with the reason, or absent) · `inbox [--json]` (open and answered decisions) · `plan check --submit` approves automatically inside a valid envelope or parks `D-NNN` · `report prompts [--json]` (prompts by tool, command and tag, with suggested allow rules) · `config install-settings --auto --apply-suggested` |
 | Added in 1.7 | `check affected [--task T \| --files a,b \| --since-pass] [--json]` · `check run <CHK> --files a,b` (scoped run) · `worktree new <name> [--base <ref>] [--json]` · `worktree list [--json]` · `worktree remove <name> [--force]` · `lock reserve <ID> --agent <type>` (ad-hoc reservation; `claim <ID>` binds it) |
 | Added in 1.6 | `analyze shards [--max N] [--json]` · `analyze merge [--kind survey\|requirements] [--json]` · `plan merge [--json]`; `report timing` adds Concurrency per stage; `review [pending] [--kind code\|security] [--json]` · `review mark <TASK...> [--kind code\|security] [--reviewer REVIEW-NNN]` (orchestrator only) · `review status [--kind …]`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`, `overdue`, `estimate_ms`; `plan check` reports parallelism and the estimate; `lock list` marks `OVERDUE` |
@@ -199,7 +199,7 @@ endpoint that accepts answers.
 
 ### Spending cap
 
-`live.budget_usd` (USD per workflow; only a colour before 1.9) is enforced under autopilot. The engine reads the live
+`budget_usd` (top-level, USD per workflow; `budget_usd` from 1.5–1.8 is read as a fallback) is enforced under autopilot. The engine reads the live
 view's `usage.json`:
 
 - at 80 %: a `budget` notification, and the band shows `$ 8.1 / 10`;

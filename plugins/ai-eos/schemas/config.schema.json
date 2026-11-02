@@ -13,8 +13,8 @@
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
     "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 10 },
     "scheduling": {
-      "description": "rolling (default): dispatch any ready task from any wave, critical path first, whenever a slot is free. waves: 1.5.0 behaviour, only the first wave with a ready task.",
-      "enum": ["rolling", "waves"]
+      "description": "rolling (default): dispatch any ready task from any wave, critical path first, whenever a slot is free. waves: 1.5.0 behaviour, only the first wave with a ready task. speculative (opt-in): also dispatch a task whose dependencies are REPORTED, not yet VERIFIED; a failed dependency cancels it, reverts its owned files and re-queues it.",
+      "enum": ["rolling", "waves", "speculative"]
     },
     "verification": {
       "description": "rolling (default): verify each task as it reports; evidence taken while other tasks run is scoped to exclude their ownership, and a FAIL taken then opens no recovery. wave: 1.5.0 behaviour, verify on a quiet tree only.",

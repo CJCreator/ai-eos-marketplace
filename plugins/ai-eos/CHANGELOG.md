@@ -4,6 +4,193 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.8.0] - 2026-11-02
+
+Fewer commands, fewer approvals. `/ai-eos:setup` learns the repository once and proposes an **autopilot envelope**
+the developer approves once; from then on every feature is `/ai-eos:go <request>`, a plan inside the envelope is
+approved automatically, and what genuinely needs the developer waits in one inbox, answered with `/ai-eos:decide`,
+while unrelated work keeps running.
+
+### Added
+- **`/ai-eos:setup`**: deep repository analysis (sharded repository analysts and the architecture analyst in one
+  message, each on a reserved ID, then `analyze merge`), checks registered with `paths` and `scoped_command`, one
+  baseline run (pre-existing failures recorded, not hidden), then `aieos autopilot propose`. It shows the envelope
+  summary and stops with `/ai-eos:decide approve autopilot`. Idempotent: re-running refreshes the survey,
+  re-proposes the envelope and shows the diff.
+- **`/ai-eos:go [request] [--worktree <name>]`**: setup if needed, analysis (`--no-questions`; questions in the
+  policy's `questions.ask` categories are parked), plan, `plan check --submit` (automatic approval inside the
+  envelope), then run, incremental review, verify, gate and commit (`autopilot.commit`; never push). It continues past
+  parked items and ends with one report naming the exact `/ai-eos:decide …` line for each. A bare `/ai-eos:go`
+  resumes; `--worktree <name>` starts the feature in its own git worktree.
+- **`/ai-eos:decide`**: every human decision in one command: `D-NNN <option>` (inbox), `approve autopilot|plan|release`,
+  `accept F-NNN <reason>`, `reopen REC-NNN <reason>`, `unblock <STATE> <reason>`. The prompt hook records it from the
+  typed text; the command only reports.
+- **Autopilot policy** (`ai-eos.config.json → autopilot`): `enabled`, `allowed_paths`, `forbidden_paths`,
+  `p2: { allow, ecosystems, dependency_allowlist }`, `max_tasks`, `max_estimate_minutes`, `recovery: { auto_reopen, auto_replan }`, `commit`,
+  `questions.ask`, `summary`, `proposed_from`. Its approval is hash-bound to the block (without `proposed_from` and
+  `summary`); any edit voids it. `aieos autopilot propose [--json]` and `aieos autopilot status`.
+- **Inbox** (`engineering/.ai-eos/inbox.json`, `aieos inbox [--json]`): parked plans, commands, paths, questions,
+  reopens and unblocks, each with options and a recommended one. The scheduler skips only the tasks an open item
+  blocks; an answer releases the work.
+- Guard asks carry a category tag. Under a valid policy, asks inside the envelope are allowed, never-list asks are
+  unchanged, and every other ask is denied with "parked as D-NNN: <reason>".
+- Recovery under the policy: `auto_reopen` new budgets on the strongest model, then `auto_replan` of only the failing
+  task through the envelope, then `BLOCKED` and parked.
+- `aieos report prompts` groups the prompts that still happen by tool, command and tag and suggests allow rules for
+  the read-only ones; `aieos config install-settings --auto --apply-suggested` writes them.
+- Live view: the band shows `🛎 N decisions` while inbox items are open, the pane lists them with their recommended
+  option, and the status line shows `autopilot ✓` or `autopilot ✗`.
+
+### Changed
+- **The slash menu is five commands:** `setup`, `go`, `decide`, `status`, `release`. `analyze`, `plan`, `run`,
+  `review`, `verify` and `ship` are internal procedures (`user-invocable: false`, no `disable-model-invocation`) that
+  `go` loads with the Skill tool; their content is kept. Under a valid policy they ask no questions except through the
+  inbox, and `plan` continues when the plan was approved automatically instead of stopping.
+- `/ai-eos:status` adds the inbox, `autopilot status` and the envelope summary, and names an open item's
+  `/ai-eos:decide …` line as the next command.
+- `/ai-eos:release`: approval moves to `/ai-eos:decide approve release` (autopilot never approves a release).
+- Agents: a call denied with "parked as D-NNN" is reported as `blocked` with that ID in `blockers`, never worked
+  around.
+- The `UserPromptExpansion` hook matches `ai-eos:decide` plus the deprecated typed verbs.
+
+### Deprecated
+- `/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept F-NNN <reason>`,
+  `/ai-eos:verify reopen REC-NNN <reason>` and `/ai-eos:verify unblock <STATE> <reason>` still work for this release
+  and are recorded the same way; use `/ai-eos:decide …`. They are no longer advertised.
+
+### Compatibility
+- Without an approved autopilot policy, behaviour is exactly 1.7.0: guard asks stay prompts and the developer
+  approves each plan (`/ai-eos:decide approve plan`).
+
+## [1.7.0] - 2026-11-02
+
+Checks were the long pole once agents ran in parallel: each task and every integration round re-ran whole suites
+even when a change touched one module. 1.7.0 re-runs only what a change can affect. It also lets several features
+run at once, each in its own git worktree, and binds every analyst, planner and reviewer to the ID it writes under.
+
+### Added
+- **Impact-based checks:** catalog entries (config `checks[]`, task `validation[]`) may declare `paths` (globs of the
+  code the check covers) and `scoped_command` (a command with a `{files}` placeholder). A check with `paths` records
+  `paths_fingerprint`; its PASS stays valid for `--if-stale` reuse, `task done` and `gate --complete` while either
+  the full or the path fingerprint matches. Checks without `paths` keep the strict full-tree rule.
+- `aieos check affected [--task T | --files a,b | --since-pass] [--json]`: the checks whose `paths` meet the changed
+  files, plus those with no `paths`; JSON `{ affected, unaffected: [{ check_id, reusable_evidence }], changed_files }`.
+- `aieos check run <CHK> --files a,b`: runs `scoped_command` on the given files (shell-quoted; refused without a
+  `scoped_command`), evidence `scope: { files }`. `task done` accepts it when the files cover the task's changed
+  files under the check's `paths`; `--if-stale` and `gate --complete` never accept scoped evidence.
+- Config `impact: { enabled: true }`; `false` restores strict full-tree freshness everywhere.
+- **Worktrees:** `aieos worktree new <name> [--base <ref>]` creates a git worktree on branch `ai-eos/<name>`,
+  initializes its workspace, copies the shared engineering inputs and registers it in the main checkout's
+  `engineering/.ai-eos/worktrees.json`; `aieos worktree list` shows each one's branch, state, progress, ETA and path;
+  `aieos worktree remove <name> [--force]` refuses an unfinished, unmerged workflow and never deletes the branch.
+  The live view band lists the other features in progress.
+- **Ad-hoc reservations:** `aieos lock reserve <ID> --agent <type>` (`REPO-`, `REQAN-`, `ARCHAN-`, `PLANDR-`,
+  `REVIEW-`, `SEC-`, `ARCHREV-`, `QAREV-`) records a reservation in `engineering/.ai-eos/adhoc.json`; the agent's
+  `aieos claim <ID>` binds its `agent_id`. An analyst or planner may write only the fragment or draft of its own
+  bound ID; an unbound one is denied ("run `aieos claim <ID>` first"). Released on SubagentStop, cleared on archive.
+  New `reservation` event.
+
+### Changed
+- `engineering-planning`, `test-strategy` and `/ai-eos:plan`: declare `paths` for every check and `scoped_command`
+  where the runner takes test files (a table of scoped commands per runner in `test-levels-by-stack`).
+- `run`, `ship`, `review`, `multi-agent-execution` and its dispatch protocol: a task is verified with
+  `check run <CHK> --files <its test files>` when the check has a scoped command, otherwise
+  `check run-many … --if-stale`. Integration, `/ai-eos:verify` and `quality-assurance` use
+  `check affected --since-pass` to see what must re-run; `run-many --if-stale` reuses path-fresh PASSes, and the
+  gate accepts path-fresh PASSes but never scoped runs.
+- `/ai-eos:analyze`, `/ai-eos:plan`, `/ai-eos:review`, `/ai-eos:verify`, `/ai-eos:run` and `/ai-eos:ship` reserve
+  every ad-hoc agent's ID before the dispatch message, and each prompt starts with the `claim`.
+- Agents: `repository-analyst`, `requirement-analyst`, `architecture-analyst` and `task-planner` claim their ID
+  first (`requirement-analyst` and `task-planner` gain Bash for that command only); `code-reviewer`,
+  `security-engineer` and the `qa-engineer` coverage review claim theirs too.
+- `/ai-eos:analyze` offers a worktree when a different feature is requested while one runs; `/ai-eos:status` lists
+  the features in other worktrees; `/ai-eos:ship` names `worktree remove` after the merge.
+- Docs: developer guide sections Impact-based checks, Worktrees (with what merges cleanly and what is merged by hand)
+  and Ad-hoc reservations; new troubleshooting rows.
+
+## [1.6.0] - 2026-11-02
+
+Parallel development everywhere. A 1.5.0 run waited at four barriers: dispatch took whole waves, verification
+waited until no agent was editing, review started only after everything was verified, and recovery fixed one
+failure at a time. 1.6.0 removes all four, so agent slots stay busy and the critical path sets the wall time,
+and keeps the run time in check: estimated before approval, bounded per agent, with security reviewed as it goes.
+Every stage fans out, analysis and planning included, and the run reports how parallel each stage really was.
+
+### Added
+- **Rolling scheduler** (`scripts/lib/schedule.mjs`): `tasks ready` and `tasks dispatch` take ready tasks from any
+  wave, highest critical-path rank first (complexity weight plus the heaviest chain of dependents), skipping a task
+  whose `files_owned` overlap a running or already-picked task. JSON gains `scheduling`, `critical_path` and
+  `blocked_by_overlap`; each dispatch gains `rank` and `critical`, and so does the `dispatch` event.
+- **Rolling verification:** a check run records `concurrent_tasks` (tasks holding a lock when it starts) and a
+  `scoped_fingerprint` that leaves their owned files out. `task done` accepts such a PASS (named `concurrent`) while
+  nothing outside their ownership has changed.
+- **Concurrent FAIL:** a FAIL taken while other tasks ran is marked `concurrent`, printed `FAIL (concurrent)` by
+  `check run-many`, opens no recovery item and counts no attempt: re-run it after the listed tasks report.
+- **Incremental review:** `aieos review pending|mark|status` and `engineering/.ai-eos/review.json`. During `/ai-eos:run`
+  and `/ai-eos:ship` a background `code-reviewer` (`REVIEW-NNN`, one slot) reviews verified tasks every few
+  completions; the final review covers only what is still pending. New `review` event.
+- **Plan parallelism:** `plan check` prints the critical path, max width and speedup (total weight / critical
+  length; `parallelism` in `--json`) and warns about each pair of tasks serialized by an ownership overlap.
+- Config keys `scheduling` (`rolling` | `waves`) and `verification` (`rolling` | `wave`), both `rolling` by default.
+- **Duration estimate** (`scripts/lib/estimate.mjs`): `plan check` simulates the scheduler and prints
+  `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)` (`estimate` in `--json`). Minutes per complexity
+  are the median of past workflows once there are 3 samples, else config `estimates` (`{XS:5,S:10,M:20,L:35,XL:60}`,
+  `verify_minutes` 2). New `time_budget_minutes` (default `null`): over it, `plan check` warns and names the
+  critical-path tasks to split. Dispatches and the `dispatch` event carry `estimate_ms`.
+- **Overdue agents:** a lock running past `overdue_factor` (default 2) × its estimate is `OVERDUE` in `lock list`
+  and `overdue[]` in `tasks ready --json`, even while it still writes files. `progress.eta_ms` (state and the
+  `progress` event) holds the estimated time left.
+- **Incremental security review:** `review pending|mark|status --kind code|security` (default `code`); `review.json`
+  keeps one record per kind (an old flat record reads as `code`); the `review` event gains `kind`.
+- `parallel_checks: "auto"` (new default) = max(2, min(8, cpus − 1)); a number still wins.
+- **Analysis fan-out:** `aieos analyze shards [--max N] [--json]` splits the tracked source tree into shards of similar
+  size (default min(`max_parallel_agents` − 2, ceil(files / 300))); `aieos analyze merge [--kind requirements]` merges
+  analyst fragments (`engineering/.ai-eos/analysis/<TASK_ID>.md`) between the survey or requirements markers, in
+  order, idempotently.
+- **Planning fan-out:** new read-only agent `task-planner` (`PLANDR-NNN`, routed like architecture-analyst) drafts one
+  requirement group into `engineering/.ai-eos/drafts/<TASK_ID>.json`; `aieos plan merge [--json]` merges the drafts
+  into `tasks.json`, refuses duplicate IDs and unresolved dependencies, then runs `plan check`. Policy lets an analyst
+  write only its own fragment and a planner only its own draft.
+- **Concurrency report:** a `SubagentStart` hook and `subagent-stop` append `agent` start/stop events;
+  `aieos report timing` adds a Concurrency per stage table (wall, agent-busy, average and peak agents,
+  orchestrator-only time; `concurrency` in `--json`) and flags a stage `serial` when agents averaged below 1.5 or the
+  orchestrator worked alone for more than half of it.
+
+### Changed
+- `run`, `ship`, `multi-agent-execution` and its dispatch protocol: a rolling loop with no wave barrier. On each
+  completion: review the report and diff, `check run-many <its CHKs> --if-stale`, `task done`, `tasks dispatch` again
+  to refill the free slots. Integration still runs every mandatory check on a quiet tree.
+- `failure-recovery`: failures owned by different tasks with disjoint ownership are corrected in parallel (one
+  dispatch message, re-run together with `check run-many`); several failures of one task share one correction.
+- `engineering-planning` and `/ai-eos:plan`: plan for width (narrow ownership, split XL tasks on the critical path,
+  real dependencies only) and fix the pairs `plan check` reports as serialized; present the estimate, and over
+  `time_budget_minutes` split the named tasks before submitting.
+- `run`, `ship`, `multi-agent-execution`, `review`: `security-engineer` (`SEC-NNN`) runs in the background beside
+  `code-reviewer` on verified batches (`--kind security`, one slot each); the final review gives each reviewer only
+  its own pending scope and skips one with nothing pending. An `OVERDUE` agent is inspected (its output, recent
+  `tool` events): stuck or looping → stopped, lock released, re-dispatched once with a narrower packet; a second
+  overrun blocks it or splits it by re-plan.
+- `/ai-eos:status` shows the ETA and overdue tasks.
+- `/ai-eos:analyze`: one `repository-analyst` per shard and one `requirement-analyst` per source document (reserved REQ
+  ID ranges), all in one message with the architecture analyst, then `analyze merge`; a refresh for a small change
+  stays one analyst. The repository and requirement analysts gained a shard/fragment mode.
+- `/ai-eos:plan` and `engineering-planning`: a plan of more than about 6 requirements, or several modules, fans out to
+  one task planner per requirement group (disjoint task-ID ranges), then `plan merge`, seam fixes and
+  `plan check --submit`; small plans are written directly as before.
+- Overlapping stages: `/ai-eos:ship` runs the final reviewers in the background while the mandatory checks run;
+  `/ai-eos:verify` starts the QA coverage review alongside the checks; `/ai-eos:release` runs the documentation check
+  while the release engineer writes the notes.
+- `/ai-eos:ship` and `/ai-eos:status --timing` show the concurrency table and explain each `serial` stage and how to
+  widen it.
+- Live view: the band shows slots in use (`▶ 5/7 slots`) and the time left (`~38m left`); the pane marks
+  critical-path tasks `◆`, a concurrent FAIL `✖~` and overdue tasks `⌛` (band too).
+- Settings template pins `v1.6.0`.
+
+### Notes
+- `scheduling: "waves"` with `verification: "wave"` reproduces 1.5.0 exactly.
+- `--if-stale` reuse and `gate --complete` still need a full-tree fingerprint match, so a regression between tasks
+  cannot slip through. Evidence recorded by 1.5.0 stays valid: with nothing excluded the fingerprint is unchanged.
+
 ## [1.5.0] - 2026-11-02
 
 A live view inside Claude Code: while a workflow runs, a pane beside the transcript and a band above the prompt

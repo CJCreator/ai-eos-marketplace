@@ -44,6 +44,7 @@ test('the band shows the state, the percent, the wave glyphs and the context fil
     const head = await ui.find({ type: 'Text', text: /IN_PROGRESS/ })
     expect(head?.text).toMatch(/AI-EOS {2}IN_PROGRESS {2}[▰▱▶▬]{10} 62 %/)
     expect((await ui.find({ type: 'Text', text: /BE-002/ }))?.text).toBe('●BE-002')
+    expect((await ui.find({ type: 'Text', text: /slots/ }))?.text).toBe('▶ 2/7 slots')
     expect((await ui.find({ type: 'Text', text: /BE-003/ }))?.text).toBe('○BE-003')
     expect((await ui.find({ type: 'Text', text: /^✔1$/ }))?.props.bold).toBe(true)
     expect((await ui.find({ type: 'Text', text: /tok/ }))?.text).toMatch(/⏱ 04:12 {3}⬡ 41\.2k tok · \$0\.38/)
@@ -78,4 +79,66 @@ test('the band collapses to its first 40 columns under 80 and yields without a w
     expect((await quiet.find({ type: 'Text' }))?.text).toBe('engine')
     await quiet.unmount()
   }
+})
+
+test('in rolling mode the band shows the slots over max and the wave span of the running tasks', async ($, on) => {
+  const b = board()
+  const rolling: Board = {
+    ...b, scheduling: 'rolling', slots: { running: 2, max: 5 },
+    tasks: [...b.tasks.map(t => (t.task_id === 'FE-002' ? { ...t, wave: 3, critical: true } : t))],
+  }
+  on('state.get', (_, e) => ({
+    value: e.key === 'board' ? { value: { shape: 'board-1', value: rolling }, version: 1 } : { value: undefined, version: 0 },
+  }))
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...bandProps(160), surface })
+    expect((await ui.find({ type: 'Text', text: /slots/ }))?.text).toBe('▶ 2/5 slots · wave 2–3')
+    expect((await ui.find({ type: 'Text', text: /FE-002/ }))?.text).toBe('●◆FE-002')
+    expect((await ui.find({ type: 'Text', text: /BE-002/ }))?.text).toBe('●BE-002')
+    await ui.unmount()
+  }
+})
+
+test('the band shows the ETA, done at 100 %, and ⌛ on a task running past twice its estimate', async ($, on) => {
+  const b = board()
+  const late: Board = {
+    ...b,
+    progress: { ...b.progress, eta_ms: 38 * 60_000, eta_at: NOW },
+    tasks: b.tasks.map(t => (t.task_id === 'BE-002' ? { ...t, critical: true, estimate_ms: 40_000 } : t.task_id === 'FE-002' ? { ...t, estimate_ms: 60_000 } : t)),
+  }
+  let stored = late
+  on('state.get', (_, e) => ({
+    value: e.key === 'board' ? { value: { shape: 'board-1', value: stored }, version: 1 } : { value: undefined, version: 0 },
+  }))
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...bandProps(160), surface })
+    expect((await ui.find({ type: 'Text', text: /IN_PROGRESS/ }))?.text).toMatch(/62 % · ~38m left$/)
+    expect((await ui.find({ type: 'Text', text: /BE-002/ }))?.text).toBe('●◆BE-002⌛')
+    expect((await ui.find({ type: 'Text', text: /FE-002/ }))?.text).toBe('●FE-002')
+    await ui.unmount()
+  }
+  stored = { ...late, state: 'COMPLETED', progress: { ...late.progress, percent: 100, eta_ms: 0 } }
+  const done = await $.ui.mount({ ...bandProps(160), surface: 'terminal' })
+  expect((await done.find({ type: 'Text', text: /COMPLETED/ }))?.text).toMatch(/100 % · done$/)
+  await done.unmount()
+  stored = { ...late, progress: { ...late.progress, eta_ms: null } }
+  const unknown = await $.ui.mount({ ...bandProps(160), surface: 'terminal' })
+  expect((await unknown.find({ type: 'Text', text: /IN_PROGRESS/ }))?.text).toMatch(/62 %$/)
+  await unknown.unmount()
+})
+
+test('the band shows the other worktrees\' workflows, and nothing for them when there are none', async ($, on) => {
+  let stored: Board = { ...board(), features: [{ name: 'auth', state: 'IN_PROGRESS', percent: 64.2 }, { name: 'billing', state: 'PLANNING', percent: 20 }] }
+  on('state.get', (_, e) => ({
+    value: e.key === 'board' ? { value: { shape: 'board-1', value: stored }, version: 1 } : { value: undefined, version: 0 },
+  }))
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...bandProps(160), surface })
+    expect((await ui.find({ type: 'Text', text: /features/ }))?.text).toBe('+2 features: auth 64% · billing 20%')
+    await ui.unmount()
+  }
+  stored = { ...board(), features: [] }
+  const none = await $.ui.mount({ ...bandProps(160), surface: 'terminal' })
+  expect(await none.find({ type: 'Text', text: /feature/ })).toBeUndefined()
+  await none.unmount()
 })

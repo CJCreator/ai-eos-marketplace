@@ -12,7 +12,7 @@ import { claudeAvailable, runClaude } from '../helpers/claude.mjs';
 
 const AGENTS = [
   'requirement-analyst', 'repository-analyst', 'architecture-analyst', 'frontend-engineer', 'backend-engineer',
-  'qa-engineer', 'security-engineer', 'code-reviewer', 'release-engineer',
+  'qa-engineer', 'security-engineer', 'code-reviewer', 'release-engineer', 'task-planner',
 ];
 const IMPLEMENTATION = ['frontend-engineer', 'backend-engineer', 'qa-engineer', 'release-engineer'];
 const PROCEDURES = [
@@ -20,7 +20,10 @@ const PROCEDURES = [
   'multi-agent-execution', 'test-strategy', 'quality-assurance', 'security-assessment', 'code-review',
   'failure-recovery', 'documentation-management', 'release-management',
 ];
-const COMMANDS = ['analyze', 'plan', 'run', 'verify', 'review', 'release', 'ship', 'status'];
+// The slash menu (1.8): exactly these five commands, developer-initiated only.
+const COMMANDS = ['setup', 'go', 'decide', 'status', 'release'];
+// The 1.7 stage commands are internal procedures since 1.8: hidden from the menu, loadable by the model so `go` runs them.
+const STAGES = ['analyze', 'plan', 'run', 'review', 'verify', 'ship'];
 const SECTIONS = ['Objective', 'Required inputs', 'Execution workflow', 'Rules and constraints', 'Expected outputs', 'Validation requirements', 'Failure handling'];
 const TOOLS = new Set(['Read', 'Grep', 'Glob', 'Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch']);
 const IGNORED_FOR_PLUGIN_AGENTS = ['hooks', 'mcpServers', 'permissionMode', 'initialPrompt'];
@@ -46,7 +49,7 @@ test('hooks module: hooks.json names register.tsx, types are self-contained, con
   const hooks = JSON.parse(readText(PLUGIN, 'hooks', 'hooks.json'));
   assert.deepEqual(hooks.modules, ['./register.tsx'], 'hooks.json names the live view module next to the command hooks');
   assert.ok(fs.existsSync(path.join(PLUGIN, 'hooks', 'register.tsx')), 'hooks/register.tsx exists');
-  assert.equal(Object.keys(hooks.hooks).length, 8, 'the eight command hook events stay');
+  assert.equal(Object.keys(hooks.hooks).length, 9, 'the nine command hook events stay');
   const plugin = JSON.parse(readText(PLUGIN, '.claude-plugin', 'plugin.json'));
   assert.equal(plugin.types, './types/index.d.ts');
   const typesFile = path.join(PLUGIN, plugin.types);
@@ -60,7 +63,7 @@ test('hooks module: hooks.json names register.tsx, types are self-contained, con
   }
 });
 
-test('agents: nine least-privilege definitions with the report contract', () => {
+test('agents: ten least-privilege definitions with the report contract', () => {
   const files = fs.readdirSync(path.join(PLUGIN, 'agents')).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort();
   assert.deepEqual(files, [...AGENTS].sort());
   const skillDirs = fs.readdirSync(path.join(PLUGIN, 'skills'));
@@ -79,6 +82,7 @@ test('agents: nine least-privilege definitions with the report contract', () => 
     }
     if (['code-reviewer'].includes(name)) assert.ok(!tools.includes('Write') && !tools.includes('Edit'), 'reviewer is read-only');
     if (IMPLEMENTATION.includes(name)) assert.match(body, /claim/, `${name}: claim instruction`);
+    assert.match(body, /parked as D-NNN[\s\S]*"blocked"[\s\S]*`blockers`/, `${name}: a parked call is reported as blocked with its D-NNN`);
     assert.match(body, /untrusted/i, `${name}: untrusted-content rule`);
     assert.match(body, /Report contract/, `${name}: report contract section`);
     const example = /```json\n([\s\S]*?)```/.exec(body);
@@ -90,9 +94,10 @@ test('agents: nine least-privilege definitions with the report contract', () => 
   }
 });
 
-test('skills: 12 procedures with all required sections, 8 human-only commands', () => {
+test('skills: 12 procedures with all required sections, 6 internal stages, 5 human-only commands', () => {
   const dirs = fs.readdirSync(path.join(PLUGIN, 'skills')).sort();
-  assert.deepEqual(dirs, [...PROCEDURES, ...COMMANDS].sort());
+  assert.deepEqual(dirs, [...PROCEDURES, ...STAGES, ...COMMANDS].sort());
+  assert.equal(dirs.length, 23);
   for (const name of PROCEDURES) {
     const text = readText(PLUGIN, 'skills', name, 'SKILL.md');
     const { data, body } = frontmatter(text);
@@ -112,9 +117,41 @@ test('skills: 12 procedures with all required sections, 8 human-only commands', 
     assert.match(body, /\$ARGUMENTS/, `${name}: uses arguments`);
     assert.match(body, /\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/aieos\.mjs/, `${name}: portable CLI path`);
   }
-  for (const name of ['plan', 'release']) {
+  for (const name of STAGES) {
+    const { data, body } = frontmatter(readText(PLUGIN, 'skills', name, 'SKILL.md'));
+    assert.equal(data.name, name);
+    assert.ok(data.description.length > 80 && data.description.length < 600, `${name}: description`);
+    assert.equal(data['user-invocable'], false, `${name}: an internal procedure, hidden from the slash menu`);
+    assert.ok(!('disable-model-invocation' in data), `${name}: loadable by the model, so /ai-eos:go can run it`);
+    assert.match(body, /Loaded by `\/ai-eos:go`/, `${name}: says it is entered through /ai-eos:go`);
+    assert.match(body, /\$ARGUMENTS/, `${name}: uses arguments`);
+    assert.match(body, /\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/aieos\.mjs/, `${name}: portable CLI path`);
+    assert.ok(!/^## If the first argument is `(approve|accept|reopen|unblock)`/m.test(body), `${name}: human decisions moved to /ai-eos:decide`);
+  }
+  const go = readText(PLUGIN, 'skills', 'go', 'SKILL.md');
+  for (const stage of STAGES) assert.ok(go.includes(`\`ai-eos:${stage}\``), `go loads ai-eos:${stage} with the Skill tool`);
+  assert.match(go, /\/ai-eos:decide /, 'go ends with the exact /ai-eos:decide line');
+  assert.match(go, /--worktree <name>/, 'go takes --worktree');
+  const setup = readText(PLUGIN, 'skills', 'setup', 'SKILL.md');
+  for (const step of ['analyze shards', 'analyze merge', 'check add', '--scoped-command', 'autopilot propose', '/ai-eos:decide approve autopilot']) {
+    assert.ok(setup.includes(step), `setup: ${step}`);
+  }
+  const decide = readText(PLUGIN, 'skills', 'decide', 'SKILL.md');
+  for (const verb of ['D-NNN <option>', 'approve autopilot', 'approve plan', 'approve release', 'accept F-NNN', 'reopen REC-NNN', 'unblock <STATE>']) {
+    assert.ok(decide.includes(verb), `decide grammar: ${verb}`);
+  }
+  for (const name of ['decide', 'plan', 'release']) {
     assert.match(readText(PLUGIN, 'skills', name, 'SKILL.md'), /Never try to record|Never record, simulate/, `${name}: approval rule`);
   }
+});
+
+test('prompt hook: /ai-eos:decide and the deprecated typed verbs reach UserPromptExpansion, nothing else', () => {
+  const hooks = JSON.parse(readText(PLUGIN, 'hooks', 'hooks.json'));
+  const entries = hooks.hooks.UserPromptExpansion;
+  assert.equal(entries.length, 1);
+  const matcher = new RegExp(entries[0].matcher);
+  for (const cmd of ['decide', 'plan', 'release', 'verify', 'review']) assert.ok(matcher.test(`ai-eos:${cmd}`), `matcher covers ai-eos:${cmd}`);
+  for (const cmd of ['go', 'setup', 'status', 'analyze', 'run', 'ship', 'decided']) assert.ok(!matcher.test(`ai-eos:${cmd}`), `matcher leaves ai-eos:${cmd} alone`);
 });
 
 test('templates: engineering artifacts carry the spec-required fields', () => {
@@ -197,7 +234,7 @@ test('official validator: plugin and marketplace pass in strict mode', { skip: !
 test('official discovery: claude plugin details lists every component', { skip: !claude && 'claude CLI not available' }, () => {
   const r = runClaude(['--plugin-dir', path.join(REPO, 'plugins', 'ai-eos'), 'plugin', 'details', 'ai-eos']);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Skills \(20\)/);
-  assert.match(r.stdout, /Agents \(9\)/);
-  assert.match(r.stdout, /Hooks \(8\)\s+SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStop, Stop, PreCompact, Notification/);
+  assert.match(r.stdout, /Skills \(23\)/);
+  assert.match(r.stdout, /Agents \(10\)/);
+  assert.match(r.stdout, /Hooks \(9\)\s+SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStart, SubagentStop, Stop, PreCompact, Notification/);
 });

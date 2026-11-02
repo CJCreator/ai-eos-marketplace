@@ -7,7 +7,7 @@ export type LogEvent = {
   seq: number
   type:
     | 'state' | 'task' | 'dispatch' | 'report' | 'lock' | 'check' | 'recovery'
-    | 'prompt' | 'tool' | 'progress' | 'archive' | 'usage'
+    | 'prompt' | 'tool' | 'progress' | 'archive' | 'usage' | 'review'
   [field: string]: unknown
 }
 
@@ -44,8 +44,19 @@ export type TaskRow = {
   last_tool: string | null    // "Edit src/server/auth.js", "Bash npm test"
   last_tool_at: number | null
   last_file: string | null
-  checks: { check_id: string; verdict: string | null }[]
+  /** `concurrent`: a FAIL taken while other tasks ran (re-run it; not a real failure yet). */
+  checks: { check_id: string; verdict: string | null; concurrent?: boolean }[]
   usage: Usage
+  /** On the critical path (from the dispatch event); drawn as ◆. */
+  critical?: boolean
+  /** Scheduling rank of the latest dispatch (1 = dispatched first when slots are scarce). */
+  rank?: number | null
+  /** Marked by a code `review` event since its latest dispatch (incremental review). */
+  reviewed?: boolean
+  /** Marked by a `review` event of kind `security` since its latest dispatch. */
+  security_reviewed?: boolean
+  /** The engine's estimate of the latest dispatch (ms); null when the dispatch carried none. */
+  estimate_ms?: number | null
   /** Live status of the subagent from $.agent.list(), when it is known. */
   live: 'pending' | 'running' | 'waiting' | 'idle' | 'completed' | 'failed' | 'killed' | null
   /** ms when the row last changed state: drives the flash / fade animations. */
@@ -71,8 +82,13 @@ export type Board = {
   tasks: TaskRow[]
   prompt: PromptWaiting | null   // a permission prompt waiting on the person
   recoveries: RecoveryRow[]
-  checks: { pass: number; fail: number; total: number }
-  progress: { percent: number; phase: string; previous: number; changed_at: number }
+  /** `concurrent` counts the FAILs among `fail` taken while other tasks ran (to re-run). */
+  checks: { pass: number; fail: number; total: number; concurrent?: number }
+  /**
+   * `eta_ms`: the engine's remaining simulated run time (0 at COMPLETED, null unknown), as of
+   * `eta_at` (ms the module learned it), so a drawing can count it down between progress events.
+   */
+  progress: { percent: number; phase: string; previous: number; changed_at: number; eta_ms?: number | null; eta_at?: number }
   usage: { workflow: Usage; by_phase: Record<string, Usage> }
   context_percent: number | null // the main conversation's context-window fill
   rate_limits: { name: string; used_percent: number; resets_at: number | null }[]
@@ -83,6 +99,39 @@ export type Board = {
   pending_cards: Milestone[]
   /** Latest verdict per check_id (what `checks` totals are computed from); absent on an unfolded board. */
   check_verdicts?: Record<string, string>
+  /** check_ids whose latest FAIL was taken while other tasks ran. */
+  concurrent_checks?: string[]
+  /** Running tasks over `max_parallel_agents` (the engine's slots). */
+  slots?: { running: number; max: number }
+  /** Scheduling mode from the latest dispatch event (`rolling` overlaps waves). */
+  scheduling?: 'rolling' | 'waves' | null
+  /** Incremental reviews seen (review events, every kind) and who made the latest; `security_events` counts kind `security`. */
+  review?: { events: number; reviewer: string | null; at: number | null; security_events?: number }
+  /** Background reviewer subagents running that are not bound to a task. */
+  reviewers_running?: number
+  /** Other features' workflows (`aieos worktree`), read from the main checkout's registry; absent or empty when none. */
+  features?: FeatureRow[]
+  /** Open decisions of engineering/.ai-eos/inbox.json (`aieos inbox`); absent or empty when none wait. */
+  inbox?: InboxRow[]
+  /** The autopilot policy: true approved and valid, false needs `/ai-eos:decide approve autopilot`, null/absent no policy configured. */
+  autopilot?: boolean | null
+}
+
+/** One open inbox item, as the band counts it and the pane lists it. */
+export type InboxRow = {
+  id: string                 // D-001
+  kind: string               // plan, ask, question, recovery, …
+  summary: string
+  options: string[]
+  recommended: string | null
+  created_at: string | null
+}
+
+/** Another worktree's workflow, as the band shows it (`auth 64%`). */
+export type FeatureRow = {
+  name: string           // the worktree name, or `main` for the main checkout seen from a worktree
+  state: string | null   // its workflow state
+  percent: number        // 0..100
 }
 
 export type Milestone = {
@@ -103,6 +152,10 @@ export type LiveConfig = {
   notify: boolean
   tick_ms: number
   budget_usd: number | null
+  /** Top-level `max_parallel_agents` of the config (not under `live`). */
+  max_parallel_agents: number
+  /** Top-level `overdue_factor` of the config: a running task past this × its estimate is overdue (default 2). */
+  overdue_factor: number
 }
 
 

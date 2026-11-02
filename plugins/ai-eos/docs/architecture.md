@@ -11,11 +11,13 @@
    |---|---|
    | Check verdict | `aieos check run`: real exit code, redacted log, SHA-256 |
    | Plan validity | `aieos plan check`: schema, DAG, requirement coverage, ownership overlap |
-   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:plan approve` / `/ai-eos:release approve` |
+   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:decide …` (and the deprecated `/ai-eos:plan approve` / `/ai-eos:release approve` aliases); `plan check --submit` for a plan inside an approved autopilot envelope |
    | Task verified | `aieos task done`: valid report + fresh PASS evidence for its validation checks |
    | Retry limit | `aieos` recovery engine (≤ 3 attempts, refuses unchanged retries) |
    | Completion | `aieos gate --complete` (+ Stop hook) |
    | Concurrent edits | locks + PreToolUse ownership check |
+   | Which agent writes a fragment or draft | ad-hoc reservations (`lock reserve`) bound by `claim` + PreToolUse |
+   | Which checks a change re-runs | `paths` fingerprints (`check affected`, path-fresh reuse) |
    | Destructive/secret operations | PreToolUse guards (+ your permissions/sandbox) |
 
 3. **Artifacts in the repository.** `engineering/*.md` for people, `engineering/.ai-eos/*.json` for the engine,
@@ -25,9 +27,9 @@
 
 | Component | Location | Role |
 |---|---|---|
-| Command skills (6) | `skills/{analyze,plan,run,verify,review,release}` | Developer entry points; orchestration playbooks |
+| Command skills (8) | `skills/{analyze,plan,run,verify,review,release,ship,status}` | Developer entry points; orchestration playbooks |
 | Procedure skills (12) | `skills/<procedure>` | Reusable stage procedures loaded on demand |
-| Agents (9) | `agents/*.md` | Focused workers with least-privilege tools |
+| Agents (10) | `agents/*.md` | Focused workers with least-privilege tools |
 | Engine | `scripts/aieos.mjs`, `scripts/cmd/*`, `scripts/lib/*` | State machine, plans, locks, checks, recovery, gates, trace |
 | Hooks | `hooks/hooks.json`, `hooks/scripts/*` | Guards, report capture, approvals, checkpoints, context |
 | Schemas | `schemas/*.schema.json` | task, agent-report, evidence, workflow-state, approval, config |
@@ -45,9 +47,13 @@ engineering/
     tasks.json                  the plan (frozen after approval)
     approvals.json              approvals (hook-written, protected)
     locks.json                  running tasks: ownership + agent binding
+    adhoc.json                  ad-hoc reservations (REPO-, PLANDR-, REVIEW-… IDs) and their agent binding
+    worktrees.json              main checkout only: registered feature worktrees (git-ignored)
     reports/<TASK>.json         captured agent reports (+ history/)
     evidence/EV-NNNN.json       evidence records (protected) and logs/EV-NNNN.log
-    recovery.json findings.json touched.json
+    recovery.json findings.json touched.json review.json
+    analysis/<TASK>.md          analyst fragments (one per shard or source), merged by `aieos analyze merge`
+    drafts/<PLANDR>.json        task-planner drafts { tasks: [...] }, merged by `aieos plan merge`
     checkpoints/                PreCompact snapshots (git-ignored)
 ```
 
@@ -56,8 +62,10 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
 
 ## Execution model
 
-1. `/ai-eos:run` asks the engine for dispatchable tasks (dependencies verified, ownership disjoint within the wave,
-   ≤ `max_parallel_agents`, default 7).
+1. The run stage of `/ai-eos:go` asks the engine for dispatchable tasks (`scripts/lib/schedule.mjs`): ready tasks from any wave
+   (dependencies VERIFIED), highest critical-path rank first, ownership disjoint from running and already-picked
+   tasks, ≤ `max_parallel_agents` (default 7) minus running locks. `scheduling: "waves"` restricts it to the first
+   wave with a ready task.
 2. For each, the orchestrator acquires a lock and renders a **task packet** (task, ownership, acceptance criteria,
    validation commands, report contract, claim command).
 3. Agents are launched together. Each agent's first action is `aieos claim <TASK>`. The PreToolUse hook sees the
@@ -65,7 +73,52 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
    instance is checked against the task's globs.
 4. When an agent stops, the SubagentStop hook extracts the JSON report, validates it (sending the agent back once if
    invalid), stores it, moves the task to `REPORTED`, and releases the lock.
-5. The orchestrator reviews the diff, runs the task's checks, and `aieos task done` verifies it with fresh evidence.
+5. The orchestrator reviews the diff, runs the task's checks at once, and `aieos task done` verifies it with fresh
+   evidence, then dispatches again to refill the slot. Evidence taken while other tasks hold locks records them
+   (`concurrent_tasks`) with a fingerprint that excludes their ownership: such a PASS verifies the task while only
+   their files change, and such a FAIL opens no recovery item (re-run after they report). Integration then runs
+   every mandatory check on a quiet tree. `verification: "wave"` restores the 1.5 wave barrier.
+6. Every few verified tasks background code and security reviewers review `aieos review pending --kind code` and
+   `--kind security`; `aieos review mark --kind …` records the reviewed fingerprint per kind in `review.json`, so the
+   final review covers only what changed since.
+7. **Impact-based checks.** A check that declares `paths` also records `paths_fingerprint` (the tree fingerprint
+   restricted to those globs). Its PASS stays valid while either fingerprint matches, so `check run-many --if-stale`
+   re-runs only the checks a change reaches (`aieos check affected` lists them). A task can be verified with a
+   scoped run of its own test files (`check run <CHK> --files …` through the check's `scoped_command`); the gate and
+   `--if-stale` never accept scoped evidence. `impact.enabled: false` restores strict full-tree freshness.
+8. `plan check` estimates the run by simulating this scheduler (`scripts/lib/estimate.mjs`, minutes per complexity
+   calibrated from past workflows); a lock past `overdue_factor` × its estimate is `OVERDUE`, and
+   `progress.eta_ms` holds the time left.
+
+## Stage fan-out
+
+Every stage runs several agents at once where the work splits; the orchestrator only merges and decides.
+
+| Stage | Agents in parallel | Merged by |
+|---|---|---|
+| analyze | one `repository-analyst` per shard (`aieos analyze shards`: ≤ `max_parallel_agents` − 2 shards, ~300 files each, by top-level directory); one `requirement-analyst` per source document (reserved REQ ID ranges); `architecture-analyst` | `aieos analyze merge` (survey markers, shard order); `--kind requirements` |
+| plan | one `task-planner` per requirement group (> ~6 requirements or several modules; disjoint task-ID ranges); small plans written by the orchestrator | `aieos plan merge` (duplicate IDs and unresolved dependencies refused), then `plan check` |
+| run | rolling scheduler, critical path first, ownership-disjoint tasks | `task done` per task |
+| review | background `code-reviewer` and `security-engineer` on verified batches | `review mark --kind …` |
+| verify | checks in parallel (`parallel_checks`); `qa-engineer` coverage review in the background from the start; corrections of independent failures in one message | `gate --complete` |
+| ship | final reviewers in the background while the mandatory `check run-many` runs | findings → corrections → `--if-stale` |
+| release | documentation check by the orchestrator while `release-engineer` writes the notes | `release prepare` |
+
+The SubagentStart and SubagentStop hooks append `agent` start/stop events, and `aieos report timing` turns them into a
+**Concurrency per stage** table (average and peak agents running, orchestrator-only time). A stage with agents but
+an average below 1.5, or more than half its time with no agent running, is flagged `serial`.
+
+## Ad-hoc agents and parallel features
+
+Agents without a task lock (analysts, planners, reviewers) are bound too: the orchestrator reserves each ID with
+`aieos lock reserve <ID> --agent <type>` (`engineering/.ai-eos/adhoc.json`), the agent's first command
+`aieos claim <ID>` binds its `agent_id` in the PreToolUse hook, and the write policy then lets it write only the
+fragment or draft named after its own ID. SubagentStop releases the reservation; `archive` clears the file.
+
+Several features run at once in **git worktrees**, one workflow each (`aieos worktree new|list|remove`). The main
+checkout keeps a registry (`worktrees.json`) that `worktree list` and the live view read; each worktree's engine,
+hooks and guards see only their own checkout, so a sibling worktree is outside the project root. How their records
+merge back: [developer guide, Worktrees](developer-guide.md#worktrees-17).
 
 ## Traceability
 
@@ -80,4 +133,5 @@ without checks).
 - **More agents/skills:** add `agents/<name>.md` / `skills/<name>/SKILL.md`. New implementation agents must be added to
   `scripts/lib/agents.mjs` and `task.schema.json` so ownership enforcement applies.
 - **Stack-specific add-ons:** separate plugins in the same marketplace (for example `ai-eos-flutter`) contributing skills.
-- Deferred to later versions: per-agent git worktree isolation, signed approvals, metrics dashboards.
+- Deferred to later versions: per-agent git worktree isolation (1.7 isolates per feature, not per agent), signed
+  approvals, metrics dashboards.

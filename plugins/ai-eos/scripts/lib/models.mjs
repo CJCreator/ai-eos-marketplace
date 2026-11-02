@@ -17,6 +17,8 @@ export const AGENT_DEFAULT_MODELS = Object.freeze({
   'repository-analyst': 'sonnet',
   // Judgment-heavy: trade-offs, threat analysis, finding subtle defects. Misses are costly.
   'architecture-analyst': 'opus',
+  // Planning fan-out: one planner per requirement group decomposes work into tasks (P12).
+  'task-planner': 'opus',
   'security-engineer': 'opus',
   'code-reviewer': 'opus',
   // Implementation defaults; per-task routing by complexity overrides these (see BY_COMPLEXITY).

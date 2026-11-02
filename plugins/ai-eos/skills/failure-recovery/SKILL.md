@@ -21,6 +21,10 @@ unresolved failure.
   (`engineering/.ai-eos/evidence/logs/EV-NNNN.log`).
 - The related task(s), their agent reports and file ownership.
 
+A `FAIL (concurrent)` (the run overlapped tasks still holding locks) is not an input: it opens no item and counts no
+attempt. Re-run it after the listed tasks report; only a FAIL that repeats without them comes here. With
+`verification: "wave"` every FAIL comes here.
+
 ## Execution workflow
 
 1. **Capture.** `aieos recovery open --check <CHK> --category <c>`. Recovery categories describe the *failure*:
@@ -37,13 +41,20 @@ unresolved failure.
    *Correction* section: check ID, evidence ID, failure excerpt, root cause, and the expected change. Pass `model`
    from `aieos task packet <TASK> --json` (`model`): the engine escalates to a stronger model for each correction
    attempt. Wait for its report.
-5. **Re-run.** `aieos check run <CHK>`. This counts as an attempt, and it is refused if the code has not changed since
+5. **Re-run.** `aieos check run <CHK>` (the full command: a scoped `--files` run is refused while a recovery item is
+   open). This counts as an attempt, and it is refused if the code has not changed since
    the last attempt.
 6. **Regression.** After a PASS, re-run every mandatory check in one call: `aieos check run-many <CHK>... --if-stale`.
 7. **Close.** A PASS resolves the item automatically. Re-verify the task with `aieos task done <TASK>` after its report.
-8. **Escalate.** The last allowed failure marks the item, its tasks and the workflow **BLOCKED** automatically.
+8. **Several failures at once.** Group them by owning task first.
+   - One task with several failures → one correction dispatch whose Correction section covers all of them.
+   - Different tasks with **disjoint ownership** → correct in parallel: `recovery open` each item, `recovery note`
+     each, `lock acquire` each owning task, dispatch every correction **in one message**, and after all have
+     reported re-run their checks together with `aieos check run-many <CHK>...`.
+   - Overlapping ownership, or one root cause behind several tasks' failures → one at a time, the root cause first.
+9. **Escalate.** The last allowed failure marks the item, its tasks and the workflow **BLOCKED** automatically.
    Stop. Report the evidence IDs, root-cause notes and what was tried. Only the developer can reopen
-   (they type `/ai-eos:verify reopen REC-NNN <reason>`) or unblock (`/ai-eos:verify unblock RECOVERING <reason>`).
+   (they type `/ai-eos:decide reopen REC-NNN <reason>`) or unblock (`/ai-eos:decide unblock RECOVERING <reason>`).
 
 ## Rules and constraints
 

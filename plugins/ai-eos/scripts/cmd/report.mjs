@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { UsageError } from '../lib/errors.mjs';
 import { extractReport, validateReport } from '../lib/reports.mjs';
-import { buildTiming, renderTiming } from '../lib/timing.mjs';
+import { buildPromptsReport, buildTiming, renderPromptsReport, renderTiming } from '../lib/timing.mjs';
 
 export async function run({ root, args, flags, out }) {
   const [sub, file] = args;
@@ -10,7 +10,12 @@ export async function run({ root, args, flags, out }) {
     out.print(renderTiming(t), t);
     return 0;
   }
-  if (sub !== 'validate' || !file) throw new UsageError('Usage: aieos report validate <file.json|file.md|-> [--agent-type ai-eos:<agent>] · aieos report timing [--tokens]');
+  if (sub === 'prompts') {
+    const r = buildPromptsReport(root);
+    out.print(renderPromptsReport(r), r);
+    return 0;
+  }
+  if (sub !== 'validate' || !file) throw new UsageError('Usage: aieos report validate <file.json|file.md|-> [--agent-type ai-eos:<agent>] · aieos report timing [--tokens] · aieos report prompts');
   const text = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
   let report;
   try {

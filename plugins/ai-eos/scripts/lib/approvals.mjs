@@ -1,7 +1,10 @@
 // Human approval records, bound to the SHA-256 of the approved artifact.
-// Records are written only by the UserPromptExpansion hook (human-typed command) or
-// the human-only CLI; agents are denied write access by the PreToolUse guards.
+// Records are written only by the UserPromptExpansion hook (human-typed command), the human-only CLI,
+// or, for a plan inside an approved autopilot envelope, `plan check --submit` (source "autopilot",
+// bound to the plan hash and naming the policy approval). Agents are denied write access by the guards.
+// Types: plan (plan.md + tasks.json), release (release-notes.md), autopilot (the config's autopilot block).
 import { spawnSync } from 'node:child_process';
+import { autopilotBlockHash, rawAutopilot } from './config.mjs';
 import { nowIso, readJson, readText, sha256Text, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { planHash, stripGenerated } from './plan.mjs';
@@ -17,8 +20,15 @@ export function releaseHash(root) {
   return text === null ? null : sha256Text(stripGenerated(text));
 }
 
+/** Approval hash of the autopilot block in ai-eos.config.json (canonical, without proposed_from/summary). */
+export function autopilotHash(root) {
+  return autopilotBlockHash(rawAutopilot(root).block);
+}
+
 export function artifactHash(root, type) {
-  return type === 'plan' ? planHash(root) : releaseHash(root);
+  if (type === 'plan') return planHash(root);
+  if (type === 'autopilot') return autopilotHash(root);
+  return releaseHash(root);
 }
 
 export function activeApproval(root, type) {
@@ -68,7 +78,7 @@ export function recordAttempt(root, type, ok, reason) {
  * Append an approval. Callers must have verified preconditions (see preconditions.mjs).
  * Supersedes any earlier active approval of the same type.
  */
-export function addApproval(root, type, { source, sessionId = null, approver, version = null, note }) {
+export function addApproval(root, type, { source, sessionId = null, approver, version = null, note, policyId }) {
   const hash = artifactHash(root, type);
   if (!hash) throw new Error(`Cannot approve ${type}: artifact missing`);
   return updateJson(workspace(root).approvals, EMPTY, (data) => {
@@ -81,6 +91,7 @@ export function addApproval(root, type, { source, sessionId = null, approver, ve
       session_id: sessionId, source, status: 'active', version,
     };
     if (note) record.note = note;
+    if (policyId) record.policy_id = policyId;
     data.approvals.push(record);
     data.last_attempt = { at: record.approved_at, type, ok: true, reason: `Recorded ${id}` };
     return record;

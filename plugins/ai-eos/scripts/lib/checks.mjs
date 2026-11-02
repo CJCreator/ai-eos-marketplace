@@ -7,9 +7,11 @@ import { spawnSync } from 'node:child_process';
 import { loadConfig } from './config.mjs';
 import { appendEvent } from './events.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
+import { loadLocks } from './locks.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, listFiles, nowIso, readJson, sha256File, withLock } from './io.mjs';
 import { table, writeSection } from './markers.mjs';
-import { aieosScript, workspace } from './paths.mjs';
+import { matchAny } from './glob.mjs';
+import { aieosScript, relToRoot, toPosix, workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
 import { refreshProgress } from './progress.mjs';
 import { validateWith } from './schema.mjs';
@@ -27,13 +29,16 @@ export function buildCatalog(root) {
   const add = (entry, source) => {
     const existing = catalog.get(entry.check_id);
     if (!existing) {
-      catalog.set(entry.check_id, { ...entry, sources: [source] });
+      catalog.set(entry.check_id, { ...entry, paths: entry.paths ? [...new Set(entry.paths)].sort() : undefined, sources: [source] });
       return;
     }
     existing.mandatory = existing.mandatory || entry.mandatory;
     existing.serial = existing.serial || entry.serial;
     existing.requirement_ids = [...new Set([...existing.requirement_ids, ...entry.requirement_ids])];
     existing.task_ids = [...new Set([...existing.task_ids, ...entry.task_ids])];
+    // Impact: the union of every source's covered paths; the first scoped_command declared wins.
+    if (entry.paths) existing.paths = [...new Set([...(existing.paths || []), ...entry.paths])].sort();
+    if (!existing.scoped_command && entry.scoped_command) existing.scoped_command = entry.scoped_command;
     existing.sources.push(source);
   };
   for (const c of config.checks || []) {
@@ -41,6 +46,7 @@ export function buildCatalog(root) {
       check_id: c.check_id, name: c.name, command: c.command, category: c.category,
       mandatory: Boolean(c.mandatory), requirement_ids: c.requirement_ids || [], task_ids: [],
       timeout_s: c.timeout_s || DEFAULT_TIMEOUT_S, serial: Boolean(c.serial),
+      paths: impactPaths(c.paths), scoped_command: c.scoped_command || undefined,
     }, 'config');
   }
   for (const t of plan?.tasks || []) {
@@ -49,10 +55,103 @@ export function buildCatalog(root) {
         check_id: v.check_id, name: v.name, command: v.command, category: v.category,
         mandatory: true, requirement_ids: t.requirement_ids || [], task_ids: [t.task_id],
         timeout_s: v.timeout_s || DEFAULT_TIMEOUT_S, serial: Boolean(v.serial),
+        paths: impactPaths(v.paths), scoped_command: v.scoped_command || undefined,
       }, t.task_id);
     }
   }
+  for (const c of catalog.values()) {
+    if (!c.paths) delete c.paths;
+    if (!c.scoped_command) delete c.scoped_command;
+  }
   return catalog;
+}
+
+function impactPaths(paths) {
+  const list = (paths || []).map((p) => String(p).trim()).filter(Boolean);
+  return list.length ? list : undefined;
+}
+
+/** `impact.enabled` (default true): path-scoped freshness and scoped runs. false = strict full-tree freshness. */
+export function impactEnabled(root) {
+  return loadConfig(root).config?.impact?.enabled !== false;
+}
+
+/** Scoped evidence (`check run --files`) only ever counts for `task done`. */
+export const isScoped = (e) => Boolean(e?.scope);
+
+/**
+ * The evidence integration decisions (`--if-stale` reuse, `gate --complete`) look at per check: the latest full run,
+ * unless a later scoped run did not PASS (a failure is never hidden behind an older PASS).
+ */
+export function latestForIntegration(evidence) {
+  const latest = new Map();
+  for (const e of evidence) {
+    if (!isScoped(e) || e.verdict !== 'PASS') latest.set(e.check_id, e);
+  }
+  return latest;
+}
+
+/**
+ * Freshness judge for PASS evidence, shared by `--if-stale`, `task done` and the gate. Returns how it is fresh:
+ * 'full' (the full tree fingerprint matches), 'paths' (impact on, the check declares `paths`, the evidence recorded a
+ * paths_fingerprint for the same path set and it still matches) or null (stale). `ctx` caches fingerprints:
+ * { fingerprint, impact, cache: Map }.
+ */
+export function freshness(root, check, e, ctx = {}) {
+  if (!e?.tree_fingerprint) return null;
+  ctx.fingerprint ??= treeFingerprint(root);
+  if (e.tree_fingerprint === ctx.fingerprint) return 'full';
+  ctx.impact ??= impactEnabled(root);
+  if (!ctx.impact || !check?.paths?.length || !e.paths_fingerprint || !Array.isArray(e.paths)) return null;
+  if (JSON.stringify([...e.paths].sort()) !== JSON.stringify(check.paths)) return null;
+  ctx.cache ??= new Map();
+  const key = JSON.stringify(check.paths);
+  if (!ctx.cache.has(key)) ctx.cache.set(key, treeFingerprint(root, { include: check.paths }));
+  return ctx.cache.get(key) === e.paths_fingerprint ? 'paths' : null;
+}
+
+/** Do changed files touch a check? A check without `paths` is affected by everything. */
+export function checkAffected(check, changedFiles) {
+  if (!check.paths?.length || changedFiles === null) return true;
+  return changedFiles.some((f) => matchAny(f, check.paths, { anchored: true }));
+}
+
+// Characters a file argument may carry: it is wrapped in double quotes, which is safe for POSIX sh, cmd.exe and
+// PowerShell only when none of " $ ` \ % ! or control characters occur.
+const UNSAFE_FILE = /["$`\\%!\r\n\t\0\x01-\x1f\x7f]/;
+
+/**
+ * Validate `--files` for a scoped run: relative, inside the project root, no characters the shells cannot quote.
+ * Returns the normalized POSIX paths; throws with a message on the first bad one.
+ */
+export function normalizeScopeFiles(root, files) {
+  const out = [];
+  for (const raw of files) {
+    const f = toPosix(String(raw).trim());
+    if (!f) continue;
+    if (UNSAFE_FILE.test(f)) throw new Error(`--files: "${f}" contains characters that cannot be quoted safely for every shell`);
+    if (path.isAbsolute(f) || /^[A-Za-z]:/.test(f) || f.startsWith('/')) throw new Error(`--files: "${f}" must be relative to the project root`);
+    if (f.startsWith('-')) throw new Error(`--files: "${f}" must not start with "-"`);
+    const rel = path.posix.normalize(f.replace(/^\.\//, ''));
+    if (rel === '.' || rel === '..' || rel.startsWith('../') || rel.split('/').includes('..')) {
+      throw new Error(`--files: "${f}" is outside the project root`);
+    }
+    if (relToRoot(rel, root) === null) throw new Error(`--files: "${f}" is outside the project root`);
+    out.push(rel.replace(/\/$/, ''));
+  }
+  if (!out.length) throw new Error('--files needs at least one file');
+  return [...new Set(out)];
+}
+
+/** Substitute quoted files into a scoped command's {files} placeholder. */
+export function scopedCommandFor(check, files) {
+  const quoted = files.map((f) => `"${f}"`).join(' ');
+  return String(check.scoped_command).split('{files}').join(quoted);
+}
+
+/** Does a scoped run's file list cover a file (exact path, or a listed directory containing it)? */
+export function scopeCovers(scopeFiles, file) {
+  return scopeFiles.some((s) => s === file || file.startsWith(`${s.replace(/\/$/, '')}/`));
 }
 
 export function listEvidence(root) {
@@ -168,18 +267,29 @@ function tail(text, lines = 40, chars = 4000) {
  * Execute a catalog check and record evidence. Never throws for command failures;
  * a failing command is a FAIL verdict. Returns the evidence record.
  */
-export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint } = {}) {
+export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint, locks, files = null } = {}) {
   const catalog = buildCatalog(root);
   const check = catalog.get(checkId);
   if (!check) throw new Error(`Unknown check ${checkId}. Define it in ai-eos.config.json "checks" or a task's "validation".`);
+  // Scoped run (`--files`): the check's scoped_command with the quoted files substituted for {files}.
+  let scopeFiles = null;
+  if (files) {
+    if (!check.scoped_command) throw new Error(`${checkId} has no scoped_command; run it without --files`);
+    scopeFiles = normalizeScopeFiles(root, files);
+  }
+  const command = scopeFiles ? scopedCommandFor(check, scopeFiles) : check.command;
   const ws = workspace(root);
+  // Tasks still running (holding a lock) when the run starts: their owned files may be half-edited.
+  const concurrency = concurrentSnapshot(root, locks);
   // Fingerprint the code under test before running: artifacts the run creates must not matter.
   const testedFingerprint = fingerprint ?? treeFingerprint(root);
+  const scopedFingerprint = concurrency.tasks.length ? treeFingerprint(root, { exclude: concurrency.owned }) : null;
+  const pathsFingerprint = check.paths?.length ? treeFingerprint(root, { include: check.paths }) : null;
   const evidenceId = reserveEvidenceId(root);
   const startedAt = nowIso();
   const t0 = Date.now();
   const shell = resolveShell();
-  const result = spawnSync(expandCommand(check.command), {
+  const result = spawnSync(expandCommand(command), {
     cwd: root,
     shell,
     encoding: 'utf8',
@@ -206,7 +316,7 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   const header = [
     `# AI-EOS evidence ${evidenceId}`,
     `check: ${check.check_id} (${check.name})`,
-    `command: ${check.command}`,
+    `command: ${command}`,
     `cwd: ${root}`,
     `shell: ${shell === true ? 'default' : shell}`,
     `started: ${startedAt}`,
@@ -231,7 +341,7 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     category: check.category,
     requirement_ids: check.requirement_ids,
     task_ids: check.task_ids,
-    command: check.command,
+    command,
     cwd: root,
     verdict,
     exit_code: exitCode,
@@ -247,11 +357,48 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     recovery_id: recoveryId,
     attempt,
     tree_fingerprint: testedFingerprint,
+    concurrent_tasks: concurrency.tasks,
   };
+  if (pathsFingerprint) {
+    record.paths = check.paths;
+    record.paths_fingerprint = pathsFingerprint;
+  }
+  if (scopeFiles) record.scope = { files: scopeFiles };
+  if (scopedFingerprint) {
+    record.scoped_fingerprint = scopedFingerprint;
+    record.excluded_owned = concurrency.owned;
+  }
+  // Rolling verification: a failure seen while other agents were mid-edit may be theirs, not a real regression.
+  // It is labelled concurrent and never counts as a recovery attempt (wave mode keeps 1.5.0 behaviour).
+  if (verdict !== 'PASS' && concurrency.tasks.length && verificationMode(root) === 'rolling') {
+    record.concurrent = true;
+    record.attempt = null;
+  }
   writeEvidence(root, record);
   renderChecks(root);
   checkEvent(root, record);
   return record;
+}
+
+/** `verification` config: "rolling" (default) or "wave" (1.5.0: whole-tree evidence only). */
+export function verificationMode(root) {
+  return loadConfig(root).config?.verification === 'wave' ? 'wave' : 'rolling';
+}
+
+/**
+ * Running tasks (all locks) and the union of their owned globs. `locks` may be passed so a caller deciding
+ * on the same snapshot (recovery) and the evidence agree.
+ */
+export function concurrentSnapshot(root, locks) {
+  const list = (locks ?? loadLocks(root)).locks || [];
+  const tasks = [...new Set(list.map((l) => l.task_id).filter(Boolean))].sort();
+  const owned = [...new Set(list.flatMap((l) => l.files_owned || []))].sort();
+  return { tasks, owned };
+}
+
+/** The message for a FAIL taken while other tasks were running. */
+export function concurrentMessage(evidence) {
+  return `${evidence.verdict} while ${(evidence.concurrent_tasks || []).join(', ')} ${evidence.concurrent_tasks?.length === 1 ? 'was' : 'were'} running: re-run after they report (no recovery attempt counted)`;
 }
 
 /** A verdict was recorded: log it and refresh the progress number (a task's own checks move it). */
@@ -259,6 +406,7 @@ function checkEvent(root, record, { reused = false } = {}) {
   appendEvent(root, 'check', {
     check_id: record.check_id, verdict: record.verdict, evidence_id: record.evidence_id, reused,
     duration_ms: record.duration_ms ?? 0, recovery_id: record.recovery_id ?? null, attempt: record.attempt ?? null,
+    concurrent: Boolean(record.concurrent), concurrent_tasks: record.concurrent_tasks ?? [],
   });
   if (!reused) refreshProgress(root);
 }

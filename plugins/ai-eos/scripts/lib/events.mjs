@@ -6,15 +6,17 @@
 // Event shape: { ts: ISO-8601, seq: number, type: string, ...fields }. Types and their fields:
 //   state     { from, to, actor, reason }
 //   task      { task_id, from, to, actor, reason }
-//   dispatch  { task_id, agent, subagent_type, model, wave, description }
+//   dispatch  { task_id, agent, subagent_type, model, wave, rank, critical, scheduling, description }
 //   report    { task_id, agent_id, agent_type, status, valid, transition, superseded }
 //   lock      { task_id, action: 'acquired'|'bound'|'released'|'stale', agent_id }
-//   check     { check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt }
+//   agent     { action: 'start'|'stop', agent_type, agent_id, task_id }  (AI-EOS subagent began/ended; SubagentStart/SubagentStop hooks; task_id on stop only, when known)
+//   check     { check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt, concurrent, concurrent_tasks }
 //   recovery  { id, check_id, action: 'opened'|'attempt'|'resolved'|'blocked'|'reopened'|'note', attempts, max_attempts }
 //   prompt    { tool, summary, agent_type, agent_id }        (a permission prompt the person must answer)
 //   tool      { tool, agent_type, agent_id, task_id, summary } (a file written or command run; redacted)
 //   progress  { percent, phase }
 //   archive   { workflow_id, archive_dir, final_state }
+//   review    { task_ids, reviewer }                         (incremental review recorded by `aieos review mark`)
 //   usage     { scope: 'workflow'|'agent'|'task'|'phase', id, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd, model }
 import fs from 'node:fs';
 import { nowIso, withLock } from './io.mjs';

@@ -14,7 +14,8 @@
     "agent": {
       "enum": [
         "requirement-analyst", "repository-analyst", "architecture-analyst", "frontend-engineer",
-        "backend-engineer", "qa-engineer", "security-engineer", "code-reviewer", "release-engineer"
+        "backend-engineer", "qa-engineer", "security-engineer", "code-reviewer", "release-engineer",
+        "task-planner"
       ]
     },
     "status": { "enum": ["completed", "partial", "blocked", "failed"] },

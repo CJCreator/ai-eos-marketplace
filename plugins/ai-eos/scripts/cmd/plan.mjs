@@ -1,12 +1,15 @@
 import { loadConfig } from '../lib/config.mjs';
+import { formatDuration, planEstimate, taskMinutes } from '../lib/estimate.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { table, writeSection } from '../lib/markers.mjs';
 import { workspace } from '../lib/paths.mjs';
 import { planCheck, planHash } from '../lib/plan.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
-import { renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
+import { autoApprovePlan, renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
+import { autopilotStatus, evaluatePlan, park } from '../lib/autopilot.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { atomicWriteJson, readJson } from '../lib/io.mjs';
+import { loadDrafts, mergeDrafts } from '../lib/drafts.mjs';
 import fs from 'node:fs';
 import { loadState, setWorkflowState, taskState } from '../lib/state.mjs';
 
@@ -50,6 +53,102 @@ function renderPlan(root, check) {
   writeSection(file, 'waves', [...waves, ...(warn.length ? ['', ...warn] : []), ...p2Block].join('\n') || '_No waves (plan invalid)._');
 }
 
+/** One-line parallelism summary: width, critical path and the ideal speedup over running one at a time. */
+export function parallelismLine(p) {
+  return `parallelism: ${p.tasks} task(s), ${p.waves} wave(s), max width ${p.max_width}; critical path ${p.critical_path.join(' → ') || '—'} (weight ${p.critical_length} of ${p.total_weight}); speedup ×${p.speedup}`;
+}
+
+/** `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)` plus where the minutes come from. */
+export function estimateLine(e) {
+  const from = e.source === 'history' ? `minutes from history, ${e.samples} recorded duration(s)` : 'default minutes';
+  return `estimate: ${formatDuration(e.rolling_ms)} with ${e.slots} slot(s) (waves ${formatDuration(e.waves_ms)}, one agent ${formatDuration(e.serial_ms)}; ${from})`;
+}
+
+/**
+ * Duration estimate of a checked plan (P7) and, when it exceeds `time_budget_minutes`, a warning naming
+ * the L/XL tasks on the critical path to split. Mutates check.warnings; returns the estimate or null.
+ */
+export function addEstimate(root, config, check) {
+  if (!check.plan?.tasks?.length) return null;
+  const tasks = check.plan.tasks.filter((t) => t && typeof t.task_id === 'string');
+  const estimate = planEstimate({ tasks }, taskMinutes(root, config), { slots: config.max_parallel_agents });
+  const budget = config.time_budget_minutes;
+  estimate.time_budget_minutes = budget ?? null;
+  estimate.over_budget = Boolean(budget && estimate.rolling_ms > budget * 60000);
+  if (estimate.over_budget) {
+    const byId = new Map(tasks.map((t) => [t.task_id, t]));
+    const path = check.parallelism?.critical_path || [];
+    const split = path.filter((id) => ['L', 'XL'].includes(byId.get(id)?.complexity));
+    estimate.split = split;
+    const what = split.length
+      ? `split the L/XL task(s) on the critical path: ${split.map((id) => `${id} (${byId.get(id).complexity})`).join(', ')}`
+      : `no L/XL task is on the critical path (${path.join(' → ') || '—'}); shorten the dependency chain or reduce scope`;
+    check.warnings.push(`Estimated ${formatDuration(estimate.rolling_ms)} exceeds time_budget_minutes ${budget}: ${what}`);
+  }
+  return estimate;
+}
+
+/** `plan check` without --submit: validate, estimate, render plan.md. Shared by `plan check` and `plan merge`. */
+function checkAndReport(root, config) {
+  const check = planCheck(root, config);
+  const estimate = check.schemaValid && !check.errors.some((e) => e.startsWith('Dependency cycle')) ? addEstimate(root, config, check) : null;
+  if (check.plan && check.schemaValid) renderPlan(root, check);
+  const report = [
+    check.ok ? `✓ Plan is valid: ${check.plan.tasks.length} task(s) in ${check.waves.length} wave(s)` : `✗ Plan has ${check.errors.length} error(s)`,
+    ...check.errors.map((e) => `  error: ${e}`),
+    ...check.warnings.map((w) => `  warning: ${w}`),
+    ...check.waves.map((w, i) => `  wave ${i + 1}: ${w.join(', ')}`),
+    ...(check.ok && check.parallelism ? [`  ${parallelismLine(check.parallelism)}`] : []),
+    ...(check.ok && estimate ? [`  ${estimateLine(estimate)}`] : []),
+  ].join('\n');
+  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, parallelism: check.parallelism, estimate, hash: check.hash };
+  return { check, report, data };
+}
+
+/**
+ * `plan merge` (P12): merge every task-planner draft (engineering/.ai-eos/drafts/PLANDR-NNN.json) into
+ * tasks.json, then run `plan check`. Only in PLANNING: tasks.json is under the approval hash, so a merge
+ * after submission would be a re-plan. Nothing is written when a draft is invalid, a task ID is
+ * duplicated or a depends_on resolves nowhere. Exit 0 when the merged plan passes the check, else 1.
+ */
+function merge(root, config, out) {
+  const state = loadState(root);
+  if (state.state !== 'PLANNING') {
+    throw new RuleError(`Workflow is ${state.state}; drafts are merged only in PLANNING (a submitted or approved plan changes through \`plan amend\` or a re-plan)`);
+  }
+  const drafts = loadDrafts(root);
+  if (!drafts.length) throw new RuleError('No drafts to merge: expected engineering/.ai-eos/drafts/PLANDR-NNN.json');
+  const ws = workspace(root);
+  let raw = null;
+  try {
+    raw = readJson(ws.tasks, null);
+  } catch (err) {
+    throw new RuleError(`tasks.json is not valid JSON (${err.message}); fix or remove it before merging drafts`);
+  }
+  if (raw !== null && (typeof raw !== 'object' || Array.isArray(raw) || (raw.tasks !== undefined && !Array.isArray(raw.tasks)))) {
+    throw new RuleError('tasks.json is not a plan object with a tasks array; fix it before merging drafts');
+  }
+  const existing = (raw?.tasks || []).filter((t) => t && typeof t.task_id === 'string');
+  const m = mergeDrafts(existing, drafts);
+  const refusals = [
+    ...m.invalid.flatMap((d) => d.errors.slice(0, 10).map((e) => `${d.draft}: invalid draft${e.startsWith('/') ? ` ${e}` : `: ${e}`}`)),
+    ...m.duplicates.map((d) => `duplicate task ID ${d.task_id} (in ${d.sources.join(', ')})`),
+    ...m.unresolved.map((u) => `${u.task_id} depends on ${u.depends_on.join(', ')}, which no draft or tasks.json defines`),
+  ];
+  if (refusals.length) {
+    const what = [m.invalid.length && 'invalid drafts', m.duplicates.length && 'duplicate task IDs', m.unresolved.length && 'unresolved dependencies'].filter(Boolean).join(', ');
+    throw new RuleError(`Drafts not merged (${what}); fix the drafts and re-run \`aieos plan merge\``, refusals);
+  }
+  const plan = raw ? { ...raw, tasks: m.tasks } : { schema_version: 1, plan_id: 'PLAN-001', tasks: m.tasks };
+  if (plan.schema_version === undefined) plan.schema_version = 1;
+  if (plan.plan_id === undefined) plan.plan_id = 'PLAN-001';
+  atomicWriteJson(ws.tasks, plan);
+  const { check, report, data } = checkAndReport(root, config);
+  const head = `Merged ${drafts.length} draft(s) (${drafts.map((d) => d.id).join(', ')}): ${m.added.length} task(s) added${m.unchanged.length ? `, ${m.unchanged.length} already merged` : ''}, ${m.tasks.length} in tasks.json`;
+  out.print(`${head}\n${report}`, { ...data, merged: true, drafts: drafts.map((d) => d.id), added: m.added, unchanged: m.unchanged, tasks: m.tasks.length });
+  return check.ok ? 0 : 1;
+}
+
 export async function run({ root, args, flags, out }) {
   const [sub = 'check'] = args;
   const { config } = loadConfig(root);
@@ -89,6 +188,7 @@ export async function run({ root, args, flags, out }) {
     out.print(`${taskId} now owns ${task.files_owned.join(', ')}${task.files_deleted?.length ? ` and may delete ${task.files_deleted.join(', ')}` : ''}. ${note}${check.warnings.length ? `\nWarnings:\n- ${check.warnings.join('\n- ')}` : ''}`, { ok: true, task, warnings: check.warnings, changes, state: loadState(root).state });
     return 0;
   }
+  if (sub === 'merge') return merge(root, config, out);
   if (sub === 'render') {
     const check = planCheck(root, config);
     if (!check.schemaValid) throw new RuleError('tasks.json does not match task.schema.json; run `aieos plan check`', check.errors);
@@ -96,17 +196,9 @@ export async function run({ root, args, flags, out }) {
     out.print(`Rendered plan.md (${check.plan?.tasks?.length || 0} tasks)`, { ok: true });
     return 0;
   }
-  if (sub !== 'check') throw new UsageError('Usage: aieos plan check [--submit] | plan render | plan hash | plan amend <TASK> --add-files <glob,…>');
+  if (sub !== 'check') throw new UsageError('Usage: aieos plan check [--submit] | plan merge | plan render | plan hash | plan amend <TASK> --add-files <glob,…>');
 
-  const check = planCheck(root, config);
-  if (check.plan && check.schemaValid) renderPlan(root, check);
-  const report = [
-    check.ok ? `✓ Plan is valid: ${check.plan.tasks.length} task(s) in ${check.waves.length} wave(s)` : `✗ Plan has ${check.errors.length} error(s)`,
-    ...check.errors.map((e) => `  error: ${e}`),
-    ...check.warnings.map((w) => `  warning: ${w}`),
-    ...check.waves.map((w, i) => `  wave ${i + 1}: ${w.join(', ')}`),
-  ].join('\n');
-  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, hash: check.hash };
+  const { check, report, data } = checkAndReport(root, config);
 
   if (!check.ok) {
     out.print(report, data);
@@ -119,8 +211,34 @@ export async function run({ root, args, flags, out }) {
     }
     if (config.require_plan_approval) {
       if (state.state === 'PLANNING') setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'plan submitted for approval' });
-      renderApprovalSection(root, 'plan');
-      data.next = 'AWAITING_APPROVAL: the developer must type /ai-eos:plan approve';
+      const ap = autopilotStatus(root);
+      if (ap.valid) {
+        // Autopilot: inside the approved envelope → approval with source "autopilot"; outside → parked.
+        const verdict = evaluatePlan(root, config, data.estimate);
+        data.autopilot = { valid: true, inside: verdict.inside, reasons: verdict.reasons, policy_approval: ap.approval.id };
+        if (verdict.inside) {
+          const r = autoApprovePlan(root, ap.approval);
+          data.autopilot.approval = r.record || null;
+          data.next = r.ok
+            ? `READY: auto-approved by autopilot (${r.record.id}, inside the envelope approved as ${ap.approval.id})`
+            : `AWAITING_APPROVAL: auto-approval refused (${r.reason})`;
+        } else {
+          const item = park(root, {
+            kind: 'plan',
+            summary: `Plan ${data.hash ? data.hash.slice(0, 12) : ''} is outside the autopilot envelope (${verdict.reasons.length} reason(s))`.replace('  ', ' '),
+            detail: { reasons: verdict.reasons, plan_sha256: data.hash },
+            options: ['approve', 'reject'],
+            recommended: 'approve',
+            key: `plan:${data.hash}`,
+          });
+          renderApprovalSection(root, 'plan');
+          data.autopilot.parked = item.id;
+          data.next = `AWAITING_APPROVAL: parked as ${item.id} (outside the envelope: ${verdict.reasons.slice(0, 3).join('; ')}${verdict.reasons.length > 3 ? '; …' : ''}). The developer answers /ai-eos:decide ${item.id} approve, or /ai-eos:decide approve plan`;
+        }
+      } else {
+        renderApprovalSection(root, 'plan');
+        data.next = 'AWAITING_APPROVAL: the developer must type /ai-eos:plan approve';
+      }
     } else {
       setWorkflowState(root, 'READY', { actor: 'engine:plan', reason: 'plan valid; approval not required by config' });
       data.next = 'READY (require_plan_approval is false)';

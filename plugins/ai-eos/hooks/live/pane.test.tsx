@@ -56,7 +56,7 @@ test('an empty board draws the no-workspace line on every surface', async ($, on
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     const row = await ui.find({ type: 'Text', text: /No AI-EOS workspace/ })
-    expect(row?.text).toBe('No AI-EOS workspace here. Run /ai-eos:analyze.')
+    expect(row?.text).toBe('No AI-EOS workspace here. Run /ai-eos:setup.')
     await ui.unmount()
   }
 })
@@ -84,4 +84,69 @@ test('with an agent transcript in view the pane draws that agent alone', async (
     expect((await ui.find({ type: 'Text', text: /^file/ }))?.text).toMatch(/login\.js/)
     await ui.unmount()
   }
+})
+
+test('critical rows, a concurrent FAIL to re-run and the review summary', async ($, on) => {
+  const b = runningBoard()
+  const marked: Board = {
+    ...b,
+    prompt: null,
+    scheduling: 'rolling',
+    slots: { running: 2, max: 7 },
+    tasks: [
+      task('BE-002', 'IN_PROGRESS', 'agent-be-2', { critical: true, rank: 1, checks: [{ check_id: 'CHK-UNIT', verdict: 'FAIL', concurrent: true }] }),
+      task('FE-002', 'IN_PROGRESS', 'agent-fe-2', { wave: 3, rank: 2, agent: 'frontend-engineer' }),
+      task('BE-001', 'VERIFIED', null, { reviewed: true, checks: [{ check_id: 'CHK-LINT', verdict: 'PASS' }] }),
+      task('BE-000', 'VERIFIED', null),
+    ],
+    checks: { pass: 4, fail: 1, total: 6, concurrent: 1 },
+    review: { events: 1, reviewer: 'code-reviewer', at: NOW - 1_000 },
+    reviewers_running: 1,
+  }
+  seed(on, { board: { shape: 'board-1', value: marked } })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface, viewport: { columns: 120, rows: 40 } })
+    expect((await ui.find({ type: 'Text', text: /AI-EOS · IN_PROGRESS/ }))?.text).toMatch(/▶ 2\/7 slots · wave 2–3 of 3/)
+    expect((await ui.find({ type: 'Text', text: /◆BE-002/ }))?.text).toMatch(/backend-engineer/)
+    expect((await ui.find({ type: 'Text', text: /CHK-UNIT/ }))?.text).toMatch(/#1 critical · CHK-UNIT ✖~ re-run/)
+    expect((await ui.find({ type: 'Text', text: /CHK-LINT/ }))?.text).toMatch(/verified ☑ reviewed · CHK-LINT PASS/)
+    expect((await ui.find({ type: 'Text', text: /^Tasks/ }))?.text).toMatch(/checks 4\/6 PASS · 1 ✖~ re-run/)
+    expect((await ui.find({ type: 'Text', text: /^review/ }))?.text).toBe('review  1 ☑ reviewed · 1 awaiting · last by code-reviewer · 1 reviewer running')
+    await ui.unmount()
+  }
+})
+
+test('overdue rows carry ⌛, the header counts them, the detail shows the estimate, security reviews are marked', async ($, on) => {
+  const b = runningBoard()
+  const late: Board = {
+    ...b,
+    prompt: null,
+    tasks: [
+      task('BE-002', 'IN_PROGRESS', 'agent-be-2', { started_at: NOW - 41 * 60_000, estimate_ms: 20 * 60_000, security_reviewed: true }),
+      task('FE-002', 'IN_PROGRESS', 'agent-fe-2', { agent: 'frontend-engineer', started_at: NOW - 10 * 60_000, estimate_ms: 20 * 60_000 }),
+      task('BE-001', 'VERIFIED', null, { reviewed: true, security_reviewed: true }),
+    ],
+    review: { events: 2, reviewer: 'security-engineer', at: NOW - 1_000, security_events: 1 },
+  }
+  seed(on, { board: { shape: 'board-1', value: late } })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface, viewport: { columns: 120, rows: 40 } })
+    expect((await ui.find({ type: 'Text', text: /AI-EOS · IN_PROGRESS/ }))?.text).toMatch(/ · ⌛ 1 overdue$/)
+    expect((await ui.find({ type: 'Text', text: /BE-002 / }))?.text).toMatch(/41:00 ⌛ Task BE-002/)
+    expect((await ui.find({ type: 'Text', text: /FE-002 / }))?.text).toMatch(/10:00 {4}Task FE-002/)
+    expect((await ui.find({ type: 'Text', text: /est 20m · 41m/ }))?.text).toMatch(/⌛ overdue · est 20m · 41m elapsed · ⛨ security/)
+    expect((await ui.find({ type: 'Text', text: /est 20m · 10m/ }))?.text).toMatch(/└ est 20m · 10m elapsed · editing/)
+    expect((await ui.find({ type: 'Text', text: /verified ☑/ }))?.text).toMatch(/verified ☑ reviewed · ⛨ security/)
+    expect((await ui.find({ type: 'Text', text: /^review/ }))?.text).toBe('review  1 ☑ reviewed · 0 awaiting · 2 ⛨ security · last by security-engineer')
+    await ui.unmount()
+  }
+})
+
+test('the agent card shows the estimate against the time taken', async ($, on) => {
+  const b = runningBoard()
+  const late: Board = { ...b, tasks: [task('FE-002', 'IN_PROGRESS', 'agent-fe-2', { started_at: NOW - 50 * 60_000, estimate_ms: 20 * 60_000 })] }
+  seed(on, { board: { shape: 'board-1', value: late } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, view: { agentId: 'agent-fe-2' } } })
+  expect((await ui.find({ type: 'Text', text: /^time/ }))?.text).toBe('time     ⌛ overdue · est 20m · 50m elapsed')
+  await ui.unmount()
 })

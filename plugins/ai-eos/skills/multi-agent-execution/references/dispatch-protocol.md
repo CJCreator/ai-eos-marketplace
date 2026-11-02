@@ -2,48 +2,84 @@
 
 `aieos` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
 
-## Loop
+## Rolling loop (default: `scheduling: "rolling"`, `verification: "rolling"`)
 
 ```text
-repeat:
-  aieos state get                     # stop if AWAITING_APPROVAL or BLOCKED
-  aieos tasks ready --json            # -> dispatchable[] (free parallel slots already applied)
-  if dispatchable is empty:
-      if all tasks VERIFIED: break
-      if tasks IN_PROGRESS: wait for agent notifications; continue
-      else: report blocked tasks and stop
-  aieos tasks dispatch --json         # locks every dispatchable T; returns dispatches[] with packet + model
-  ONE message: Agent(subagent_type=d.subagent_type, description=d.description, model=d.model, prompt=d.packet) for each d
-  on each completion:
-      aieos task show T               # REPORTED | BLOCKED | FAILED | IN_PROGRESS (report_invalid)
-      review the report and the diff now
-  when aieos lock list is empty (whole wave finished):
-      aieos check run-many <union of the REPORTED tasks' CHKs> --if-stale; then aieos task done T for each
-      BLOCKED   -> read blockers; resolve with the developer or re-plan
-      FAILED    -> re-dispatch once with its blockers/output (lock release + lock acquire), else BLOCKED
-      invalid   -> aieos lock release T; aieos lock acquire T; re-dispatch once with the error; else BLOCKED
-      check FAIL -> failure-recovery skill
+aieos tasks dispatch --json           # locks dispatchable T (any wave, critical path first); dispatches[]
+ONE message: Agent(subagent_type=d.subagent_type, description=d.description, model=d.model, prompt=d.packet) for each d
+on each completion (do not wait for the others):
+    aieos state get                   # stop if AWAITING_APPROVAL or BLOCKED
+    aieos task show T                 # REPORTED | BLOCKED | FAILED | IN_PROGRESS (report_invalid)
+    REPORTED  -> review the report and the diff
+                 per CHK with a scoped_command: aieos check run <CHK> --files <T's test files>
+                 the other CHKs:                aieos check run-many <CHKs> --if-stale
+                 PASS               -> aieos task done T
+                 FAIL (concurrent)  -> re-run after the listed tasks report; no recovery, no attempt
+                 FAIL               -> failure-recovery skill
+    BLOCKED   -> read blockers; resolve with the developer or re-plan
+    FAILED    -> re-dispatch once with its blockers/output (lock release + lock acquire), else BLOCKED
+    invalid   -> aieos lock release T; aieos lock acquire T; re-dispatch once with the error; else BLOCKED
+    every ~3 VERIFIED: aieos lock reserve REVIEW-NNN --agent code-reviewer   (and SEC-NNN --agent security-engineer)
+                 then ONE message, background, one slot each, skip a reviewer with an empty list,
+                 each prompt starting "Run `aieos claim <ID>` first.":
+                 code-reviewer     on `aieos review pending --kind code --json`
+                 security-engineer on `aieos review pending --kind security --json`
+                 after its findings are handled: aieos review mark <T...> --kind code|security --reviewer REVIEW-NNN|SEC-NNN
+    lock OVERDUE (lock list / tasks ready overdue[]): read its output + `aieos events list --type tool --last 30`
+                 progressing -> keep it, tell the developer
+                 stuck/looping -> stop it; aieos lock release T; re-dispatch once, narrower packet
+                 second overrun -> BLOCKED, or re-plan to split T
+    aieos tasks dispatch --json       # refill free slots; ONE message for the new dispatches
+    if nothing dispatchable and no lock held:
+        all tasks VERIFIED -> integrate (every mandatory check, quiet tree); else report blocked tasks and stop
 ```
 
-Verification waits for the whole wave because checks run against the working tree. Running them while another
-agent is still editing produces failures caused by half-finished work, and evidence that is stale immediately.
+A check run records the tasks holding locks when it starts (`concurrent_tasks`) and a fingerprint that leaves their
+owned files out. `task done` accepts that PASS while only their files changed. A FAIL with concurrent tasks may come
+from their half-finished work, so it is labelled `FAIL (concurrent)` and opens nothing. `--if-stale` reuse and
+`gate --complete` never accept this scoped fingerprint (they need the full tree, or a path-fresh PASS for a check with
+`paths`), and integration runs every mandatory check with no lock held.
+
+`blocked_by_overlap` in `tasks ready --json` names ready tasks held back because a running task owns overlapping
+files. Frequent entries mean the plan's ownership is too broad.
+
+## Impact-based verification
+
+A catalog check may declare `paths` (globs of the code it covers) and a `scoped_command` with a `{files}` placeholder.
+
+- **Verifying one task:** `aieos check run <CHK> --files a,b` runs `scoped_command` on those files (shell-quoted; refused
+  when the check has none). The evidence records `scope: { files }`. `task done` accepts it when the files cover every
+  changed file of the task that matches the check's `paths`. Pass the task's own test files; a refusal names what is
+  missing.
+- **Integration and verify:** `aieos check affected --since-pass --json` lists `affected[]` (a changed file meets the
+  check's `paths`, or it has none) and `unaffected[]` with the reusable evidence. `aieos check run-many … --if-stale`
+  re-runs the affected checks with their full command and reuses a PASS that is path-fresh (nothing under its
+  `paths` changed) or full-tree fresh.
+- A scoped PASS is never reused by `--if-stale` and never satisfies `gate --complete`: integration runs the full
+  commands. `impact.enabled: false` in the config restores strict full-tree freshness.
+
+## Wave mode (`verification: "wave"` or `scheduling: "waves"`)
+
+The 1.5.0 barrier: dispatch one wave at a time and verify only when `aieos lock list` is empty, then run the union of
+the wave's CHKs in one `check run-many` and `task done` each. Every FAIL goes to recovery.
 
 ## Reviewing a reported task
 
 1. `git diff -- <files_owned>` (or `git status` + read new files). Compare with `files_created`/`files_modified`.
 2. Read the changed code. Confirm each acceptance criterion is addressed.
 3. Confirm tests exist for the criteria and that `tests_executed` matches tests that exist.
-4. Run validation checks through `aieos check run` (after the wave). Never treat the agent's own test claims as evidence.
+4. Run validation checks through `aieos check run <CHK> --files …` (scoped) or `aieos check run-many`. Never treat the agent's own test claims as evidence.
 
 ## Correction dispatch
 
 When a check fails for a reported task: `aieos lock acquire <TASK>` (the task is lockable again), render the packet,
 and append a **Correction** section with the failing check, the evidence ID, the failure excerpt from
 `engineering/.ai-eos/evidence/logs/<EV>.log`, and the root-cause note from `aieos recovery note`. Dispatch the
-**same agent type**.
+**same agent type**. Corrections for different tasks with disjoint ownership go out together in one message.
 
 ## Parallelism
 
-`tasks ready` enforces dependencies, ownership overlap within a wave, and `max_parallel_agents` minus running locks.
-Launch the dispatchable set together in one message so the agents run concurrently. Never dispatch a task that is not
-in the list.
+`tasks ready` enforces dependencies, ownership overlap with running and already-picked tasks, and
+`max_parallel_agents` minus running locks. Each background reviewer takes a slot too: dispatch one task fewer
+(`--max`) per reviewer while it runs. Launch each dispatchable set together in one message. Never dispatch a task that is not in
+the list, and never edit files a running task owns.

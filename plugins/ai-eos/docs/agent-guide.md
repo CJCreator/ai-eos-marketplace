@@ -16,6 +16,7 @@ really runs on your session's model.
 |---|---|---|
 | code-reviewer, security-engineer, architecture-analyst | opus (sonnet for small, non-sensitive diffs) | Judgment and missed defects are expensive |
 | requirement-analyst, repository-analyst, release-engineer | sonnet | Structured extraction and writing over many files |
+| task-planner | opus | Decomposition, ownership and dependencies decide the run's width; mistakes are expensive |
 | Implementation task, complexity XS | haiku | Small, fully specified change: fastest |
 | Implementation task, complexity S / M | sonnet | Strong, fast coding |
 | Implementation task, complexity L / XL | opus | Cross-cutting change |
@@ -49,15 +50,28 @@ or a `failed` report steps up one model, like a failed correction.
 
 | Agent | Stage | Tools | May write (hook-enforced) | Preloaded skills | Must not |
 |---|---|---|---|---|---|
-| requirement-analyst | 0 | Read, Grep, Glob, Write, Edit | `engineering/**` | requirement-intelligence | modify code; invent requirements |
-| repository-analyst | 1 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**` | repository-intelligence | modify code; infer status from file names |
+| requirement-analyst | 0 | Read, Grep, Glob, Bash (`claim` only), Write, Edit | `engineering/**` (fragment mode: only the fragment of the ID it claimed) | requirement-intelligence | modify code; invent requirements; use IDs outside its range |
+| repository-analyst | 1 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**` (shard mode: only the fragment of the ID it claimed) | repository-intelligence | modify code; infer status from file names |
 | architecture-analyst | 1, 4 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**` | architecture-analysis | implement architectural changes |
 | frontend-engineer | 3 | Read, Grep, Glob, Edit, Write, Bash | claimed task files (+ `engineering/*.md` notes) | test-strategy | edit outside ownership; bypass design system |
 | backend-engineer | 3 | Read, Grep, Glob, Edit, Write, Bash | claimed task files | test-strategy, security-assessment | unapproved P2 changes |
 | qa-engineer | 3, 5 | Read, Grep, Glob, Edit, Write, Bash | claimed test files | test-strategy, quality-assurance | report proposed tests as executed |
 | security-engineer | 4, 5 | Read, Grep, Glob, Bash | findings only | security-assessment | print secrets; claim compliance |
+| task-planner | 2 | Read, Grep, Glob, Bash (`claim` only), Write | only the draft `engineering/.ai-eos/drafts/<TASK>.json` of the ID it claimed | engineering-planning, test-strategy | write source, `tasks.json` or `plan.md` |
 | code-reviewer | 4 | Read, Grep, Glob, Bash | nothing | code-review | approve unread code |
 | release-engineer | 8 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**`, claimed version files | release-management, documentation-management | deploy |
+
+Fan-out modes: several `repository-analyst`s (one per shard from `aieos analyze shards`) and `requirement-analyst`s
+(one per source document, each with a reserved REQ ID range) write fragments under `engineering/.ai-eos/analysis/`,
+merged by `aieos analyze merge`; several `task-planner`s (one per requirement group, `PLANDR-NNN`) write drafts under
+`engineering/.ai-eos/drafts/`, merged by `aieos plan merge`. The policy lets each write only its own file there.
+
+**Ad-hoc binding (1.7).** Every analyst, planner and reviewer is dispatched under a reserved ID (`REPO-`, `REQAN-`,
+`ARCHAN-`, `PLANDR-`, `REVIEW-`, `SEC-`, `ARCHREV-`, `QAREV-`): the orchestrator runs
+`aieos lock reserve <ID> --agent <type>` before the dispatch, and the agent's first command is `aieos claim <ID>`,
+which binds its `agent_id` to the reservation. A fragment or draft may be written only under the ID bound to the
+writing agent; an unbound agent is told "run `aieos claim <ID>` first". The requirement analyst and task planner
+have Bash for that one command only. The reservation is released when the agent stops.
 
 Read-only agents' Bash commands are also checked: mutations outside `engineering/`, git state changes and package
 installs are denied.
@@ -94,6 +108,13 @@ Optional fields: `tests_proposed`, `findings` (severity, title, file, line, requ
    `IN_PROGRESS → REPORTED/BLOCKED/FAILED`, releases its lock, and imports `findings` into the review.
 
 A `completed` report never verifies a task. `aieos task done` requires fresh PASS evidence produced after the report.
+
+**Parked calls (1.8).** Under an approved autopilot policy, a tool call outside the envelope is denied with
+"parked as D-NNN: <reason>" and the decision goes to the developer's inbox. Every agent's definition tells it not to
+retry or work around the call, but to finish what it can and report `status: "blocked"` with that ID and reason in
+`blockers` (for example `"D-004 parked: npm install left-pad (dependency not in the allowlist)"`). The task waits for
+`/ai-eos:decide D-004 <option>`; the scheduler keeps dispatching the others, and the orchestrator re-dispatches the
+task once the item is answered.
 
 ## Task packets
 

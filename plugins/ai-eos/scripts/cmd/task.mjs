@@ -1,4 +1,5 @@
-import { latestByCheck, listEvidence } from '../lib/checks.mjs';
+import { buildCatalog, freshness, impactEnabled, latestByCheck, listEvidence, scopeCovers, verificationMode } from '../lib/checks.mjs';
+import { anyOverlap, matchAny } from '../lib/glob.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { loadConfig } from '../lib/config.mjs';
@@ -6,6 +7,7 @@ import { recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
 import { renderPacket } from '../lib/packet.mjs';
+import { changedFiles, taskFiles } from '../lib/review.mjs';
 import { validateReport } from '../lib/reports.mjs';
 import { loadState, setTaskState, taskState } from '../lib/state.mjs';
 import { loadReport } from '../lib/trace.mjs';
@@ -65,28 +67,72 @@ export async function run({ root, args, flags, out }) {
     }
     const capturedAt = state.tasks[taskId]?.report_captured_at || report?._captured?.at || null;
     const latest = latestByCheck(listEvidence(root));
-    const fingerprint = treeFingerprint(root);
+    const catalog = buildCatalog(root);
+    const ctx = {};
+    const impact = impactEnabled(root);
+    let touched;
+    // The task's changed files: its report's created/modified files plus changed files inside its ownership.
+    const taskChanged = () => (touched ??= taskFiles(root, task, changedFiles(root) || []));
+    const rolling = verificationMode(root) === 'rolling';
+    const scopedCache = new Map();
+    // Rolling verification: a PASS taken while other tasks held locks attests to everything outside their owned
+    // files. It stays valid while nothing outside that ownership changed, and only for a task that was not itself
+    // among the excluded ones (its own files must have been under test).
+    const scopedCurrent = (e) => {
+      if (!rolling || !e.scoped_fingerprint || !Array.isArray(e.excluded_owned) || !e.excluded_owned.length) return false;
+      if ((e.concurrent_tasks || []).includes(taskId)) return false;
+      if (anyOverlap(task.files_owned || [], e.excluded_owned, { anchored: true })) return false;
+      const key = JSON.stringify(e.excluded_owned);
+      if (!scopedCache.has(key)) scopedCache.set(key, treeFingerprint(root, { exclude: e.excluded_owned }));
+      return scopedCache.get(key) === e.scoped_fingerprint;
+    };
+    // A scoped PASS (`check run --files`) counts when its files cover every changed file of the task that the
+    // check's paths match (all of the task's changed files when the check declares no paths).
+    const scopeGap = (check, e) => {
+      if (!impact) return 'impact checks are disabled (impact.enabled false); run it without --files';
+      const files = taskChanged();
+      if (!files.length) return `the changed files of ${taskId} are unknown (no report files, no git changes); run it without --files`;
+      const relevant = check?.paths?.length ? files.filter((f) => matchAny(f, check.paths, { anchored: true })) : files;
+      const missing = relevant.filter((f) => !scopeCovers(e.scope.files || [], f));
+      return missing.length ? `its files do not cover ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` (+${missing.length - 5} more)` : ''}` : null;
+    };
     const evidence = [];
+    const concurrentEvidence = [];
+    const pathsEvidence = [];
+    const scopedEvidence = [];
     for (const v of task.validation) {
       const e = latest.get(v.check_id);
+      const check = catalog.get(v.check_id);
       if (!e) {
         unmet.push(`${v.check_id} has not been run (aieos check run ${v.check_id})`);
       } else if (e.verdict !== 'PASS') {
         unmet.push(`${v.check_id} latest verdict is ${e.verdict} (${e.evidence_id})`);
       } else if (capturedAt && e.started_at < capturedAt) {
         unmet.push(`${v.check_id} PASS ${e.evidence_id} predates the agent's report; re-run it`);
-      } else if (e.tree_fingerprint && e.tree_fingerprint !== fingerprint) {
-        unmet.push(`${v.check_id} PASS ${e.evidence_id} is stale (code changed since); re-run it`);
       } else {
-        evidence.push(e.evidence_id);
+        const gap = e.scope ? scopeGap(check, e) : null;
+        const fresh = !e.tree_fingerprint ? 'full' : freshness(root, check, e, ctx);
+        if (gap) {
+          unmet.push(`${v.check_id} scoped PASS ${e.evidence_id} does not count: ${gap}`);
+        } else if (fresh) {
+          evidence.push(e.evidence_id);
+          if (fresh === 'paths') pathsEvidence.push(e.evidence_id);
+        } else if (scopedCurrent(e)) {
+          evidence.push(e.evidence_id);
+          concurrentEvidence.push(e.evidence_id);
+        } else {
+          unmet.push(`${v.check_id} PASS ${e.evidence_id} is stale (code changed since); re-run it`);
+        }
+        if (!gap && e.scope && evidence.includes(e.evidence_id)) scopedEvidence.push(e.evidence_id);
       }
     }
     if (unmet.length) throw new RuleError(`${taskId} cannot be verified`, unmet);
+    const label = (id) => [id, scopedEvidence.includes(id) && 'scoped', pathsEvidence.includes(id) && 'paths', concurrentEvidence.includes(id) && 'concurrent'].filter(Boolean).join(' ');
     setTaskState(root, taskId, 'VERIFIED', {
       actor: 'orchestrator',
-      reason: task.validation.length ? `evidence ${evidence.join(', ')}` : `validation waived: ${task.validation_waiver}`,
+      reason: task.validation.length ? `evidence ${evidence.map(label).join(', ')}` : `validation waived: ${task.validation_waiver}`,
     });
-    out.print(`✓ ${taskId} VERIFIED (${evidence.join(', ') || 'waiver'})`, { ok: true, task_id: taskId, evidence });
+    out.print(`✓ ${taskId} VERIFIED (${evidence.map(label).join(', ') || 'waiver'})`, { ok: true, task_id: taskId, evidence, concurrent_evidence: concurrentEvidence, paths_evidence: pathsEvidence, scoped_evidence: scopedEvidence });
     return 0;
   }
   throw new UsageError(`Unknown subcommand "${sub}"`);

@@ -31,7 +31,7 @@ Ship only verified work, with complete notes, a tested way back, and an explicit
    evidence IDs, known issues and accepted risks (open majors must appear here), security findings (severities only),
    deployment checklist, rollback plan, post-deployment validation.
 4. **Prepare (orchestrator).** `aieos release prepare --version <v>` → release `AWAITING_APPROVAL`, bound to the notes.
-5. **Approval (developer).** The developer reviews the notes and types `/ai-eos:release approve`. Nobody else can.
+5. **Approval (developer).** The developer reviews the notes and types `/ai-eos:decide approve release`. Nobody else can, and autopilot never does.
    Editing the notes afterwards invalidates the approval.
 6. **Deploy (orchestrator, only when the developer asks).** Show the exact configured command, get the developer's
    explicit confirmation, run it, then `aieos release mark-deployed`. On failure: stop, report, and roll back only

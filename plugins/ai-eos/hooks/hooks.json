@@ -15,7 +15,7 @@
     ],
     "UserPromptExpansion": [
       {
-        "matcher": "^ai-eos:(plan|release|verify|review)$",
+        "matcher": "^ai-eos:(decide|plan|release|verify|review)$",
         "hooks": [
           {
             "type": "command",
@@ -78,6 +78,18 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/post-bash.mjs\"",
             "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "^ai-eos:",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/subagent-start.mjs\"",
+            "timeout": 5
           }
         ]
       }

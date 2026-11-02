@@ -1,0 +1,50 @@
+// aieos inbox [list] [--all] [--json]: the decisions waiting for the developer.
+// aieos inbox park --kind question --category <c> --summary <text> …: the orchestrator parks a blocking
+// question (parking only ever restricts: it holds work back until the developer answers).
+// There is deliberately NO answer subcommand: an item is answered only by the developer typing
+// /ai-eos:decide D-NNN <option> (UserPromptExpansion hook).
+import { QUESTION_CATEGORIES } from '../lib/autopilot.mjs';
+import { UsageError } from '../lib/errors.mjs';
+import { loadInbox, openItem, renderItem } from '../lib/inbox.mjs';
+
+const PARK_USAGE = 'aieos inbox park --kind question --category security|data_loss|scope_conflict --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2] [--json]';
+const USAGE = `Usage: aieos inbox [list] [--all] [--json] · ${PARK_USAGE}  (answers: only the typed /ai-eos:decide D-NNN <option>)`;
+
+const csv = (v) => (typeof v === 'string' ? v.split(',').map((x) => x.trim()).filter(Boolean) : []);
+
+function park({ root, flags, out }) {
+  const kind = flags.kind;
+  if (kind !== 'question') throw new UsageError(`Only questions can be parked from the CLI (--kind question).\nUsage: ${PARK_USAGE}`);
+  const category = flags.category;
+  if (!QUESTION_CATEGORIES.includes(category)) throw new UsageError(`--category must be one of ${QUESTION_CATEGORIES.join(', ')}.\nUsage: ${PARK_USAGE}`);
+  const summary = typeof flags.summary === 'string' ? flags.summary.trim() : '';
+  if (summary.length < 5) throw new UsageError(`--summary <text> (at least 5 characters) is required.\nUsage: ${PARK_USAGE}`);
+  const options = csv(flags.options);
+  const recommended = typeof flags.recommended === 'string' ? flags.recommended.trim() : null;
+  if (recommended && options.length && !options.includes(recommended)) throw new UsageError(`--recommended must be one of --options (${options.join(', ')})`);
+  const blocks = csv(flags.blocks);
+  const item = openItem(root, {
+    kind: 'question', category, summary, options, recommended,
+    detail: { question: summary, category }, blocks, key: `question:${category}:${summary}`,
+  });
+  out.print(
+    `${item.reused ? 'Already parked' : 'Parked'} ${item.id} (question, ${category})${blocks.length ? `, blocks ${blocks.join(', ')}` : ''}. The developer answers with /ai-eos:decide ${item.id} ${recommended || '<answer>'}.`,
+    { ok: true, item },
+  );
+  return 0;
+}
+
+export async function run({ root, args, flags, out }) {
+  const [sub = 'list'] = args;
+  if (sub === 'park') return park({ root, flags, out });
+  if (sub !== 'list') throw new UsageError(USAGE);
+  const { items } = loadInbox(root);
+  const open = items.filter((i) => i.status === 'open');
+  const shown = flags.all ? items : open;
+  const text = open.length
+    ? `${open.length} decision${open.length === 1 ? '' : 's'} waiting:\n${open.map(renderItem).join('\n')}`
+    : 'Inbox empty: nothing is waiting for a decision.';
+  const answered = flags.all ? items.filter((i) => i.status !== 'open').map((i) => `${i.id} [${i.kind}] ${i.summary} → ${i.answer?.option ?? i.status}`) : [];
+  out.print(answered.length ? `${text}\nAnswered:\n${answered.map((l) => `  ${l}`).join('\n')}` : text, { open: open.length, items: shown });
+  return 0;
+}

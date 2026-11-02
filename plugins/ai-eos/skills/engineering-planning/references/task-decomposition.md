@@ -31,6 +31,24 @@ Small, well-specified tasks are the fastest path: they run on fast models and in
 - Shared router file owned by one task: `["src/server/routes.js"]`; other backend tasks depend on it.
 - Avoid `src/**` unless the task truly spans everything (it serializes every other task).
 
+## Plan for width
+
+The scheduler dispatches any ready task, from any wave, highest critical-path rank first. The rank is the task's
+weight (XS 1, S 2, M 3, L 5, XL 8) plus its heaviest chain of dependents. Wall time is bounded by the critical path,
+not by the number of tasks, so:
+
+- **Narrow ownership.** Two tasks with overlapping globs never run together, whatever their dependencies.
+- **Split the critical path.** An XL or L task with dependents is the first to split; independent pieces can then run
+  side by side and unblock dependents sooner.
+- **Real dependencies only.** Depend on an interface by agreeing on its contract (see `FE-001` below), not by
+  waiting for the implementation.
+- **Read `plan check`.** Its parallelism line reports `max_width`, the critical path and the speedup (total weight /
+  critical length; near 1 means the plan is effectively serial). Each "serialized by ownership overlap" warning names
+  the two tasks and the globs; narrow them before submitting.
+- **Read the estimate.** `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)` simulates the scheduler with
+  minutes per complexity (the median of past workflows once there are 3 samples, else `estimates` in the config).
+  Over `time_budget_minutes`, `plan check` names the L/XL tasks on the critical path: split those first.
+
 ## Example tasks.json
 
 ```json
@@ -74,8 +92,8 @@ Small, well-specified tasks are the fastest path: they run on fast models and in
 }
 ```
 
-`FE-001` does not depend on `BE-001`: it is built and tested against the agreed contract. That lets both run in
-wave 1. If the frontend needed the backend running for its tests, it would depend on `BE-001`.
+`FE-001` does not depend on `BE-001`: it is built and tested against the agreed contract. That lets both run at
+once. If the frontend needed the backend running for its tests, it would depend on `BE-001`.
 
 Each task's check runs only its own tests, so one task's result never depends on another agent's unfinished work.
 The full suite (`npm test`) is a project-wide mandatory check (`CHK-NODE-UNIT`) run during integration and
@@ -85,6 +103,7 @@ verification.
 
 | Plan tasks | Reserved for ad-hoc dispatches (never in tasks.json) |
 |---|---|
-| `BE-`, `FE-`, `QA-`, `REL-`, `DOC-` | `REQAN-`, `REPO-`, `ARCHAN-`, `ARCHREV-`, `REVIEW-`, `SEC-`, `QAREV-`, `RELNOTE-` |
+| `BE-`, `FE-`, `QA-`, `REL-`, `DOC-` | `REQAN-`, `REPO-`, `ARCHAN-`, `ARCHREV-`, `REVIEW-`, `SEC-`, `QAREV-`, `RELNOTE-`, `PLANDR-` |
 
-For ad-hoc dispatches, NNN is the next number not yet present in `engineering/.ai-eos/reports/`.
+For ad-hoc dispatches, NNN is the next number not yet present in `engineering/.ai-eos/reports/`. With task planners,
+each group uses its own hundred (`BE-100…199` for group 1, `BE-200…299` for group 2), so drafts never collide.

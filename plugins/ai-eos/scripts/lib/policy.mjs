@@ -39,7 +39,7 @@ const SECRET_SAMPLES = [
 export const ENGINE_PROTECTED = [
   'engineering/.ai-eos/approvals.json', 'engineering/.ai-eos/state.json', 'engineering/.ai-eos/locks.json',
   'engineering/.ai-eos/recovery.json', 'engineering/.ai-eos/findings.json', 'engineering/.ai-eos/touched.json',
-  'engineering/.ai-eos/prompts.jsonl',
+  'engineering/.ai-eos/prompts.jsonl', 'engineering/.ai-eos/adhoc.json', 'engineering/.ai-eos/inbox.json',
   'engineering/.ai-eos/evidence/**', 'engineering/.ai-eos/reports/**', 'engineering/.ai-eos/checkpoints/**',
   'engineering/checks.md', 'engineering/recovery-log.md',
 ];
@@ -49,6 +49,17 @@ const AGENT_ENGINEERING_FILES = {
   'repository-analyst': ['engineering/repo-analysis.md'],
   'architecture-analyst': ['engineering/architecture.md'],
   'release-engineer': ['engineering/release-notes.md'],
+};
+// Fan-out fragments (P11/P12): an analyst writes its survey/requirements fragment, a task planner its
+// draft, named after its own ad-hoc ID. The agent type is bound to its ID prefix (a repository analyst
+// may write analysis/REPO-NNN.md but never REQAN-NNN.md, a planner only drafts/PLANDR-NNN.json), and
+// (Q3) the ID itself must be the reservation bound to the calling agent_id: the orchestrator reserves it
+// (`aieos lock reserve <ID> --agent <type>`, adhoc.json) and the agent's `aieos claim <ID>` binds it.
+const AGENT_FRAGMENTS = {
+  'repository-analyst': /^engineering\/\.ai-eos\/analysis\/REPO-[0-9]{3,}\.md$/,
+  'requirement-analyst': /^engineering\/\.ai-eos\/analysis\/REQAN-[0-9]{3,}\.md$/,
+  'architecture-analyst': /^engineering\/\.ai-eos\/analysis\/ARCHAN-[0-9]{3,}\.md$/,
+  'task-planner': /^engineering\/\.ai-eos\/drafts\/PLANDR-[0-9]{3,}\.json$/,
 };
 const ORCHESTRATOR_FILES = ['engineering/.ai-eos/tasks.json', 'engineering/ai-eos.config.json'];
 const GOVERNANCE_FILES = ['engineering/ai-eos.config.json', '**/.claude/**', '.mcp.json', 'engineering/.ai-eos/tasks.json'];
@@ -156,14 +167,46 @@ export function ownsSensitiveKind(files, kind, extra = []) {
   return (files || []).some((f) => sensitiveKind(f, extra) === kind || sensitiveKind(f.replace(/\/\*\*$|\/\*$/, '/x'), extra) === kind);
 }
 
+/** Is `rel` the fan-out fragment (analysis/<REPO|REQAN|ARCHAN>-NNN.md, drafts/PLANDR-NNN.json) this agent type may write? */
+export function isOwnFragment(agent, rel) {
+  const re = AGENT_FRAGMENTS[agent];
+  if (!re || rel === null || rel === undefined) return false;
+  const r = toPosix(rel);
+  // Case-insensitive file systems: compare the directory part case-insensitively, the ID exactly.
+  return re.test(NOCASE ? r.replace(/^engineering\/\.ai-eos\/(analysis|drafts)\//i, (m) => m.toLowerCase()) : r);
+}
+
+/** The ad-hoc ID a fragment path is named after (analysis/<ID>.md, drafts/<ID>.json), or null. */
+export function fragmentIdOf(rel) {
+  const m = /^engineering\/\.ai-eos\/(?:analysis|drafts)\/([A-Za-z]+-[0-9]{3,})\.(?:md|json)$/i.exec(toPosix(String(rel ?? '')));
+  return m ? m[1] : null;
+}
+
+/**
+ * Q3: a fragment write needs the reservation bound to this agent instance, for exactly the path's ID.
+ * Returns a deny decision, or null when the write is the agent's own bound fragment.
+ */
+function fragmentBindingDecision(actor, rel, reservations) {
+  const id = fragmentIdOf(rel);
+  const own = (reservations || []).find((r) => r && r.agent_id === actor.agentId);
+  if (!own) {
+    return { decision: 'deny', reason: `This ${actor.agentType} instance is not bound to ${id}: run \`aieos claim ${id}\` first (the orchestrator reserves it with \`aieos lock reserve ${id} --agent ${actor.agent}\`).` };
+  }
+  if (own.id !== id) {
+    return { decision: 'deny', reason: `${rel} belongs to ${id}, but this ${actor.agentType} instance is bound to ${own.id}; write only your own fragment.` };
+  }
+  return null;
+}
+
 function agentMayWriteEngineering(actor, rel) {
+  if (isOwnFragment(actor.agent, rel)) return true;
   const allowed = [...(AGENT_ENGINEERING_FILES[actor.agent] || []), 'engineering/notes/**'];
   return matchAny(rel, allowed, opts({ anchored: true }));
 }
 
 /**
  * Decide on a Write/Edit to `abs`.
- * ctx: { rel, abs, actor, hasWorkspace, config, workflowState, planApprovalValid, locks, unc,
+ * ctx: { rel, abs, actor, hasWorkspace, config, workflowState, planApprovalValid, locks, reservations (adhoc.json), unc,
  *        planFiles (all approved tasks' files_owned), autoAllow (config.auto_allow with a workspace) }
  *
  * With autoAllow, a write the guard has no objection to is returned as 'allow' (no permission
@@ -179,17 +222,17 @@ export function writeDecision(ctx) {
   // Changing them mid-run is a re-plan, not an edit: it must reach a person in every permission mode.
   if (actor.kind === 'main' && PLAN_ACTIVE.includes(state) && PLAN_DEFINITION_FILES.includes(rel)) {
     return {
-      decision: 'ask', tag: 'replan',
+      decision: 'ask', tag: 'replan', category: 'replan',
       reason: `${rel} defines the plan being executed (${state}); changing it now invalidates the approval and returns the workflow to AWAITING_APPROVAL. Confirm this re-plan.`,
     };
   }
   if (!ctx.autoAllow) return d;
   const inEngineering = /^engineering\//i.test(rel);
   if ((actor.kind === 'main' || actor.kind === 'other-subagent') && PLAN_ACTIVE.includes(state) && !inEngineering && !inPlan(rel, ctx.planFiles)) {
-    return { decision: 'ask', tag: 'off_plan', reason: `${rel} is outside the approved plan's file ownership; confirm this off-plan change.` };
+    return { decision: 'ask', tag: 'off_plan', category: 'off_plan', reason: `${rel} is outside the approved plan's file ownership; confirm this off-plan change.` };
   }
   if (actor.kind === 'main' && ['ANALYZING', 'PLANNING'].includes(state) && !inEngineering && rel !== 'CLAUDE.md') {
-    return { decision: 'ask', tag: 'off_plan', reason: `${rel}: the workflow is ${state} and there is no plan yet; source changes belong to planned tasks. Confirm this change.` };
+    return { decision: 'ask', tag: 'off_plan', category: 'off_plan', reason: `${rel}: the workflow is ${state} and there is no plan yet; source changes belong to planned tasks. Confirm this change.` };
   }
   return { decision: 'allow', reason: 'within policy and the approved plan (auto_allow)' };
 }
@@ -197,6 +240,60 @@ export function writeDecision(ctx) {
 // Files whose content the plan approval hash covers.
 export const PLAN_DEFINITION_FILES = ['engineering/.ai-eos/tasks.json', 'engineering/plan.md'];
 const GOVERNANCE_KINDS = new Set(['Claude Code configuration', 'AI-EOS governance configuration']);
+// Coarse tag (governance / p2, used by guards.concerns) and fine category (used by the autopilot policy) of a P2 path.
+function p2Tag(kind) {
+  if (GOVERNANCE_KINDS.has(kind)) return { tag: 'governance', category: 'governance' };
+  return { tag: 'p2', category: `p2:${String(kind).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}` };
+}
+
+// ---------------------------------------------------------------- ask categories
+// Every `ask` carries a fine-grained category (the autopilot policy routes on it: allow inside the
+// envelope, park, or leave to a person). `tags` keeps the coarse 1.7.0 classification
+// (removal, p2, off_plan, replan, governance, script, other) used by guards.concerns.
+export const ASK_CATEGORIES = [
+  'off_plan', 'replan', 'removal', 'governance', 'p2:dependency_add', 'p2:dependency_remove', 'p2:dependency_update', 'p2:migration',
+  'p2:<sensitive path kind>', 'outside_project', 'nesting', 'check_command', 'nonstandard_node', 'temp_script', 'modified_script',
+  'stdin_shell_script', 'stdin_script', 'pipe_exec', 'inline_script', 'bulk_write', 'unknown_delete', 'pipe_delete', 'bulk_delete',
+  'rsync_delete', 'shred', 'permissions', 'secrets', 'unresolvable', 'secret', 'deploy',
+  'git_push', 'git_discard', 'git_branch_delete', 'git_history', 'git_config', 'git_no_verify', 'git_tag_delete', 'git_remote',
+  'pr_merge', 'migration_destructive', 'system_package', 'container_remove', 'process_kill', 'system_service',
+  'crontab', 'network_upload', 'remote_exec', 'sensitive_command',
+];
+const SCRIPT_CATEGORIES = new Set(['temp_script', 'modified_script', 'stdin_script', 'inline_script']);
+/** The coarse 1.7.0 tag of a category. */
+export function coarseTag(category) {
+  if (!category) return 'other';
+  if (['off_plan', 'replan', 'removal', 'governance', 'p2', 'script', 'other'].includes(category)) return category;
+  if (category.startsWith('p2:')) return 'p2';
+  if (SCRIPT_CATEGORIES.has(category)) return 'script';
+  return 'other';
+}
+
+// Package manager -> ecosystem, named as autopilot's p2.ecosystems names them (lib/autopilot.mjs MANIFESTS).
+const DEP_ECOSYSTEM = {
+  npm: 'npm', pnpm: 'npm', yarn: 'npm', bun: 'npm', pip: 'pypi', pip3: 'pypi', uv: 'pypi', pipx: 'pypi', poetry: 'pypi',
+  pipenv: 'pypi', conda: 'pypi', mamba: 'pypi', go: 'go', cargo: 'cargo', composer: 'composer', dotnet: 'nuget', nuget: 'nuget',
+  flutter: 'pub', dart: 'pub', gem: 'rubygems', bundle: 'rubygems', bundler: 'rubygems',
+};
+/** Classify a dependency change: { category, ecosystem, manager, packages[] } (package names without versions). */
+export function dependencyInfo(head, args, dep) {
+  const verb = String(dep || '').split(' ')[1] || '';
+  let category = 'p2:dependency_update';
+  if (/^(install|i|add|isntall|in|require|get)$/.test(verb) || (head === 'uv' && verb === 'pip')) category = 'p2:dependency_add';
+  if (/^(uninstall|remove|rm|un|r|del|purge|-R|delete|unlink)$/.test(verb)) category = 'p2:dependency_remove';
+  if (/^(add|remove)$/.test(verb) && head === 'dotnet') category = verb === 'add' ? 'p2:dependency_add' : 'p2:dependency_remove';
+  if (head === 'go' && verb !== 'get') category = 'p2:dependency_update';
+  if (head === 'cargo' && verb === 'install') category = 'p2:dependency_update';
+  const v = verbArgs(args);
+  const skip = new Set(['install', 'i', 'add', 'pip', 'package', 'require', 'get', 'pub', 'in']);
+  const packages = positional(v.slice(1)).filter((x) => !skip.has(x)).map((x) => {
+    let n = String(x);
+    if (/^@[^/]+\/[^@]+/.test(n)) n = n.replace(/^(@[^/]+\/[^@]+)@.*$/, '$1');
+    else n = n.replace(/@.*$/, '');
+    return n.replace(/\[.*\]$/, '').replace(/[=<>~!;].*$/, '').trim();
+  }).filter(Boolean);
+  return { category, ecosystem: DEP_ECOSYSTEM[head] || null, manager: head, packages };
+}
 
 function baseWriteDecision(ctx) {
   const { rel, abs, actor, hasWorkspace, config } = ctx;
@@ -207,13 +304,15 @@ function baseWriteDecision(ctx) {
   if (ctx.unc) {
     return sub
       ? { decision: 'deny', reason: `Network/device path ${abs} is not allowed for agents.` }
-      : { decision: 'ask', reason: `Writing to a network/device path (${abs}); confirm it.` };
+      : { decision: 'ask', tag: 'other', category: 'outside_project', reason: `Writing to a network/device path (${abs}); confirm it.` };
   }
   if (isVcsInternal(abs)) return { decision: 'deny', reason: 'Writing inside .git/ is blocked (VCS internals and git hooks).' };
   if (!exempt && isSecretPath(abs, guards.extra_secret_paths || [])) {
     return { decision: 'deny', reason: `${rel ?? abs} looks like a secret/credential file; AI-EOS never writes secrets. Edit it yourself if needed.` };
   }
   if (rel === null) {
+    // Another AI-EOS feature runs in a sibling worktree: its files belong to that session, for everyone.
+    if (ctx.sibling) return { decision: 'deny', reason: `${abs} is inside the AI-EOS worktree "${ctx.sibling.name}" (${ctx.sibling.path}); work on that feature in a session started there.` };
     if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') {
       return { decision: 'deny', reason: `AI-EOS agents may only write inside the project (${abs} is outside it).` };
     }
@@ -234,6 +333,7 @@ function baseWriteDecision(ctx) {
   const lockOwning = (ctx.locks || []).find((l) => matchAny(rel, l.files_owned, opts({ anchored: true })));
 
   if (actor.kind === 'aieos-readonly' || (actor.kind === 'aieos-impl' && inEngineering)) {
+    if (inEngineering && isOwnFragment(actor.agent, rel)) return fragmentBindingDecision(actor, rel, ctx.reservations) || { decision: null };
     if (inEngineering && agentMayWriteEngineering(actor, rel)) return { decision: null };
     if (actor.kind === 'aieos-readonly') {
       return { decision: 'deny', reason: `${actor.agentType} is read-only for application code and may write only its own engineering artifact (blocked: ${rel}).` };
@@ -258,7 +358,7 @@ function baseWriteDecision(ctx) {
     // The developer already approved this task's ownership of the file in the plan (plan approval
     // is bound to the plan hash), so a P2 file the task owns needs no second confirmation.
     const kind = exempt ? null : sensitiveKind(rel, guards.extra_sensitive_paths || []);
-    if (kind && !ctx.planApprovalValid) return { decision: 'ask', tag: GOVERNANCE_KINDS.has(kind) ? 'governance' : 'p2', reason: `P2 sensitive change (${kind}) by ${own.task_id}: ${rel}. Requires your approval.` };
+    if (kind && !ctx.planApprovalValid) return { decision: 'ask', ...p2Tag(kind), reason: `P2 sensitive change (${kind}) by ${own.task_id}: ${rel}. Requires your approval.` };
     return { decision: null };
   }
 
@@ -281,7 +381,7 @@ function baseWriteDecision(ctx) {
   const kind = exempt ? null : sensitiveKind(rel, guards.extra_sensitive_paths || []);
   const plannedP2 = kind !== 'Claude Code configuration' && ctx.planApprovalValid && PLAN_ACTIVE.includes(ctx.workflowState) && inPlan(rel, ctx.planFiles);
   if (kind && !plannedP2 && !(kind === 'Claude Code configuration' && rel === 'CLAUDE.md' && actor.kind === 'main')) {
-    return { decision: 'ask', tag: GOVERNANCE_KINDS.has(kind) ? 'governance' : 'p2', reason: `P2 sensitive change (${kind}): ${rel}. Requires your approval.` };
+    return { decision: 'ask', ...p2Tag(kind), reason: `P2 sensitive change (${kind}): ${rel}. Requires your approval.` };
   }
   return { decision: null };
 }
@@ -326,7 +426,7 @@ const SECRET_VAR = /\$(?:env:)?\{?[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|PWD
 const SECRET_NAME = /^[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|DATABASE_URL|CONNECTION_?STRING|DSN)[A-Za-z0-9_]*$/i;
 const PROD = /(^|[^a-z])(prod|production|prd|live)([^a-z]|$)/i;
 const NON_PROD = /(^|[^a-z])(staging|stage|preview|dev|development|test|qa|sandbox|local|kind|minikube|docker-desktop|k3d|rancher-desktop)([^a-z]|$)/i;
-const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
+const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched|adhoc|inbox)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
 const ENV_ACCESS_TEXT = /process\.env|os\.environ|getenv\s*\(|ENV\[|\$env:|\[environment\]::getenvironmentvariable/i;
 const WRITE_API_TEXT = /writeFile|appendFile|createWriteStream|\.write\(|open\([^)]*,\s*['"][wax+]|unlink|rmSync|rmdirSync|renameSync|copyFile|remove\(|rmtree|write_text|write_bytes|shutil\.|os\.rename|os\.replace|fs\.rm\b|mkdirSync|Set-Content|Out-File|Add-Content|Remove-Item|\[(system\.)?io\.file\]::/i;
 // Tools that write files the guard cannot enumerate (bulk writers): only Write/Edit keep agents inside ownership.
@@ -430,7 +530,7 @@ const SUBAGENT_AIEOS = (p, args) => {
   if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
   if (a === 'gate') return !args.includes('--complete');
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
-  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
+  const ro = { analyze: ['shards'], state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list', 'affected'], worktree: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing', 'prompts'], inbox: ['list'], autopilot: ['status', 'evaluate'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
 };
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).
@@ -438,8 +538,9 @@ const ORCHESTRATOR_AIEOS = (p) => {
   const [a, b] = p;
   if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive'].includes(a)) return true;
   const ops = {
-    state: ['set'], plan: ['check', 'render', 'hash'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release'], check: ['record', 'add'],
-    recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined],
+    analyze: ['shards', 'merge'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
+    recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark'],
+    autopilot: ['propose', 'replan'], inbox: ['park'],
   };
   return a === 'gate' || Boolean(ops[a]?.includes(b));
 };
@@ -668,25 +769,25 @@ function gitRules(rawArgs, ctx, protectedBranches) {
     if ((force || del) && touchesProtected) {
       return { decision: 'deny', reason: `Force-push/delete of a protected branch (${protectedBranches.join(', ')}) is never performed by AI-EOS.` };
     }
-    return { decision: 'ask', reason: `git push is outward-facing${force ? ' (force)' : ''}${del ? ' (delete)' : ''}; confirm it.` };
+    return { decision: 'ask', tag: 'git_push', reason: `git push is outward-facing${force ? ' (force)' : ''}${del ? ' (delete)' : ''}; confirm it.` };
   }
   if (sub === 'add' && positional(rest).some((p) => isSecretPath(p, ctx.extraSecret))) return { decision: 'deny', reason: 'Staging a secret/credential file for commit is blocked.' };
   if (sub === 'show' && rest.some((x) => /:/.test(x) && isSecretPath(x.slice(x.indexOf(':') + 1), ctx.extraSecret))) return { decision: 'deny', reason: 'Showing a secret file from history would expose it.' };
   if ((sub === 'diff' || sub === 'log' || sub === 'blame') && positional(rest).some((p) => isSecretPath(p, ctx.extraSecret))) return { decision: 'deny', reason: 'Showing secret file contents.' };
-  if (sub === 'reset' && rest.includes('--hard')) return { decision: 'ask', reason: 'git reset --hard discards local changes.' };
-  if (sub === 'clean' && !rest.includes('-n') && !rest.includes('--dry-run') && rest.some((x) => /^-[a-zA-Z]*f/.test(x) || x === '--force')) return { decision: 'ask', reason: 'git clean -f deletes untracked files.' };
-  if (sub === 'checkout' && (rest.includes('--') || rest.includes('.') || rest.includes('-f') || rest.includes('--force'))) return { decision: 'ask', reason: 'git checkout of paths discards working-tree changes.' };
-  if (sub === 'restore' && !rest.includes('--staged')) return { decision: 'ask', reason: 'git restore discards working-tree changes.' };
-  if (sub === 'branch' && (rest.includes('-D') || (rest.includes('--delete') && rest.includes('--force')))) return { decision: 'ask', reason: 'Force-deleting a branch.' };
-  if (sub === 'stash' && /^(drop|clear)$/.test(rest[0] || '')) return { decision: 'ask', reason: 'Dropping stashed changes.' };
-  if (/^(rebase|filter-branch|filter-repo|update-ref|replace)$/.test(sub)) return { decision: 'ask', reason: `git ${sub} rewrites history/refs.` };
-  if (sub === 'reflog' && /^(expire|delete)$/.test(rest[0] || '')) return { decision: 'ask', reason: 'Expiring the reflog removes recovery points.' };
-  if (sub === 'gc' && rest.some((x) => x.startsWith('--prune'))) return { decision: 'ask', reason: 'git gc --prune removes unreachable objects.' };
+  if (sub === 'reset' && rest.includes('--hard')) return { decision: 'ask', tag: 'git_discard', reason: 'git reset --hard discards local changes.' };
+  if (sub === 'clean' && !rest.includes('-n') && !rest.includes('--dry-run') && rest.some((x) => /^-[a-zA-Z]*f/.test(x) || x === '--force')) return { decision: 'ask', tag: 'git_discard', reason: 'git clean -f deletes untracked files.' };
+  if (sub === 'checkout' && (rest.includes('--') || rest.includes('.') || rest.includes('-f') || rest.includes('--force'))) return { decision: 'ask', tag: 'git_discard', reason: 'git checkout of paths discards working-tree changes.' };
+  if (sub === 'restore' && !rest.includes('--staged')) return { decision: 'ask', tag: 'git_discard', reason: 'git restore discards working-tree changes.' };
+  if (sub === 'branch' && (rest.includes('-D') || (rest.includes('--delete') && rest.includes('--force')))) return { decision: 'ask', tag: 'git_branch_delete', reason: 'Force-deleting a branch.' };
+  if (sub === 'stash' && /^(drop|clear)$/.test(rest[0] || '')) return { decision: 'ask', tag: 'git_discard', reason: 'Dropping stashed changes.' };
+  if (/^(rebase|filter-branch|filter-repo|update-ref|replace)$/.test(sub)) return { decision: 'ask', tag: 'git_history', reason: `git ${sub} rewrites history/refs.` };
+  if (sub === 'reflog' && /^(expire|delete)$/.test(rest[0] || '')) return { decision: 'ask', tag: 'git_history', reason: 'Expiring the reflog removes recovery points.' };
+  if (sub === 'gc' && rest.some((x) => x.startsWith('--prune'))) return { decision: 'ask', tag: 'git_history', reason: 'git gc --prune removes unreachable objects.' };
   if (sub === 'config' && rest.some((x) => /^core\.hookspath$/i.test(x))) return { decision: 'deny', reason: 'Changing core.hooksPath can bypass repository safeguards.' };
-  if (sub === 'config' && rest.includes('--global')) return { decision: 'ask', reason: 'Changing global git configuration.' };
-  if (sub === 'commit' && (rest.includes('--no-verify') || hasShortFlag(rest.filter((x) => x !== '-m'), 'n'))) return { decision: 'ask', reason: 'git commit --no-verify skips repository hooks.' };
-  if (sub === 'tag' && (rest.includes('-d') || rest.includes('--delete'))) return { decision: 'ask', reason: 'Deleting a tag.' };
-  if (sub === 'remote' && /^(add|set-url|remove|rm)$/.test(rest[0] || '')) return { decision: 'ask', reason: 'Changing git remotes.' };
+  if (sub === 'config' && rest.includes('--global')) return { decision: 'ask', tag: 'git_config', reason: 'Changing global git configuration.' };
+  if (sub === 'commit' && (rest.includes('--no-verify') || hasShortFlag(rest.filter((x) => x !== '-m'), 'n'))) return { decision: 'ask', tag: 'git_no_verify', reason: 'git commit --no-verify skips repository hooks.' };
+  if (sub === 'tag' && (rest.includes('-d') || rest.includes('--delete'))) return { decision: 'ask', tag: 'git_tag_delete', reason: 'Deleting a tag.' };
+  if (sub === 'remote' && /^(add|set-url|remove|rm)$/.test(rest[0] || '')) return { decision: 'ask', tag: 'git_remote', reason: 'Changing git remotes.' };
   if (sub === 'credential' && /^(fill|approve)$/.test(rest[0] || '')) return { decision: 'deny', reason: 'Reading git credentials would expose secrets.' };
   if (sub === 'config' && rest.some((x) => /^--get/.test(x)) && rest.some((x) => /(token|password|secret)/i.test(x))) return { decision: 'deny', reason: 'Reading credential values from git config.' };
   return null;
@@ -851,15 +952,17 @@ export function evaluateCommand(command, ctx = {}) {
   const deployExtra = regexes(guards.extra_deploy_commands);
   const deployConfigured = (config.deploy?.commands || []).map((c) => c.trim()).filter(Boolean);
   const allowList = regexes(guards.allow_commands);
-  const push = (decision, reason, tag = null) => results.push({ decision, reason, tag });
+  const push = (decision, reason, tag = null, extra = {}) => results.push({ decision, reason, tag, ...extra });
   // Deletions the guard does not otherwise object to. With ctx.autoAllow they still need a
   // confirmation (auto-allow covers everything except removing things and off-plan changes).
   const removals = [];
+  const removalPaths = [];
   // Deletions of files the approved plan lists in a task's files_deleted (ctx.plannedDeletion) are
   // part of the plan; any other deletion asks.
   const removal = (reason, rels = null) => {
     if (rels?.length && ctx.plannedDeletion && rels.every((r) => r !== null && r !== undefined && ctx.plannedDeletion(r))) return;
     removals.push(reason);
+    removalPaths.push(...(rels?.length ? rels : [null]));
   };
   const planned = (kind) => Boolean(ctx.plannedChange && ctx.plannedChange(kind));
   const gctx = { ...ctx, extraSecret };
@@ -878,7 +981,7 @@ export function evaluateCommand(command, ctx = {}) {
 
   for (const seg of segments) {
     if (seg.depthExceeded) {
-      push('ask', 'Command nesting is too deep to analyze safely; confirm it.');
+      push('ask', 'Command nesting is too deep to analyze safely; confirm it.', 'nesting');
       aieosOnly = false;
       continue;
     }
@@ -926,6 +1029,12 @@ export function evaluateCommand(command, ctx = {}) {
         aieosOnly = false;
         continue;
       }
+      if (p[0] === 'worktree' && p[1] === 'remove' && !sub) {
+        // The engine refuses an unfinished workflow; removing a working directory still asks.
+        removal('Removing an AI-EOS worktree deletes its working directory; confirm it.');
+        aieosOnly = false;
+        continue;
+      }
       if (p[0] === 'archive' && !sub && flags.includes('--force')) {
         push('ask', 'Archiving an unfinished workflow closes it (its records move to engineering/archive/); confirm it.', 'governance');
         aieosOnly = false;
@@ -948,7 +1057,7 @@ export function evaluateCommand(command, ctx = {}) {
           }
           const inner = evaluateCommand(underlying, { ...ctx, checkCommand: null, actor: { kind: 'main' } });
           if (inner.decision === 'deny' || inner.decision === 'ask') {
-            push(inner.decision, `The check's command is guarded (${checkId || recId}): ${inner.reasons.join(' ')}`);
+            push(inner.decision, `The check's command is guarded (${checkId || recId}): ${inner.reasons.join(' ')}`, 'check_command');
             clean = false;
           }
         }
@@ -965,7 +1074,7 @@ export function evaluateCommand(command, ctx = {}) {
       // A node binary given by path (./x/node) could be anything; shell variables and functions that wrap the
       // plain invocation ($AIEOS …, AIEOS() { node … "$@"; }) are the orchestrator's normal shorthand.
       if (!strict && !sub && ctx.autoAllow && /[\\/]/.test(words[0]) && /^node(\.exe)?$/i.test(baseName(words[0])) && !SUBAGENT_AIEOS(p, words)) {
-        push('ask', `The AI-EOS engine was invoked through a non-standard node (${words[0]}); run it as plain \`node <aieos.mjs> …\`.`, 'other');
+        push('ask', `The AI-EOS engine was invoked through a non-standard node (${words[0]}); run it as plain \`node <aieos.mjs> …\`.`, 'nonstandard_node');
       }
     }
     // `… aieos … | head -20` and similar: a read-only filter at the end of a pipe does not
@@ -1013,7 +1122,7 @@ export function evaluateCommand(command, ctx = {}) {
         const relScript = r.rel ?? null;
         if (isValidation) break;
         if (relScript === null && r.abs && isTempPath(r.abs, r.display) && (runner || /[\\/]/.test(words[0]))) {
-          push('ask', `${script} runs a script from a temporary directory, outside the files the guard tracks; confirm it.`, 'script');
+          push('ask', `${script} runs a script from a temporary directory, outside the files the guard tracks; confirm it.`, 'temp_script');
           break;
         }
         if (!relScript || TEST_FILE.test(relScript)) continue;
@@ -1021,7 +1130,7 @@ export function evaluateCommand(command, ctx = {}) {
         const touched = ctx.touched();
         const hit = touched.has(key) || [...touched].some((t) => t.startsWith(`${key}/`));
         if (hit) {
-          push('ask', `${script} was modified during this workflow; running it executes code the guard cannot inspect. Confirm it (the plan's validation commands and test files run without asking).`, 'script');
+          push('ask', `${script} was modified during this workflow; running it executes code the guard cannot inspect. Confirm it (the plan's validation commands and test files run without asking).`, 'modified_script');
           break;
         }
       }
@@ -1044,7 +1153,7 @@ export function evaluateCommand(command, ctx = {}) {
       if (body.trim()) {
         if (SHELLS.has(head) || head === 'iex') {
           const inner = evaluateCommand(body, { ...ctx, toolName: head === 'iex' ? 'PowerShell' : 'Bash', checkCommand: null });
-          if (inner.decision === 'deny' || inner.decision === 'ask') push(inner.decision, `Script fed to ${head}: ${inner.reasons.join(' ')}`);
+          if (inner.decision === 'deny' || inner.decision === 'ask') push(inner.decision, `Script fed to ${head}: ${inner.reasons.join(' ')}`, 'stdin_shell_script');
         } else if (ENGINE_RECORD_TEXT.test(body)) {
           push('deny', 'Scripts may not touch AI-EOS engine records; use the aieos CLI.');
         } else if (ENV_ACCESS_TEXT.test(body) || SECRET_FILE_TEXT.test(body)) {
@@ -1053,10 +1162,10 @@ export function evaluateCommand(command, ctx = {}) {
           push('deny', `${actor.agentType} is read-only: scripts that write files are not allowed.`);
         } else if (WRITE_API_TEXT.test(body)) {
           if (actor.kind === 'aieos-impl') push('deny', 'Scripts fed to an interpreter can write anywhere; change files with the Write/Edit tools instead.');
-          else if (ctx.autoAllow) push('ask', `A script fed to ${head} writes or deletes files the guard cannot see; confirm it.`, 'script');
+          else if (ctx.autoAllow) push('ask', `A script fed to ${head} writes or deletes files the guard cannot see; confirm it.`, 'stdin_script');
         }
       } else if (seg.piped) {
-        push('ask', `${head} is reading commands from a pipe; confirm what it runs.`);
+        push('ask', `${head} is reading commands from a pipe; confirm what it runs.`, 'pipe_exec');
       }
     }
 
@@ -1077,7 +1186,7 @@ export function evaluateCommand(command, ctx = {}) {
       if (actor.kind === 'aieos-readonly' && WRITE_API_TEXT.test(raw)) push('deny', `${actor.agentType} is read-only: inline scripts that write files are not allowed.`);
       else if (WRITE_API_TEXT.test(raw)) {
         if (actor.kind === 'aieos-impl') push('deny', 'Inline scripts can write anywhere; change files with the Write/Edit tools instead.');
-        else if (ctx.autoAllow) push('ask', 'This inline script writes or deletes files the guard cannot see; confirm it.', 'script');
+        else if (ctx.autoAllow) push('ask', 'This inline script writes or deletes files the guard cannot see; confirm it.', 'inline_script');
       }
     }
 
@@ -1093,7 +1202,7 @@ export function evaluateCommand(command, ctx = {}) {
         else push('ask', 'Deleting files fed through xargs; confirm what is removed.', 'removal');
       } else if (bulk) {
         if (actor.kind === 'aieos-impl') push('deny', `${head}${gargs[0] ? ` ${gargs[0]}` : ''} writes files the guard cannot enumerate; agents change files with the Write/Edit tools only.`);
-        else if (ctx.autoAllow) push('ask', `${head}${gargs[0] ? ` ${gargs[0]}` : ''} writes files the guard cannot enumerate; confirm it.`, 'other');
+        else if (ctx.autoAllow) push('ask', `${head}${gargs[0] ? ` ${gargs[0]}` : ''} writes files the guard cannot enumerate; confirm it.`, 'bulk_write');
       }
     }
 
@@ -1111,12 +1220,12 @@ export function evaluateCommand(command, ctx = {}) {
       if (rootish.length) {
         push('deny', `Refusing to delete a root, home or whole-project path (${rootish.map((x) => x.t).join(', ')}).`);
       } else if (resolved.some((x) => x.root === 'unknown')) {
-        push('ask', `Deleting ${targets.join(', ')} relative to an unknown directory; confirm it.`);
+        push('ask', `Deleting ${targets.join(', ')} relative to an unknown directory; confirm it.`, 'unknown_delete');
       } else if (seg.piped && ps && !targets.length) {
-        push('ask', 'Removing items fed from a pipeline; confirm what is deleted.');
+        push('ask', 'Removing items fed from a pipeline; confirm what is deleted.', 'pipe_delete');
       } else if (recursive || targets.some((t) => /[*?]/.test(t))) {
         if (!targets.length || !resolved.every(({ t, r }) => isArtifactTarget(r.rel ?? t))) {
-          push('ask', `Recursive or wildcard delete of ${targets.join(', ') || '(unspecified)'}: confirm it.`);
+          push('ask', `Recursive or wildcard delete of ${targets.join(', ') || '(unspecified)'}: confirm it.`, 'bulk_delete');
         }
       } else if (!targets.length && seg.piped && seg.wrapped) {
         // `… | xargs rm`: the targets come from the pipe and cannot be checked.
@@ -1140,7 +1249,7 @@ export function evaluateCommand(command, ctx = {}) {
         const roots = (paths.length ? paths : ['.']).map((p) => destroysRoot(p, cwd, ctx));
         const absoluteRoot = paths.some((p) => !RELATIVE_ROOTISH.test(p) && isRootish(p, rootCtx));
         if (absoluteRoot || (!filtered && roots.includes(true))) push('deny', 'find … -delete over a root, home or whole-project path.');
-        else if (!filtered) push('ask', 'find … -delete without filters; confirm it.');
+        else if (!filtered) push('ask', 'find … -delete without filters; confirm it.', 'bulk_delete');
         else if (!paths.every((p) => isArtifactTarget(p) || isTempPath(resolveTarget(p, cwd, ctx).abs, p))) removal('find … -delete removes files; confirm it.');
       }
     }
@@ -1163,19 +1272,19 @@ export function evaluateCommand(command, ctx = {}) {
     if (head === 'rsync' && args.some((x) => /^--delete/.test(x))) {
       const dest = positional(args).at(-1) || '';
       if (isRootish(dest, rootCtx) || isRootish(dest.replace(/^[^:]+:/, ''), rootCtx)) push('deny', 'rsync --delete into a root or home path.');
-      else push('ask', 'rsync --delete removes files at the destination; confirm it.');
+      else push('ask', 'rsync --delete removes files at the destination; confirm it.', 'rsync_delete');
     }
     if (/^mkfs/.test(head) || ['fdisk', 'diskpart', 'format', 'shutdown', 'reboot', 'halt', 'poweroff', 'wipefs', 'blkdiscard', 'shred',
       'clear-disk', 'format-volume', 'initialize-disk', 'remove-partition', 'stop-computer', 'restart-computer'].includes(head) ||
       (head === 'init' && /^[06]$/.test(args[0] || ''))) {
       if (head !== 'shred' || args.some((x) => /^\/dev\//.test(x))) push('deny', `${head} can destroy the machine or its data.`);
-      else push('ask', 'shred permanently destroys files; confirm it.');
+      else push('ask', 'shred permanently destroys files; confirm it.', 'shred');
     }
     if (head === 'dd' && args.some((x) => /^of=\/dev\/(?!null|zero|stdout|stderr)/.test(x))) push('deny', 'dd to a raw device.');
     if (seg.redirects.some((r) => /^\/dev\/(sd|hd|nvme|disk|mmcblk)/.test(r.target))) push('deny', 'Writing to a raw disk device.');
     if (['chmod', 'chown', 'chgrp'].includes(head)) {
       if (positional(args).some((t) => isRootish(t, rootCtx)) && hasShortFlag(args, 'R')) push('deny', `Recursive ${head} on a root/home path.`);
-      else if (hasShortFlag(args, 'R') || args.includes('--recursive') || args.includes('777')) push('ask', `${head} ${args.join(' ')} changes permissions broadly.`);
+      else if (hasShortFlag(args, 'R') || args.includes('--recursive') || args.includes('777')) push('ask', `${head} ${args.join(' ')} changes permissions broadly.`, 'permissions');
     }
 
     // Secrets: any command touching a secret file except metadata-only commands.
@@ -1210,7 +1319,7 @@ export function evaluateCommand(command, ctx = {}) {
     if (ctx.secretFilesPresent && (((['grep', 'egrep', 'fgrep'].includes(head) && args.some((x) => /^-[a-zA-Z]*[rR]/.test(x) || x === '--recursive')) ||
       (head === 'rg' && args.some((x) => /^(--hidden|-uu+|--no-ignore|-\.)/.test(x))) || (['select-string', 'sls'].includes(head) && /-recurse|\*/i.test(raw))) &&
       !/--exclude[^ ]*\.env|-g\s*['"]?!\.env|--exclude-dir/.test(raw))) {
-      push('ask', 'Recursive search in a project with secret files (.env) can print their contents; exclude them or confirm.');
+      push('ask', 'Recursive search in a project with secret files (.env) can print their contents; exclude them or confirm.', 'secrets');
     }
 
     // Write targets: redirects and file-mutating commands, resolved against cd.
@@ -1249,18 +1358,22 @@ export function evaluateCommand(command, ctx = {}) {
         // A target the guard cannot resolve ($VAR, $(...), or a cd to an unknown directory) must never
         // be auto-allowed: ownership, secrets and plan rules could not be checked.
         else if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `Cannot resolve the write target ${w}; use a literal path inside your ownership.`);
-        else if (ctx.autoAllow) push('ask', `The write target ${w} cannot be resolved by the guard; confirm it.`, 'other');
+        else if (ctx.autoAllow) push('ask', `The write target ${w} cannot be resolved by the guard; confirm it.`, 'unresolvable');
         continue;
       }
       let relPath = r.rel;
       const absPath = r.abs ?? null;
+      if ((relPath === null || relPath === undefined) && absPath && ctx.siblingWorktree?.(absPath)) {
+        push('deny', `${r.display} is inside another AI-EOS worktree; work on it in a session started there.`);
+        continue;
+      }
       // A symlink inside the owned tree must not reach outside it: check the real path too.
       if (relPath && ctx.root) {
         const real = realRel(ctx.root, relPath);
         if (real !== null && real !== relPath) {
           if (real === undefined) {
             if (sub) push('deny', `${r.display} resolves through a symlink to a path outside the project.`);
-            else if (ctx.autoAllow) push('ask', `${r.display} resolves through a symlink to a path outside the project; confirm it.`, 'other');
+            else if (ctx.autoAllow) push('ask', `${r.display} resolves through a symlink to a path outside the project; confirm it.`, 'outside_project');
             continue;
           }
           relPath = real;
@@ -1278,7 +1391,7 @@ export function evaluateCommand(command, ctx = {}) {
       }
       if (isSecretPath(relPath ?? absPath ?? w, extraSecret)) {
         if (sub) push('deny', `Writing ${r.display} (secret/credential file) is blocked for agents.`);
-        else push('ask', `Creating or changing ${r.display} (secret/credential file); confirm it.`);
+        else push('ask', `Creating or changing ${r.display} (secret/credential file); confirm it.`, 'secret');
         continue;
       }
       if (relPath === null || relPath === undefined) {
@@ -1296,7 +1409,7 @@ export function evaluateCommand(command, ctx = {}) {
       if (!/^engineering\//i.test(relPath) && relPath.split('/').slice(0, -1).some((seg) => ARTIFACT_DIRS.has(seg))) continue;
       if (ctx.writeCheck) {
         const d = ctx.writeCheck(relPath);
-        if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason, d.tag || null);
+        if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason, d.category || d.tag || null, { paths: [relPath] });
       }
     }
 
@@ -1326,14 +1439,14 @@ export function evaluateCommand(command, ctx = {}) {
       const vercelPreview = head === 'vercel' && !args.includes('--prod') && !args.includes('--production') && !/^(promote|rollback|alias|remove|rm)$/.test(args[0] || '');
       const envText = `${selectors.join(' ')} ${['npm', 'pnpm', 'yarn', 'bun', 'make', 'just', 'turbo', 'nx'].includes(head) ? script : ''}`;
       const nonProd = !PROD.test(envText) && (vercelPreview || NON_PROD.test(envText));
-      if (ctx.releaseApproved) push('ask', `P3 ${deploy}: release approval is recorded; confirm this exact command.`);
-      else if (nonProd) push('ask', `${deploy} targets a non-production environment; confirm it (production requires /ai-eos:release approve).`);
+      if (ctx.releaseApproved) push('ask', `P3 ${deploy}: release approval is recorded; confirm this exact command.`, 'deploy');
+      else if (nonProd) push('ask', `${deploy} targets a non-production environment; confirm it (production requires /ai-eos:release approve).`, 'deploy');
       else push('deny', `P3 ${deploy} requires an explicit human release approval (/ai-eos:release approve). Not performed.`);
     }
 
     if (head === 'git') {
       const r = gitRules(args, gctx, protectedBranches);
-      if (r) push(r.decision, r.reason);
+      if (r) push(r.decision, r.reason, r.tag || null);
       const { args: gargs } = gitParse(args);
       if (gargs[0] === 'rm' && !gargs.includes('--cached')) {
         const files = positional(gargs.slice(1)).filter((x) => x !== '--');
@@ -1343,15 +1456,15 @@ export function evaluateCommand(command, ctx = {}) {
       if (gargs[0] === 'worktree' && gargs[1] === 'remove') removal('Removing a worktree; confirm it.');
     }
     if (head === 'gh' && args[0] === 'repo' && args[1] === 'delete') push('deny', 'Deleting a repository.');
-    if (head === 'gh' && args[0] === 'pr' && args[1] === 'merge') push('ask', 'Merging a pull request is outward-facing.');
-    if (head === 'gh' && args[0] === 'secret') push('ask', 'Changing repository secrets.');
+    if (head === 'gh' && args[0] === 'pr' && args[1] === 'merge') push('ask', 'Merging a pull request is outward-facing.', 'pr_merge');
+    if (head === 'gh' && args[0] === 'secret') push('ask', 'Changing repository secrets.', 'secrets');
 
     const migration = migrationChange(head, args, DB_CLIENTS.has(head) ? body : '');
     if (migration) {
       const target = `${envSelectorValues(args).join(' ')} ${args.filter((x) => /(host|url|@|:\/\/)/i.test(x)).join(' ')} ${args.find((x) => /^-h$/.test(x)) ? args[args.indexOf('-h') + 1] : ''}`;
       if (PROD.test(target) || PROD.test(raw.replace(/["'][^"']*["']/g, ''))) push('deny', `P3 ${migration} against what looks like production. Not performed.`);
-      else if (/\b(reset|drop|flush|clean|truncate|delete|revert|rollback|down|downgrade|undo)\b/i.test(migration)) push('ask', `P2 destructive database change (${migration}): confirm it.`);
-      else if (!planned('database schema/migration')) push('ask', `P2 database change (${migration}): confirm it.`, 'p2');
+      else if (/\b(reset|drop|flush|clean|truncate|delete|revert|rollback|down|downgrade|undo)\b/i.test(migration)) push('ask', `P2 destructive database change (${migration}): confirm it.`, 'migration_destructive');
+      else if (!planned('database schema/migration')) push('ask', `P2 database change (${migration}): confirm it.`, 'p2:migration');
     }
 
     const allowed = allowList.some((re) => re.test(raw));
@@ -1360,23 +1473,27 @@ export function evaluateCommand(command, ctx = {}) {
       // A dependency change the approved plan covers (the task owns the manifest) runs without a
       // prompt; removals and system-wide package managers always ask.
       if (dep && (/\b(uninstall|remove|rm|un|r|del|purge|-R)$/.test(dep.split(' ')[1] || '') || dep.startsWith('system package') || !planned('dependency manifest/lockfile'))) {
-        push('ask', `P2 dependency change (${dep}): confirm it.`, dep.startsWith('system package') ? null : 'p2');
+        if (dep.startsWith('system package')) push('ask', `P2 dependency change (${dep}): confirm it.`, 'system_package');
+        else {
+          const info = dependencyInfo(head, args, dep);
+          push('ask', `P2 dependency change (${dep}): confirm it.`, info.category, { packages: info.packages, ecosystem: info.ecosystem, manager: info.manager });
+        }
       }
       if (['docker', 'podman'].includes(head) && ((/^(system|volume|image|container|network|builder)$/.test(args[0] || '') && /^(prune|rm)$/.test(args[1] || '')) || (/^(rm|rmi)$/.test(args[0] || '') && (args.includes('-f') || args.includes('--force'))))) {
-        push('ask', `Removing ${head} resources.`);
+        push('ask', `Removing ${head} resources.`, 'container_remove');
       }
       if (['kill', 'pkill', 'killall', 'taskkill', 'stop-process'].includes(head) && (args.includes('-9') || args.includes('/F') || args.includes('-KILL') || head !== 'kill')) {
-        push('ask', 'Force-killing processes.');
+        push('ask', 'Force-killing processes.', 'process_kill');
       }
-      if (['systemctl', 'service', 'launchctl', 'sc'].includes(head) && /\b(stop|disable|restart|delete|unload|remove)\b/.test(args.join(' '))) push('ask', 'Changing system services.');
-      if (head === 'crontab' && args.includes('-r')) push('ask', 'Removing the crontab.');
+      if (['systemctl', 'service', 'launchctl', 'sc'].includes(head) && /\b(stop|disable|restart|delete|unload|remove)\b/.test(args.join(' '))) push('ask', 'Changing system services.', 'system_service');
+      if (head === 'crontab' && args.includes('-r')) push('ask', 'Removing the crontab.', 'crontab');
       if ((head === 'curl' && args.some((x) => /^(-T|--upload-file|-F|--form|--data-binary|-d|--data)$/.test(x)) && args.some((x) => x.startsWith('@') || /=@/.test(x) || /^-T$|^--upload-file$/.test(x))) ||
         ['scp', 'sftp'].includes(head) || (head === 'rsync' && positional(args).some((x) => /^[^/]*:/.test(x) && !/^[A-Za-z]:/.test(x))) ||
         ['nc', 'ncat', 'netcat', 'socat'].includes(head)) {
-        push('ask', 'Uploads data to a remote host; repository contents must not leave the machine without authorization.');
+        push('ask', 'Uploads data to a remote host; repository contents must not leave the machine without authorization.', 'network_upload');
       }
-      if (head === 'ssh' && positional(args).length > 1) push('ask', 'Running commands on a remote host; confirm it.');
-      if (sensitive.some((re) => re.test(raw))) push('ask', 'Matches ai-eos.config.json guards.extra_sensitive_commands.');
+      if (head === 'ssh' && positional(args).length > 1) push('ask', 'Running commands on a remote host; confirm it.', 'remote_exec');
+      if (sensitive.some((re) => re.test(raw))) push('ask', 'Matches ai-eos.config.json guards.extra_sensitive_commands.', 'sensitive_command');
     }
   }
 
@@ -1385,11 +1502,18 @@ export function evaluateCommand(command, ctx = {}) {
   const reasons = [...new Set(atWorst.map((r) => r.reason))];
   // Tags classify ask-level concerns (removal, p2, off_plan, replan, governance, script, other) so a
   // caller can decide which of them may be left to Claude Code's auto-mode classifier.
-  const tags = [...new Set(atWorst.map((r) => r.tag || 'other'))];
-  if (!worst && aieosOnly) return { decision: 'allow', reasons: ['AI-EOS engine command'], claim, aieosOnly, tags: [] };
+  // `categories`/`concerns` carry the fine-grained category of each ask (see ASK_CATEGORIES), with the
+  // paths and packages the autopilot policy needs to place it inside or outside the envelope.
+  const tags = [...new Set(atWorst.map((r) => coarseTag(r.tag)))];
+  const concerns = atWorst.map((r) => ({ category: r.tag || 'other', reason: r.reason, paths: r.paths ?? null, packages: r.packages ?? null, ecosystem: r.ecosystem ?? null, manager: r.manager ?? null }));
+  const categories = [...new Set(concerns.map((c) => c.category))];
+  if (!worst && aieosOnly) return { decision: 'allow', reasons: ['AI-EOS engine command'], claim, aieosOnly, tags: [], categories: [], concerns: [] };
   if (!worst && ctx.autoAllow) {
-    if (removals.length) return { decision: 'ask', reasons: [...new Set(removals)], claim, aieosOnly, removal: true, tags: ['removal'] };
-    return { decision: 'allow', reasons: ['no guard concerns (auto_allow)'], claim, aieosOnly, tags: [] };
+    if (removals.length) {
+      const removalConcern = { category: 'removal', reason: [...new Set(removals)].join(' '), paths: removalPaths.includes(null) ? null : [...new Set(removalPaths)], packages: null, ecosystem: null, manager: null };
+      return { decision: 'ask', reasons: [...new Set(removals)], claim, aieosOnly, removal: true, tags: ['removal'], categories: ['removal'], concerns: [removalConcern] };
+    }
+    return { decision: 'allow', reasons: ['no guard concerns (auto_allow)'], claim, aieosOnly, tags: [], categories: [], concerns: [] };
   }
-  return { decision: worst, reasons, claim, aieosOnly, tags: worst ? tags : [] };
+  return { decision: worst, reasons, claim, aieosOnly, tags: worst ? tags : [], categories: worst ? categories : [], concerns: worst ? concerns : [] };
 }

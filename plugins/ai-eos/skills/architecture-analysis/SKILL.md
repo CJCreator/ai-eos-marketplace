@@ -15,7 +15,7 @@ that humans approve, without implementing them.
 
 ## Required inputs
 
-- The code itself, `aieos detect` output and `engineering/requirements.md`. During `/ai-eos:analyze`,
+- The code itself, `aieos detect` output and `engineering/requirements.md`. During analysis (`/ai-eos:setup`, `/ai-eos:go`),
   `repo-analysis.md` is written concurrently by another agent. Do not depend on it.
 - For review: changed files, related task IDs, agent reports, and the plan.
 

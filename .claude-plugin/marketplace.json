@@ -10,7 +10,7 @@
       "name": "ai-eos",
       "source": "./plugins/ai-eos",
       "description": "AI Engineering Operating System: requirement-to-release workflow with specialized agents, deterministic quality gates, evidence, approvals and guardrail hooks",
-      "version": "1.5.0",
+      "version": "1.8.0",
       "license": "MIT",
       "category": "development",
       "tags": ["workflow", "multi-agent", "quality-gates", "governance", "sdlc"]

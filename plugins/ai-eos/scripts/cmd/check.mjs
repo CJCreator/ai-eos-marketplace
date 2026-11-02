@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
-import { buildCatalog, latestByCheck, listEvidence, recordVerdict, RECORDABLE, renderChecks, reusedCheckEvent } from '../lib/checks.mjs';
+import { buildCatalog, checkAffected, concurrentMessage, freshness, latestByCheck, latestForIntegration, listEvidence, recordVerdict, RECORDABLE, renderChecks, reusedCheckEvent, runCheck } from '../lib/checks.mjs';
 import { loadConfig } from '../lib/config.mjs';
-import { treeFingerprint } from '../lib/fingerprint.mjs';
+import { loadPlan, taskById } from '../lib/plan.mjs';
+import { changedFiles, taskFiles } from '../lib/review.mjs';
 import { aieosScript } from '../lib/paths.mjs';
+import { resolveParallelChecks } from '../lib/parallelism.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
 import { loadState } from '../lib/state.mjs';
 import { CATEGORIES } from '../lib/config.mjs';
@@ -28,15 +30,58 @@ export async function run({ root, args, flags, out }) {
     return 0;
   }
 
+  if (sub === 'affected') {
+    // `--since-pass` takes no value; until the CLI parser knows it as boolean it can swallow a following `--json`.
+    if (typeof flags['since-pass'] === 'string') {
+      if (flags['since-pass'] === '--json') out.json = true;
+      else if (!flags['since-pass'].startsWith('--')) throw new UsageError('--since-pass takes no value');
+      flags = { ...flags, 'since-pass': true };
+    }
+    const data = affected(root, flags);
+    const lines = [
+      `Changed files: ${data.changed_files === null ? 'unknown (not a git repository; every check is affected)' : data.changed_files.length}`,
+      `Affected (${data.affected.length}): ${data.affected.join(' ') || '—'}`,
+      `Unaffected (${data.unaffected.length}): ${data.unaffected.map((u) => `${u.check_id}${u.reusable_evidence ? ` (reuse ${u.reusable_evidence})` : ' (no fresh PASS)'}`).join(', ') || '—'}`,
+    ];
+    out.print(lines.join('\n'), data);
+    return 0;
+  }
+
+  if (sub === 'run' && flags.files !== undefined) {
+    if (!checkId || flags.files === true) throw new UsageError('Usage: aieos check run <CHK-ID> --files a,b');
+    if (flags['if-stale']) throw new UsageError('--if-stale never reuses scoped evidence; drop one of --files / --if-stale');
+    const check = buildCatalog(root).get(checkId);
+    if (!check) throw new RuleError(`Unknown check ${checkId}`);
+    if (!check.scoped_command) throw new RuleError(`${checkId} has no scoped_command; a scoped run is refused (run it without --files)`);
+    if (loadRecovery(root).items.some((i) => i.check_id === checkId && i.status === 'OPEN')) {
+      throw new RuleError(`${checkId} has an open recovery item: correction attempts run the full command (drop --files)`);
+    }
+    let e;
+    try {
+      e = runCheck(root, checkId, { files: String(flags.files).split(',') });
+    } catch (err) {
+      throw new RuleError(err.message);
+    }
+    const lines = [
+      `${e.verdict === 'PASS' ? '✓' : '✗'} ${e.check_id} ${e.verdict} (scoped: ${e.scope.files.length} file${e.scope.files.length === 1 ? '' : 's'})${e.concurrent ? ' (concurrent)' : ''} — ${e.actual_result}`,
+      `  evidence: ${e.evidence_id} · log: ${e.log_path}`,
+      '  scoped evidence counts for `aieos task done` only; integration runs the full command',
+    ];
+    if (e.concurrent) lines.push(`  ${concurrentMessage(e)}`);
+    if (e.verdict !== 'PASS' && e.failure_details) lines.push('  failure (tail):', ...e.failure_details.split('\n').slice(-15).map((l) => `    ${l}`));
+    out.print(lines.join('\n'), { evidence: e, scoped: true, recovery: null, concurrent: Boolean(e.concurrent) });
+    return e.verdict === 'PASS' ? 0 : 1;
+  }
+
   if (sub === 'run') {
-    if (!checkId) throw new UsageError('Usage: aieos check run <CHK-ID> [--if-stale]');
+    if (!checkId) throw new UsageError('Usage: aieos check run <CHK-ID> [--if-stale | --files a,b]');
     if (flags['if-stale']) {
       const reuse = reusablePass(root, checkId);
       if (reuse) {
-        reusedCheckEvent(root, reuse);
+        reusedCheckEvent(root, reuse.evidence);
         out.print(
-          `✓ ${checkId} PASS — reused ${reuse.evidence_id} (code unchanged since it ran at ${reuse.finished_at})\n  evidence: ${reuse.evidence_id} · log: ${reuse.log_path}`,
-          { evidence: reuse, reused: true, recovery: null },
+          `✓ ${checkId} PASS — reused ${reuse.evidence.evidence_id} (${reuse.fresh === 'paths' ? 'files under its paths' : 'code'} unchanged since it ran at ${reuse.finished_at})\n  evidence: ${reuse.evidence.evidence_id} · log: ${reuse.evidence.log_path}`,
+          { evidence: reuse.evidence, reused: true, fresh_by: reuse.fresh, recovery: null },
         );
         return 0;
       }
@@ -49,13 +94,19 @@ export async function run({ root, args, flags, out }) {
       throw new RuleError(err.message);
     }
     const { evidence: e, recovery } = result;
+    const concurrent = Boolean(e.concurrent);
     const lines = [
-      `${e.verdict === 'PASS' ? '✓' : '✗'} ${e.check_id} ${e.verdict} — ${e.actual_result}`,
+      `${e.verdict === 'PASS' ? '✓' : '✗'} ${e.check_id} ${e.verdict}${concurrent ? ' (concurrent)' : ''} — ${e.actual_result}`,
       `  evidence: ${e.evidence_id} · log: ${e.log_path}`,
     ];
+    if (concurrent) lines.push(`  ${concurrentMessage(e)}`);
     if (e.verdict !== 'PASS' && e.failure_details) lines.push('  failure (tail):', ...e.failure_details.split('\n').slice(-15).map((l) => `    ${l}`));
-    if (recovery) lines.push(`  recovery: ${recovery.id} attempt ${recovery.attempts.length}/${recovery.max_attempts} → ${recovery.status}`);
-    out.print(lines.join('\n'), { evidence: e, recovery });
+    if (recovery) {
+      lines.push(concurrent
+        ? `  recovery: ${recovery.id} unchanged (attempts ${recovery.attempts.length}/${recovery.max_attempts}, this run not counted)`
+        : `  recovery: ${recovery.id} attempt ${recovery.attempts.length}/${recovery.max_attempts} → ${recovery.status}`);
+    }
+    out.print(lines.join('\n'), { evidence: e, recovery, concurrent, ...(concurrent ? { message: concurrentMessage(e) } : {}) });
     return e.verdict === 'PASS' ? 0 : 1;
   }
 
@@ -68,7 +119,7 @@ export async function run({ root, args, flags, out }) {
     const unknown = ids.filter((id) => !catalog.has(id));
     if (unknown.length) throw new RuleError(`Unknown check(s): ${unknown.join(', ')}`);
     const { config } = loadConfig(root);
-    const limit = flags.serial ? 1 : Math.max(1, Number(config.parallel_checks) || 1);
+    const limit = flags.serial ? 1 : resolveParallelChecks(config.parallel_checks);
     const t0 = Date.now();
     // Checks marked serial (they write shared outputs such as a build directory) run one at a time
     // after the parallel batch, so they never overlap with anything.
@@ -89,14 +140,15 @@ export async function run({ root, args, flags, out }) {
       const e = r.json?.evidence;
       if (r.skipped) return `… ${r.id} SKIPPED — ${r.stderr}`;
       if (!e) return `✗ ${r.id} ERROR — ${r.json?.error || (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ')}`;
-      const head = `${e.verdict === 'PASS' ? '✓' : '✗'} ${r.id} ${e.verdict} ${r.json.reused ? `— reused ${e.evidence_id}` : `— ${e.evidence_id} (${Math.round(e.duration_ms / 100) / 10}s)`}`;
+      const head = `${e.verdict === 'PASS' ? '✓' : '✗'} ${r.id} ${e.verdict}${e.concurrent ? ' (concurrent)' : ''} ${r.json.reused ? `— reused ${e.evidence_id}` : `— ${e.evidence_id} (${Math.round(e.duration_ms / 100) / 10}s)`}`;
       const fail = e.verdict !== 'PASS' && e.failure_details ? `\n    ${e.failure_details.split('\n').slice(-8).join('\n    ')}` : '';
-      const rec = r.json.recovery ? `\n    recovery: ${r.json.recovery.id} attempt ${r.json.recovery.attempts.length}/${r.json.recovery.max_attempts} → ${r.json.recovery.status}` : '';
-      return head + fail + rec;
+      const note = e.concurrent ? `\n    ${concurrentMessage(e)}` : '';
+      const rec = e.concurrent ? '' : r.json.recovery ? `\n    recovery: ${r.json.recovery.id} attempt ${r.json.recovery.attempts.length}/${r.json.recovery.max_attempts} → ${r.json.recovery.status}` : '';
+      return head + note + fail + rec;
     });
     const ok = results.filter((r) => !r.skipped).every((r) => r.json?.evidence?.verdict === 'PASS') && !results.some((r) => r.skipped);
     out.print(`${lines.join('\n')}\n${ok ? 'All PASS' : 'NOT ALL PASS'} (${results.length} checks, ${limit > 1 ? `up to ${limit} in parallel` : 'serial'}${serialIds.length ? `, ${serialIds.length} serial` : ''}, ${Math.round((Date.now() - t0) / 100) / 10}s)`, {
-      ok, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
+      ok, parallel: limit, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), concurrent: Boolean(r.json?.evidence?.concurrent), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
     });
     return ok ? 0 : 1;
   }
@@ -129,8 +181,10 @@ export async function run({ root, args, flags, out }) {
     if (flags.req) entry.requirement_ids = String(flags.req).split(',').map((s) => s.trim()).filter(Boolean);
     if (flags.timeout) entry.timeout_s = Number(flags.timeout);
     if (flags.serial === true || flags.serial === 'true') entry.serial = true;
+    if (flags.paths && flags.paths !== true) entry.paths = String(flags.paths).split(',').map((s) => s.trim()).filter(Boolean);
+    if (flags['scoped-command'] && flags['scoped-command'] !== true) entry.scoped_command = String(flags['scoped-command']);
     const errors = validateWith('config', { schema_version: 1, checks: [entry] });
-    if (errors.length) throw new UsageError(`Invalid check: ${errors.join('; ')}\nUsage: aieos check add <CHK-ID> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,REQ-002] [--timeout <s>] [--serial]`);
+    if (errors.length) throw new UsageError(`Invalid check: ${errors.join('; ')}\nUsage: aieos check add <CHK-ID> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,REQ-002] [--timeout <s>] [--serial] [--paths <glob,…>] [--scoped-command '<cmd> {files}']`);
     updateJson(workspace(root).config, { schema_version: 1 }, (config) => {
       config.checks = config.checks || [];
       if (config.checks.some((c) => c.check_id === entry.check_id)) {
@@ -142,26 +196,70 @@ export async function run({ root, args, flags, out }) {
     out.print(`Added ${entry.check_id} (${entry.category}${entry.mandatory ? ', mandatory' : ''}): ${entry.command}`, { ok: true, check: entry });
     return 0;
   }
-  throw new UsageError('Usage: aieos check list | run <CHK> | record <CHK> --verdict <V> --reason <R> | add <CHK> --name --command --category [--mandatory]');
+  throw new UsageError('Usage: aieos check list | affected [--task T | --files a,b | --since-pass] | run <CHK> [--if-stale | --files a,b] | record <CHK> --verdict <V> --reason <R> | add <CHK> --name --command --category [--mandatory]');
 }
 
 /**
  * The latest PASS of a check can stand in for a new run when nothing it attests to has changed:
- * same command, same code fingerprint, no open recovery item for it, and it ran after the reports
- * of the tasks that use it (task verification requires evidence newer than the report).
+ * a full (never scoped) run of the same command, fresh by the full-tree fingerprint or, with impact on, by the
+ * fingerprint of the check's declared `paths` (never the rolling scoped one: reuse stays strict), no open recovery
+ * item for it, and it ran after the reports of the tasks that use it (task verification requires evidence newer
+ * than the report). Returns { evidence, fresh: 'full' | 'paths' } or null.
  */
-export function reusablePass(root, checkId) {
-  const check = buildCatalog(root).get(checkId);
-  const e = latestByCheck(listEvidence(root)).get(checkId);
-  if (!check || !e || e.verdict !== 'PASS' || e.recorded_by !== 'aieos check run' || !e.tree_fingerprint) return null;
+export function reusablePass(root, checkId, { catalog, evidence, ctx = {}, recovery, state } = {}) {
+  const check = (catalog ?? buildCatalog(root)).get(checkId);
+  const e = latestForIntegration(evidence ?? listEvidence(root)).get(checkId);
+  if (!check || !e || e.verdict !== 'PASS' || e.recorded_by !== 'aieos check run' || !e.tree_fingerprint || e.scope) return null;
   if (e.command !== check.command) return null;
-  if (loadRecovery(root).items.some((i) => i.check_id === checkId && i.status === 'OPEN')) return null;
-  const state = loadState(root);
+  if ((recovery ?? loadRecovery(root)).items.some((i) => i.check_id === checkId && i.status === 'OPEN')) return null;
+  const st = state ?? loadState(root);
   for (const taskId of check.task_ids || []) {
-    const captured = state.tasks?.[taskId]?.report_captured_at;
+    const captured = st.tasks?.[taskId]?.report_captured_at;
     if (captured && e.started_at < captured) return null;
   }
-  return e.tree_fingerprint === treeFingerprint(root) ? e : null;
+  const fresh = freshness(root, check, e, ctx);
+  return fresh ? { evidence: e, fresh } : null;
+}
+
+/**
+ * `check affected`: the catalog checks the changed files can affect (their `paths` match a changed file, or they
+ * declare no `paths`), and the others with a reusable PASS when there is one. Changed files come from --files,
+ * --task (its report's files plus changed files it owns) or the branch diff (default). --since-pass instead marks a
+ * check affected unless its latest PASS is still reusable.
+ */
+export function affected(root, flags = {}) {
+  const catalog = buildCatalog(root);
+  const evidence = listEvidence(root);
+  const recovery = loadRecovery(root);
+  const state = loadState(root);
+  const ctx = {};
+  const reusable = (id) => reusablePass(root, id, { catalog, evidence, ctx, recovery, state })?.evidence.evidence_id ?? null;
+  let changed;
+  let taskIds = null;
+  if (flags.files !== undefined && flags.files !== true) {
+    changed = [...new Set(String(flags.files).split(',').map((f) => f.trim().replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean))].sort();
+  } else if (flags.task !== undefined) {
+    if (flags.task === true) throw new UsageError('Usage: aieos check affected --task <TASK>');
+    const { plan } = loadPlan(root);
+    const task = taskById(plan, String(flags.task));
+    if (!task) throw new RuleError(`Unknown task ${flags.task}`);
+    changed = taskFiles(root, task, changedFiles(root) || []);
+    taskIds = [task.task_id];
+  } else {
+    changed = changedFiles(root);
+  }
+  const ids = [...catalog.keys()].sort();
+  const result = { affected: [], unaffected: [], changed_files: changed };
+  for (const id of ids) {
+    const check = catalog.get(id);
+    let hit;
+    if (flags['since-pass']) hit = !reusable(id);
+    else hit = checkAffected(check, changed);
+    if (hit) result.affected.push(id);
+    else result.unaffected.push({ check_id: id, reusable_evidence: reusable(id) });
+  }
+  if (taskIds) result.task_id = taskIds[0];
+  return result;
 }
 
 function runChild(root, id, ifStale) {

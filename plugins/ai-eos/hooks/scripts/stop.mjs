@@ -23,7 +23,10 @@ runHook('stop', async (input) => {
     const tracked = new Set(loadRecovery(root).items.filter((i) => i.status !== 'RESOLVED').map((i) => i.check_id));
     for (const e of latestByCheck(listEvidence(root)).values()) {
       if (e.verdict === 'FAIL' && catalog.get(e.check_id)?.mandatory && !tracked.has(e.check_id)) {
-        unmet.push(`${e.check_id} FAILED (${e.evidence_id}) and has no recovery record`);
+        // A concurrent FAIL (taken while other tasks were editing) cannot open a recovery item: it must be re-run.
+        unmet.push(e.concurrent
+          ? `${e.check_id} FAILED (${e.evidence_id}) while ${(e.concurrent_tasks || []).join(', ') || 'other tasks'} ${e.concurrent_tasks?.length === 1 ? 'was' : 'were'} running; re-run it (aieos check run ${e.check_id}) once they have reported`
+          : `${e.check_id} FAILED (${e.evidence_id}) and has no recovery record`);
       }
     }
   }
@@ -31,7 +34,7 @@ runHook('stop', async (input) => {
     emit({
       decision: 'block',
       reason: `AI-EOS completion validation: unresolved items must be recorded, not hidden:\n- ${unmet.join('\n- ')}\n` +
-        'Open a recovery item (aieos recovery open --check <CHK> --category <c>), fix and re-run, or report the workflow as not complete. Do not claim success.',
+        'Open a recovery item (aieos recovery open --check <CHK> --category <c>), fix and re-run (a concurrent FAIL: just re-run it), or report the workflow as not complete. Do not claim success.',
     });
   }
 });

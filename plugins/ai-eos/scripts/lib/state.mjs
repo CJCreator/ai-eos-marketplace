@@ -32,7 +32,7 @@ const WORKFLOW_TRANSITIONS = {
 // Transitions reserved for specific actors. Everything else is rejected for them.
 const RESTRICTED = {
   // Only a recorded human approval (or approval not required) moves a plan to READY.
-  'AWAITING_APPROVAL->READY': ['hook:approval', 'human'],
+  'AWAITING_APPROVAL->READY': ['hook:approval', 'human', 'autopilot'],
   // Only the human-only CLI leaves BLOCKED / FAILED.
   'BLOCKED->RECOVERING': ['human'],
   'BLOCKED->PLANNING': ['human'],

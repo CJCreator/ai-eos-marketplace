@@ -12,6 +12,20 @@
     "require_plan_approval": { "type": "boolean" },
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
     "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "scheduling": {
+      "description": "rolling (default): dispatch any ready task from any wave, critical path first, whenever a slot is free. waves: 1.5.0 behaviour, only the first wave with a ready task.",
+      "enum": ["rolling", "waves"]
+    },
+    "verification": {
+      "description": "rolling (default): verify each task as it reports; evidence taken while other tasks run is scoped to exclude their ownership, and a FAIL taken then opens no recovery. wave: 1.5.0 behaviour, verify on a quiet tree only.",
+      "enum": ["rolling", "wave"]
+    },
+    "impact": {
+      "description": "Impact-based checks. enabled (default true): a check that declares `paths` keeps its PASS fresh while the files under those paths are unchanged, and scoped runs (`check run --files`) count for `task done`. false: strict full-tree freshness everywhere.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean" } }
+    },
     "models": {
       "description": "Model routing for agent dispatches. Values: haiku, sonnet, opus, fable, inherit (session model) or a full model ID.",
       "type": "object",
@@ -34,8 +48,29 @@
       }
     },
     "parallel_checks": {
-      "description": "How many checks `aieos check run-many` runs at the same time (1 = serial).",
-      "type": "integer", "minimum": 1, "maximum": 16
+      "description": "How many checks `aieos check run-many` runs at the same time (1 = serial). \"auto\" (default) = max(2, min(8, cpus - 1)).",
+      "anyOf": [
+        { "const": "auto" },
+        { "type": "integer", "minimum": 1, "maximum": 16 }
+      ]
+    },
+    "estimates": {
+      "description": "Minutes of agent work per task complexity, used when fewer than 3 earlier durations of that complexity are recorded, and the fixed verification cost per task (plan check estimate, ETA, overdue).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "XS": { "type": "number", "minimum": 0 }, "S": { "type": "number", "minimum": 0 }, "M": { "type": "number", "minimum": 0 },
+        "L": { "type": "number", "minimum": 0 }, "XL": { "type": "number", "minimum": 0 },
+        "verify_minutes": { "type": "number", "minimum": 0 }
+      }
+    },
+    "time_budget_minutes": {
+      "description": "When the rolling estimate of a plan exceeds this, `plan check` warns and names the L/XL critical-path tasks to split. null = no budget.",
+      "type": ["integer", "null"], "minimum": 1
+    },
+    "overdue_factor": {
+      "description": "A running task is OVERDUE once it has run longer than this × its estimate (lock list, tasks ready, status, live view).",
+      "type": "number", "minimum": 1, "maximum": 20
     },
     "stale_lock_minutes": {
       "description": "A task lock older than this with no file activity from its agent is reported as stale by `aieos lock list` and released by `aieos lock release --stale`.",
@@ -98,6 +133,46 @@
         "post_deploy_checks": { "type": "array", "items": { "type": "string", "pattern": "^CHK-[A-Z0-9][A-Z0-9-]{1,40}$" } }
       }
     },
+    "autopilot": {
+      "description": "Autopilot envelope, proposed by `aieos autopilot propose` from the setup analysis and approved once by the developer typing /ai-eos:decide approve autopilot. The approval is bound to the SHA-256 of this block (canonical JSON, without proposed_from and summary): any other change voids it. Absent, disabled or unapproved: 1.7.0 behaviour (every plan and concern asks).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_paths", "forbidden_paths", "max_tasks", "max_estimate_minutes"],
+      "properties": {
+        "enabled": { "description": "false switches autopilot off without removing the envelope.", "type": "boolean" },
+        "proposed_from": { "description": "Hash of the analysis the envelope was derived from (not part of the approval hash).", "type": ["string", "null"] },
+        "allowed_paths": { "description": "Root-anchored globs a plan may own (source and test modules).", "$ref": "#/$defs/stringList" },
+        "forbidden_paths": { "description": "Root-anchored globs no auto-approved plan may own or overlap (CI, infra, migrations, lockfiles, vendored and generated code).", "$ref": "#/$defs/stringList" },
+        "p2": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow": { "description": "P2 change kinds allowed inside the envelope.", "type": "array", "uniqueItems": true, "items": { "enum": ["dependency_add"] } },
+            "ecosystems": { "description": "Dependency ecosystems dependency_add is allowed for (detected by `aieos detect`).", "type": "array", "uniqueItems": true, "items": { "enum": ["npm", "pypi", "maven", "nuget", "go", "cargo", "composer", "pub", "rubygems", "cocoapods"] } },
+            "dependency_allowlist": { "description": "Package name patterns (globs) dependency_add may install without parking.", "$ref": "#/$defs/stringList" }
+          }
+        },
+        "max_tasks": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "max_estimate_minutes": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "recovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "auto_reopen": { "description": "Fresh attempt budgets the engine grants a recovery item at its limit (strongest model, actor autopilot).", "type": "integer", "minimum": 0, "maximum": 3 },
+            "auto_replan": { "description": "Re-plans of one task the orchestrator may make after the reopen budget is spent.", "type": "integer", "minimum": 0, "maximum": 3 }
+          }
+        },
+        "commit": { "description": "Commit the result of a completed run (never push).", "type": "boolean" },
+        "questions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ask": { "description": "Question categories that are parked for the developer instead of defaulted.", "$ref": "#/$defs/stringList" }
+          }
+        },
+        "summary": { "description": "One line per rule: why it is there and the evidence (not part of the approval hash).", "type": "array", "items": { "type": "string" } }
+      }
+    },
     "live": {
       "description": "Live view inside Claude Code: the AI-EOS pane, the band above the prompt, step cards, notifications. Display only; nothing here changes what the guards allow or deny.",
       "type": "object",
@@ -130,7 +205,15 @@
         "requirement_ids": { "type": "array", "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" } },
         "mandatory": { "type": "boolean" },
         "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
-        "serial": { "description": "Run this check alone in `check run-many` (it writes shared outputs such as a build directory).", "type": "boolean" }
+        "serial": { "description": "Run this check alone in `check run-many` (it writes shared outputs such as a build directory).", "type": "boolean" },
+        "paths": {
+          "description": "Ownership-style (root-anchored) globs of the code this check covers. Its PASS stays fresh while files under them are unchanged (impact.enabled), and `check affected` lists it only when a changed file matches.",
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "scoped_command": {
+          "description": "Command that runs only the given files: `{files}` is replaced by the quoted paths of `aieos check run <CHK> --files a,b`.",
+          "type": "string", "minLength": 1, "pattern": "\\{files\\}"
+        }
       }
     }
   }

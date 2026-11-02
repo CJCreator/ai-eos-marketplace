@@ -9,7 +9,7 @@ import { cleanup, decisionOf, FIXTURES, hook, HOOKS, PLUGIN, read, readJson, tem
 const dirs = [];
 after(() => dirs.forEach(cleanup));
 
-const HOOK_NAMES = ['session-start', 'prompt-expansion', 'guard-bash', 'guard-write', 'guard-read', 'post-write', 'post-bash', 'subagent-stop', 'stop', 'pre-compact', 'notification'];
+const HOOK_NAMES = ['session-start', 'prompt-expansion', 'guard-bash', 'guard-write', 'guard-read', 'post-write', 'post-bash', 'subagent-start', 'subagent-stop', 'stop', 'pre-compact', 'notification'];
 const DOCUMENTED_EVENTS = new Set([
   'SessionStart', 'Setup', 'UserPromptSubmit', 'UserPromptExpansion', 'PreToolUse', 'PermissionRequest', 'PermissionDenied',
   'PostToolUse', 'PostToolUseFailure', 'PostToolBatch', 'Notification', 'MessageDisplay', 'SubagentStart', 'SubagentStop',

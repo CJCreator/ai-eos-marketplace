@@ -1,4 +1,6 @@
 // SubagentStop: enforce the agent report contract for AI-EOS agents and capture reports.
+// The agent's ad-hoc reservation (adhoc.json, Q3) is released once it really stops, after its report.
+import { releaseByAgent } from '../../scripts/lib/adhoc.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
 import { updateJson } from '../../scripts/lib/io.mjs';
 import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
@@ -17,6 +19,20 @@ runHook('subagent-stop', async (input) => {
   const { report, error } = extractReport(input.last_assistant_message);
   const normalized = report ? normalizeReportPaths(root, report) : null;
   const errors = normalized ? validateReport(normalized, agentType) : [error];
+  // Concurrency report observer: the agent really stops on every path except the one-time block
+  // below (it keeps running to fix its report), so only those paths log the stop.
+  const logStop = () => {
+    if (!ws) return;
+    try {
+      appendEvent(root, 'agent', { action: 'stop', agent_type: agentType, agent_id: input.agent_id || null, task_id: (normalized ?? report)?.task_id ?? null });
+    } catch { /* observer only */ }
+  };
+
+  // Release the stopping agent's reservation; never changes the hook's result.
+  const releaseOwn = () => {
+    if (!ws || !input.agent_id) return [];
+    try { return releaseByAgent(root, input.agent_id); } catch { return []; }
+  };
 
   if (errors.length) {
     if (ws) {
@@ -43,18 +59,23 @@ runHook('subagent-stop', async (input) => {
       });
       return;
     }
+    logStop();
     if (ws && report?.task_id) {
       updateJson(workspace(root).state, null, (state) => {
         if (state?.tasks?.[report.task_id]) state.tasks[report.task_id].report_invalid = true;
       });
     }
+    releaseOwn();
     emit({ systemMessage: `AI-EOS: ${agentType} stopped without a valid report (${errors[0]}). Its task stays unverified.` });
     return;
   }
   if (!ws) return;
+  logStop();
   const result = storeReport(root, normalized, { agentId: input.agent_id, agentType });
   const parts = [`AI-EOS captured ${normalized.task_id} report (${normalized.status})`];
   if (result.transition) parts.push(`task ${result.transition}`);
   if (result.findings_added.length) parts.push(`findings ${result.findings_added.join(', ')}`);
+  const released = releaseOwn();
+  if (released.length) parts.push(`reservation ${released.join(', ')} released`);
   emit({ systemMessage: parts.join(' · ') });
 });

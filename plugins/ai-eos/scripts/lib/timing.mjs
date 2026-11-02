@@ -2,6 +2,7 @@
 // permission prompts, computed from records the engine and hooks already keep.
 import fs from 'node:fs';
 import { listEvidence } from './checks.mjs';
+import { readEvents } from './events.mjs';
 import { loadConfig } from './config.mjs';
 import { readJson } from './io.mjs';
 import { resolveModel } from './models.mjs';
@@ -42,6 +43,114 @@ export function promptLog(root) {
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => {
     try { return JSON.parse(l); } catch { return null; }
   }).filter(Boolean);
+}
+
+// ---- Concurrency per stage ----------------------------------------------------------------
+// Agent busy intervals come from `agent` events (SubagentStart/SubagentStop hooks). Older
+// workflows have none: then each task's IN_PROGRESS spell (dispatch → next transition) stands in.
+
+const SERIAL_AVG = 1.5;
+const SERIAL_SOLO = 0.5;
+const HUMAN_WAIT = new Set(['AWAITING_APPROVAL']);
+
+/**
+ * Pair `agent` start/stop events into busy intervals [{ key, agent_type, start, end }] (epoch ms).
+ * A start without a stop runs until `now`; a stop without a start is ignored.
+ */
+export function agentIntervals(events, now) {
+  const end = Date.parse(now);
+  const open = new Map();
+  const out = [];
+  const sorted = events.filter((e) => e.type === 'agent').sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || Date.parse(a.ts) - Date.parse(b.ts));
+  for (const e of sorted) {
+    const at = Date.parse(e.ts);
+    if (!Number.isFinite(at)) continue;
+    const key = e.agent_id || `type:${e.agent_type || '?'}`;
+    if (e.action === 'start') {
+      if (!open.has(key)) open.set(key, { key, agent_type: e.agent_type ?? null, start: at });
+    } else if (e.action === 'stop') {
+      const o = open.get(key);
+      if (!o) continue;
+      open.delete(key);
+      out.push({ ...o, end: Math.max(o.start, at) });
+    }
+  }
+  for (const o of open.values()) out.push({ ...o, end: Math.max(o.start, end) });
+  return out;
+}
+
+/** Fallback for workflows without `agent` events: each task's IN_PROGRESS spell from state history. */
+export function taskIntervals(state, now) {
+  const out = [];
+  for (const [taskId, t] of Object.entries(state?.tasks || {})) {
+    const hist = t?.history || [];
+    for (let i = 0; i < hist.length; i++) {
+      if (hist[i].to !== 'IN_PROGRESS') continue;
+      const start = Date.parse(hist[i].at);
+      const stop = hist[i + 1]?.at ?? (t.state === 'IN_PROGRESS' ? now : null);
+      const end = stop ? Date.parse(stop) : NaN;
+      if (Number.isFinite(start) && Number.isFinite(end)) out.push({ key: `${taskId}#${i}`, task_id: taskId, start, end: Math.max(start, end) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Per workflow stage: wall_ms, agent_ms (busy intervals clipped to the stage), avg (agent_ms /
+ * wall_ms), peak (most agents running at once), solo_ms (stage time with no agent running),
+ * agents (intervals that overlapped it) and flag ('serial' or null; human-wait stages never flag).
+ */
+export function stageConcurrency(history, intervals, now, source = null) {
+  const stages = {};
+  const h = history || [];
+  for (let i = 0; i < h.length; i++) {
+    const s = Date.parse(h[i].at);
+    const e = Date.parse(h[i + 1]?.at ?? now);
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) continue;
+    const st = (stages[h[i].to] ||= { wall_ms: 0, agent_ms: 0, peak: 0, solo_ms: 0, seen: new Set() });
+    st.wall_ms += e - s;
+    const deltas = [];
+    intervals.forEach((iv, idx) => {
+      const a = Math.max(iv.start, s);
+      const b = Math.min(iv.end, e);
+      if (b <= a) return;
+      st.seen.add(idx);
+      st.agent_ms += b - a;
+      deltas.push([a, 1], [b, -1]);
+    });
+    // Ends before starts at the same instant: back-to-back agents are not concurrent.
+    deltas.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+    let cur = 0;
+    let t = s;
+    for (const [at, d] of deltas) {
+      if (cur === 0) st.solo_ms += at - t;
+      cur += d;
+      t = at;
+      st.peak = Math.max(st.peak, cur);
+    }
+    st.solo_ms += e - t; // cur is 0 again after the last end
+  }
+  const out = {};
+  for (const [name, st] of Object.entries(stages)) {
+    const agents = st.seen.size;
+    const avg = st.wall_ms > 0 ? Math.round((st.agent_ms / st.wall_ms) * 100) / 100 : 0;
+    const serial = agents > 0 && !HUMAN_WAIT.has(name) && st.wall_ms > 0 && (st.agent_ms / st.wall_ms < SERIAL_AVG || st.solo_ms / st.wall_ms > SERIAL_SOLO);
+    out[name] = { wall_ms: st.wall_ms, agent_ms: st.agent_ms, avg, peak: st.peak, solo_ms: st.solo_ms, agents, flag: serial ? 'serial' : null, source };
+  }
+  return out;
+}
+
+/** Concurrency per stage for a workflow, from `agent` events or (older workflows) task timestamps. */
+export function buildConcurrency(root, state, now) {
+  let events = [];
+  try { events = readEvents(root, { types: ['agent'] }); } catch { /* no log */ }
+  let intervals = agentIntervals(events, now);
+  let source = 'agent_events';
+  if (!events.length) {
+    intervals = taskIntervals(state, now);
+    source = intervals.length ? 'task_timestamps' : null;
+  }
+  return stageConcurrency(state?.history, intervals, now, source);
 }
 
 export function buildTiming(root, now = new Date().toISOString(), { tokens = false } = {}) {
@@ -96,7 +205,7 @@ export function buildTiming(root, now = new Date().toISOString(), { tokens = fal
 
   return {
     workflow: { state: state.state, since: h[0]?.at ?? null, elapsed_ms: ms(h[0]?.at, now) },
-    stages, tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
+    stages, concurrency: buildConcurrency(root, state, now), tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
     prompts: { count: prompts.length, by_actor: byActor, last: prompts.slice(-5) },
     adhoc_agents: adhoc,
     ...(tokens ? { usage: usage ? { workflow: usageRow(usage.workflow), by_phase: usage.by_phase || {}, by_agent: usage.by_agent || {}, updated_at: usage.updated_at ?? null } : null } : {}),
@@ -109,6 +218,16 @@ export function renderTiming(t) {
   const lines = [`Workflow ${t.workflow.state}, ${fmt(t.workflow.elapsed_ms)} since the workspace was created.`, '', 'Time per stage:'];
   for (const [s, v] of Object.entries(t.stages).sort((a, b) => b[1] - a[1])) {
     lines.push(`  ${s.padEnd(18)} ${fmt(v).padStart(7)}${s === 'AWAITING_APPROVAL' ? '  (waiting for your plan approval)' : ''}`);
+  }
+  const conc = Object.entries(t.concurrency || {}).filter(([, c]) => c.agents > 0).sort((a, b) => b[1].wall_ms - a[1].wall_ms);
+  if (conc.length) {
+    const fromTasks = conc.some(([, c]) => c.source === 'task_timestamps');
+    lines.push('', `Concurrency per stage (agent = busy time summed over agents; solo = orchestrator only, no agent running${fromTasks ? '; from task dispatch/report timestamps, no agent events recorded' : ''}):`);
+    for (const [s, c] of conc) {
+      const pct = c.wall_ms ? Math.round((c.solo_ms / c.wall_ms) * 100) : 0;
+      const note = c.flag === 'serial' ? '  serial' : HUMAN_WAIT.has(s) ? '  (human wait)' : '';
+      lines.push(`  ${s.padEnd(18)} wall ${fmt(c.wall_ms).padStart(7)}  agent ${fmt(c.agent_ms).padStart(7)}  avg ${c.avg.toFixed(2).padStart(5)}  peak ${String(c.peak).padStart(2)}  solo ${fmt(c.solo_ms).padStart(7)} (${pct}%)  ${String(c.agents).padStart(2)} agent(s)${note}`);
+    }
   }
   if (t.tasks.length) {
     lines.push('', 'Tasks (agent = dispatch → report; verify = report → VERIFIED):');
@@ -132,5 +251,168 @@ export function renderTiming(t) {
   lines.push('', t.prompts.count
     ? `Permission prompts: ${t.prompts.count} (${Object.entries(t.prompts.by_actor).map(([a, n]) => `${a}: ${n}`).join(', ')}). Recent: ${t.prompts.last.map((p) => `"${String(p.message || '').slice(0, 60)}"`).join('; ')}`
     : 'Permission prompts: none recorded.');
+  return lines.join('\n');
+}
+
+// ---- Prompts that still happen (`aieos report prompts`) -----------------------------------
+// prompts.jsonl holds one entry per permission prompt (Notification hook) and, from 1.8.0, the
+// guard's own asks with `tool`, `command` and `tag`. Older entries name only the tool in their
+// message; their command is taken from the next PostToolUse `tool` event of the same actor.
+// Suggested allow rules cover read-only inspection commands only: never a write, delete, push,
+// deploy, install or anything a guard asked about (a guard ask is not lifted by an allow rule).
+
+/** Read-only tools a bare allow rule may cover (Read of secrets stays denied by the template's deny rules). */
+export const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
+
+/** Commands whose second word is an argument, not a subcommand: grouped by their first word. */
+const SINGLE_WORD_HEADS = new Set(['cat', 'head', 'tail', 'ls', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'echo', 'tree', 'which', 'pwd', 'stat', 'file', 'du', 'df', 'diff', 'sort', 'uniq', 'jq', 'realpath', 'dirname', 'basename', 'whoami', 'date', 'env', 'printenv', 'type', 'cut', 'column', 'less', 'more', 'find', 'sed', 'awk', 'rm', 'mv', 'cp', 'mkdir', 'touch', 'chmod', 'chown', 'ln', 'curl', 'wget']);
+
+/**
+ * Read-only command heads and the allow rule each one gets (same rule style as
+ * templates/claude-settings.project.json). Only inspection: nothing here can write, delete,
+ * push, deploy or install. `find` (-delete/-exec), `sed` (-i), `git branch` (-D) and every
+ * test/build runner (they execute project code) are deliberately absent.
+ */
+export const READ_ONLY_HEADS = {
+  'git status': 'git status*', 'git diff': 'git diff*', 'git log': 'git log*', 'git show': 'git show*',
+  'git rev-parse': 'git rev-parse*', 'git ls-files': 'git ls-files*', 'git blame': 'git blame*',
+  'git remote': 'git remote -v', 'git describe': 'git describe*', 'git shortlog': 'git shortlog*',
+  ls: 'ls*', pwd: 'pwd', cat: 'cat *', head: 'head *', tail: 'tail *', wc: 'wc *', tree: 'tree*', which: 'which *',
+  echo: 'echo *', diff: 'diff *', sort: 'sort *', jq: 'jq *', grep: 'grep *', rg: 'rg *', stat: 'stat *', file: 'file *',
+  du: 'du *', df: 'df*', realpath: 'realpath *', whoami: 'whoami', date: 'date*',
+  'npm ls': 'npm ls*', 'npm view': 'npm view *', 'npm outdated': 'npm outdated*', 'pnpm ls': 'pnpm ls*', 'yarn list': 'yarn list*',
+  'pip list': 'pip list*', 'pip show': 'pip show*', 'pip freeze': 'pip freeze*',
+  'node --version': 'node --version', 'npm --version': 'npm --version', 'python --version': 'python --version', 'python3 --version': 'python3 --version',
+  'go version': 'go version', 'go env': 'go env*', 'go list': 'go list*', 'cargo tree': 'cargo tree*', 'dotnet --info': 'dotnet --info',
+  'gh pr': null, 'gh issue': null, // subcommand-level below
+  'gh pr view': 'gh pr view*', 'gh pr list': 'gh pr list*', 'gh pr diff': 'gh pr diff*', 'gh pr checks': 'gh pr checks*',
+  'gh issue view': 'gh issue view*', 'gh issue list': 'gh issue list*', 'gh run view': 'gh run view*', 'gh run list': 'gh run list*',
+  'docker ps': 'docker ps*', 'docker images': 'docker images*', 'docker logs': 'docker logs *',
+  'kubectl get': 'kubectl get *', 'kubectl describe': 'kubectl describe *', 'kubectl logs': 'kubectl logs *',
+};
+
+/** Arguments that turn an otherwise read-only command into a write (any sample with one: no suggestion). */
+const WRITE_ARGS = /(^|\s)(-i|--in-place|-delete|-exec|-execdir|--output|-o|--write|--fix)(\s|=|$)|(^|[^<>&0-9])>{1,2}(?!&)|\btee\b/;
+
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+
+/** Tool from "Claude needs your permission to use Bash" style messages, else null. */
+export function promptTool(message) {
+  const m = /permission to use ([A-Za-z0-9_:.-]+)/.exec(String(message || ''));
+  return m ? m[1] : null;
+}
+
+/** First command of a shell line, with env assignments and a leading `cd … &&` removed. */
+function firstCommand(command) {
+  let c = String(command || '').trim();
+  for (;;) {
+    const cd = /^cd\s+\S+\s*(&&|;)\s*/.exec(c);
+    if (!cd) break;
+    c = c.slice(cd[0].length);
+  }
+  c = c.split(/\s*(?:&&|\|\||;|\||\n)\s*/)[0] || '';
+  const words = c.split(/\s+/).filter(Boolean);
+  while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  return words;
+}
+
+/** Normalized head of a command: its first two words, or one when the second is an argument. */
+export function commandHead(command) {
+  const words = firstCommand(command).map((w) => w.replace(/^["']|["']$/g, ''));
+  if (!words.length) return null;
+  const first = words[0].replace(/^.*[\\/]/, '').replace(/\.exe$/i, '');
+  const second = words[1];
+  if (SINGLE_WORD_HEADS.has(first) || !second) return first;
+  // `--version`-style probes keep their flag; other flags, paths and values end the head.
+  if (/^--version$|^--info$/.test(second) || /^[a-z][a-z0-9:_-]*$/i.test(second)) {
+    const third = words[2];
+    const two = `${first} ${second}`;
+    if (READ_ONLY_HEADS[two] === null && third && /^[a-z][a-z0-9_-]*$/i.test(third)) return `${two} ${third}`;
+    return two;
+  }
+  return first;
+}
+
+/** The allow rule for one group, or null with the reason none is suggested. */
+export function suggestRule(group) {
+  if (group.tag) return { rule: null, reason: `asked by the AI-EOS guard (${group.tag}); an allow rule does not lift a guard ask` };
+  if (!SHELL_TOOLS.has(group.tool)) {
+    if (READ_ONLY_TOOLS.has(group.tool)) return { rule: group.tool, reason: 'read-only tool' };
+    return { rule: null, reason: group.tool ? `${group.tool} is not read-only` : 'tool unknown' };
+  }
+  if (!group.head) return { rule: null, reason: 'command unknown (no matching tool event)' };
+  const pattern = READ_ONLY_HEADS[group.head];
+  if (!pattern) return { rule: null, reason: 'not a read-only command' };
+  if (group.samples.some((s) => WRITE_ARGS.test(s))) return { rule: null, reason: 'a recorded call writes (redirect or write flag)' };
+  return { rule: `${group.tool}(${pattern})`, reason: 'read-only command' };
+}
+
+/** Allow rules already in the project's Claude Code settings (settings.json and settings.local.json). */
+export function projectAllowRules(root) {
+  const out = new Set();
+  for (const f of ['settings.json', 'settings.local.json']) {
+    const s = readJson(`${root}/.claude/${f}`, null);
+    for (const r of s?.permissions?.allow || []) out.add(r);
+  }
+  return out;
+}
+
+const CORRELATE_MS = 15 * 60 * 1000;
+
+/**
+ * `aieos report prompts`: prompts grouped by tool + command head + tag, with counts, last seen and
+ * a suggested allow rule for the read-only ones. Shape:
+ * { count, groups: [{ key, tool, head, tag, count, last_seen, actors, samples, rule, reason, already_allowed }], suggested: [rule] }
+ */
+export function buildPromptsReport(root, { prompts = null, events = null, allowed = null } = {}) {
+  const log = prompts ?? promptLog(root);
+  let tools = events;
+  if (tools === null) {
+    try { tools = readEvents(root, { types: ['tool'] }); } catch { tools = []; }
+  }
+  tools = tools.filter((e) => e.type === 'tool' || e.type === undefined).map((e) => ({ ...e, t: Date.parse(e.ts) })).filter((e) => Number.isFinite(e.t)).sort((a, b) => a.t - b.t);
+  const have = allowed ?? projectAllowRules(root);
+  const used = new Set();
+  const groups = new Map();
+  for (const p of log) {
+    const tool = p.tool || promptTool(p.message) || null;
+    let command = typeof p.command === 'string' ? p.command : null;
+    if (command === null && tool) {
+      // The call the prompt was about: the next tool event of the same tool and actor.
+      const at = Date.parse(p.at);
+      const actor = p.agent_type || 'main';
+      const hit = Number.isFinite(at) && tools.find((e, i) => !used.has(i) && e.t >= at - 1000 && e.t - at <= CORRELATE_MS && e.tool === tool && (e.agent_type || 'main') === actor && (used.add(i) || true));
+      if (hit) command = SHELL_TOOLS.has(tool) ? String(hit.summary || '') : null;
+    }
+    const head = command && SHELL_TOOLS.has(tool) ? commandHead(command) : null;
+    const tag = p.tag || null;
+    const key = `${tool || '?'}|${head || ''}|${tag || ''}`;
+    const g = groups.get(key) || { key, tool, head, tag, count: 0, last_seen: null, actors: {}, samples: [] };
+    g.count++;
+    if (p.at && (!g.last_seen || p.at > g.last_seen)) g.last_seen = p.at;
+    const actor = p.agent_type || 'main session';
+    g.actors[actor] = (g.actors[actor] || 0) + 1;
+    if (command && g.samples.length < 3 && !g.samples.includes(command)) g.samples.push(command.slice(0, 160));
+    groups.set(key, g);
+  }
+  const rows = [...groups.values()].map((g) => {
+    const { rule, reason } = suggestRule(g);
+    return { ...g, rule, reason, already_allowed: rule !== null && have.has(rule) };
+  }).sort((a, b) => b.count - a.count || String(b.last_seen).localeCompare(String(a.last_seen)));
+  const suggested = [...new Set(rows.filter((r) => r.rule && !r.already_allowed).map((r) => r.rule))];
+  return { count: log.length, groups: rows, suggested };
+}
+
+export function renderPromptsReport(r) {
+  if (!r.count) return 'Permission prompts: none recorded.';
+  const lines = [`Permission prompts: ${r.count}, in ${r.groups.length} group(s) (tool · command · guard tag):`];
+  for (const g of r.groups) {
+    const what = [g.tool || '?', g.head, g.tag ? `[${g.tag}]` : null].filter(Boolean).join(' · ');
+    const note = g.rule ? (g.already_allowed ? `allowed already: ${g.rule}` : `suggest allow ${g.rule}`) : g.reason;
+    lines.push(`  ${String(g.count).padStart(4)}×  ${what.padEnd(36)} last ${g.last_seen || '—'}  ${note}`);
+  }
+  lines.push('', r.suggested.length
+    ? `Suggested allow rules (read-only only): ${r.suggested.join(', ')}\nTo add them to .claude/settings.json: aieos config install-settings --auto --apply-suggested`
+    : 'No allow rules to suggest: the prompts left are not for read-only commands.');
   return lines.join('\n');
 }

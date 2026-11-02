@@ -27,6 +27,30 @@ export function fmtElapsed(ms: number): string {
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
 }
 
+/** A coarse duration in whole minutes, rounded up: 38m, 1h10m, 2h; under a minute <1m; 0 is 0m. */
+export function fmtMinutes(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0m'
+  if (ms < 60_000) return '<1m'
+  const minutes = Math.ceil(ms / 60_000)
+  if (minutes < 60) return `${minutes}m`
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, '0')}m`
+}
+
+/**
+ * The band's ETA: `done` at 100 %, `~38m left` while the engine's remaining time is known (counted
+ * down from `eta_at` to `now`, never below "<1m" before 100 %), null when it is unknown.
+ */
+export function fmtEta(progress: { percent: number; eta_ms?: number | null; eta_at?: number }, now: number): string | null {
+  if (progress.percent >= 100) return 'done'
+  const eta = progress.eta_ms
+  if (typeof eta !== 'number' || !Number.isFinite(eta) || eta < 0) return null
+  const since = progress.eta_at && progress.eta_at > 0 && now > progress.eta_at ? now - progress.eta_at : 0
+  const left = Math.max(1, eta - since)
+  return `~${fmtMinutes(left)} left`
+}
+
 /** Percent as the pane prints it: "62 %". */
 export function fmtPercent(percent: number): string {
   return `${Math.round(clamp01(percent / 100) * 100)} %`

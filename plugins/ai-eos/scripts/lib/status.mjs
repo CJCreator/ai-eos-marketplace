@@ -3,6 +3,7 @@ import { approvalStatus } from './approvals.mjs';
 import { latestByCheck, listEvidence } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { openBlockers } from './findings.mjs';
+import { formatDuration } from './estimate.mjs';
 import { annotateLocks } from './locks.mjs';
 import { writeSection } from './markers.mjs';
 import { workspace } from './paths.mjs';
@@ -26,7 +27,7 @@ export function buildStatus(root, { sync = true } = {}) {
   const state = loadState(root);
   const { config, errors: configErrors } = loadConfig(root);
   const { plan } = loadPlan(root);
-  const locks = { locks: annotateLocks(root, { staleMinutes: config.stale_lock_minutes }) };
+  const locks = { locks: annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config, plan }) };
   const counts = Object.fromEntries(TASK_STATES.map((s) => [s, 0]));
   for (const t of plan?.tasks || []) counts[taskState(state, t.task_id)]++;
   const latest = [...latestByCheck(listEvidence(root)).values()];
@@ -43,13 +44,17 @@ export function buildStatus(root, { sync = true } = {}) {
     plan_approval: plan ? approvalStatus(root, 'plan') : null,
     tasks: counts,
     ready: readyTasks(plan, state, locks),
-    locks: locks.locks.map((l) => ({ task_id: l.task_id, agent: l.agent, bound: Boolean(l.agent_id), idle_minutes: l.idle_minutes, stale: l.stale })),
+    locks: locks.locks.map((l) => ({
+      task_id: l.task_id, agent: l.agent, bound: Boolean(l.agent_id), idle_minutes: l.idle_minutes, stale: l.stale,
+      elapsed_minutes: l.elapsed_minutes, estimate_ms: l.estimate_ms, overdue: l.overdue,
+    })),
+    overdue: locks.locks.filter((l) => l.overdue).map((l) => l.task_id),
     checks: verdicts,
     failing_checks: latest.filter((e) => e.verdict === 'FAIL').map((e) => `${e.check_id} (${e.evidence_id})`),
     recoveries: unresolved(root).map((i) => `${i.id} ${i.status} ${i.check_id} ${i.attempts.length}/${i.max_attempts}`),
     blockers: openBlockers(root).map((f) => `${f.id} ${f.title}`),
     release: state.release,
-    progress: state.progress ? { percent: state.progress.percent, phase: state.progress.phase, at: state.progress.at } : null,
+    progress: state.progress ? { percent: state.progress.percent, phase: state.progress.phase, at: state.progress.at, eta_ms: state.progress.eta_ms ?? null } : null,
     recent: state.history.slice(-3),
   };
 }
@@ -57,13 +62,13 @@ export function buildStatus(root, { sync = true } = {}) {
 export function renderStatus(s) {
   const lines = [
     `AI-EOS workflow ${s.workflow_id}: ${s.state}`,
-    ...(s.progress ? [`Progress: ${s.progress.percent} % (phase ${s.progress.phase})`] : []),
+    ...(s.progress ? [`Progress: ${s.progress.percent} % (phase ${s.progress.phase})${Number.isFinite(s.progress.eta_ms) && s.progress.eta_ms > 0 ? `, ${formatDuration(s.progress.eta_ms)} left (estimate)` : ''}`] : []),
     s.plan.present
       ? `Plan: ${s.plan.tasks} task(s); approval ${s.require_plan_approval ? (s.plan_approval?.valid ? 'VALID' : `NOT VALID (${s.plan_approval?.reason})`) : 'not required'}`
       : 'Plan: none yet',
     `Tasks: ${Object.entries(s.tasks).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ') || '—'}`,
     `Ready to dispatch: ${s.ready.join(', ') || '—'}`,
-    `In progress (locked): ${s.locks.map((l) => `${l.task_id}${l.bound ? '' : ' (unclaimed)'}${l.stale ? ` (STALE: idle ${l.idle_minutes}m; \`aieos lock release --stale\`)` : ''}`).join(', ') || '—'}`,
+    `In progress (locked): ${s.locks.map((l) => `${l.task_id}${l.bound ? '' : ' (unclaimed)'}${l.stale ? ` (STALE: idle ${l.idle_minutes}m; \`aieos lock release --stale\`)` : ''}${l.overdue ? ` (OVERDUE: running ${l.elapsed_minutes}m, estimate ${Math.round(l.estimate_ms / 60000)}m)` : ''}`).join(', ') || '—'}`,
     `Checks (latest): ${Object.entries(s.checks).map(([k, n]) => `${k} ${n}`).join(', ') || 'none run'}`,
   ];
   if (s.failing_checks.length) lines.push(`Failing: ${s.failing_checks.join(', ')}`);

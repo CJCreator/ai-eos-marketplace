@@ -3,10 +3,15 @@
 // the hooks and the explain command can never disagree.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { adhocPath } from './adhoc.mjs';
 import { approvalStatus } from './approvals.mjs';
+import { autopilotStatus, NEVER_TAGS } from './autopilot.mjs';
 import { DEFAULTS, loadConfig } from './config.mjs';
 import { matchAny } from './glob.mjs';
-import { readJson } from './io.mjs';
+import { consumeGrant, openItem } from './inbox.mjs';
+import { nowIso, readJson } from './io.mjs';
+import { redact } from './secrets.mjs';
+import { siblingWorktreeOf } from './worktree.mjs';
 import { aieosScript, hasWorkspace, relToRoot, workspace } from './paths.mjs';
 import { evaluateCommand, isSecretPath, NOCASE, ownsSensitiveKind, PLAN_ACTIVE, writeDecision } from './policy.mjs';
 
@@ -36,6 +41,8 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   const state = ws ? safe(paths.state, {}) : {};
   const locks = ws ? safe(paths.locks, { locks: [] })?.locks || [] : [];
   const tasks = ws ? safe(paths.tasks, { tasks: [] })?.tasks || [] : [];
+  // Q3 ad-hoc reservations (analysts, planners, reviewers): agent_id -> the one ID it may write fragments for.
+  const reservations = ws ? safe(adhocPath(root), { reservations: [] })?.reservations || [] : [];
   const workflowState = state?.state ?? null;
   const planActive = PLAN_ACTIVE.includes(workflowState);
   const autoAllow = ws && config.auto_allow !== false;
@@ -125,15 +132,17 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   };
 
   const writeCheck = (rel, abs = `${root}/${rel}`, unc = false) => writeDecision({
-    rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, planFiles, autoAllow, unc,
+    rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, reservations, planFiles, autoAllow, unc,
+    sibling: rel === null ? siblingWorktreeOf(root, abs) : null,
   });
 
   return {
-    ws, config, state, workflowState, locks, tasks, planActive, autoAllow, planCovered,
+    ws, config, state, workflowState, locks, reservations, tasks, planActive, autoAllow, planCovered,
     commandContext: {
       actor, config, releaseApproved, checkCommand, toolName, aieosPath: aieosScript(), root,
       relToRoot: (abs) => relToRoot(abs, root), writeCheck: (rel) => writeCheck(rel), secretFilesPresent, currentBranch,
       autoAllow, plannedChange, plannedDeletion, touched, validationCommands,
+      siblingWorktree: (abs) => siblingWorktreeOf(root, abs),
     },
     writeCheck,
   };
@@ -159,4 +168,171 @@ export function applyConcernPolicy(result, { config, permissionMode }) {
   const tags = result.tags || [];
   if (!tags.length || tags.some((t) => !CLASSIFIER_TAGS.has(t))) return result;
   return { ...result, decision: null, deferredToClassifier: true };
+}
+
+// ---------------------------------------------------------------- autopilot
+
+// Ask categories that always reach a person, even under a valid autopilot policy (unioned with the
+// engine's NEVER_TAGS): secrets, governance and policy files, outward-facing actions (push, merge,
+// uploads, remote hosts, deploy), history rewrites, and targets outside the project or unresolvable.
+export const NEVER_CATEGORIES = new Set([
+  'secret', 'secrets', 'engine_record', 'policy_file', 'governance', 'git_push', 'git_history', 'deploy',
+  'release_approval', 'risk_acceptance', 'unblock', 'outside_project', 'sibling_worktree', 'unresolvable',
+  'pr_merge', 'network_upload', 'remote_exec',
+]);
+
+function neverSet() {
+  const extra = NEVER_TAGS instanceof Set ? [...NEVER_TAGS] : Array.isArray(NEVER_TAGS) ? NEVER_TAGS : [];
+  return new Set([...NEVER_CATEGORIES, ...extra]);
+}
+
+const ANCHORED = { anchored: true, nocase: NOCASE };
+const wildcard = (pattern) => new RegExp(`^${String(pattern).split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i');
+
+function list(v) {
+  return Array.isArray(v) ? v.map(String) : [];
+}
+
+/** Does the envelope's P2 section allow a kind (e.g. "dependency_add")? Accepts the array and object forms. */
+function p2Allows(ap, kind) {
+  const p2 = ap?.p2;
+  if (Array.isArray(p2)) return p2.includes(kind);
+  if (!p2 || typeof p2 !== 'object') return false;
+  for (const k of ['allow', 'allowed', 'kinds']) if (Array.isArray(p2[k])) return p2[k].includes(kind);
+  const v = p2[kind];
+  return v === true || v === 'allow' || v === 'allowed' || (Boolean(v) && typeof v === 'object' && v.allowed !== false && v.enabled !== false);
+}
+
+function dependencyAllowlist(ap) {
+  const p2 = ap?.p2 && typeof ap.p2 === 'object' && !Array.isArray(ap.p2) ? ap.p2 : {};
+  return list(p2.dependency_allowlist ?? p2.dependency_add?.allowlist ?? ap?.dependency_allowlist);
+}
+
+function ecosystemAllowed(ap, concern) {
+  const p2 = ap?.p2 && typeof ap.p2 === 'object' && !Array.isArray(ap.p2) ? ap.p2 : {};
+  const eco = p2.ecosystems ?? p2.dependency_add?.ecosystems ?? ap?.ecosystems;
+  if (!Array.isArray(eco)) return true;
+  const names = [concern.ecosystem, concern.manager].filter(Boolean).map((x) => x.toLowerCase());
+  return eco.some((e) => {
+    const v = String(e).toLowerCase();
+    return names.some((n) => v === n || v.split(/[^a-z0-9]+/).includes(n));
+  });
+}
+
+/**
+ * Is one ask concern inside the autopilot envelope? Only three categories can be: an off-plan change
+ * inside allowed_paths (and outside forbidden_paths), a removal of files a plan task owns (inside the
+ * same paths), and a dependency addition of an allowed ecosystem whose every package is on the allowlist.
+ */
+export function insideEnvelope(concern, ap, { tasks = [] } = {}) {
+  const allowed = list(ap?.allowed_paths);
+  const forbidden = list(ap?.forbidden_paths);
+  const inPaths = (rel) => typeof rel === 'string' && rel && allowed.length > 0 && matchAny(rel, allowed, ANCHORED) && !(forbidden.length && matchAny(rel, forbidden, ANCHORED));
+  const paths = Array.isArray(concern.paths) ? concern.paths : null;
+  switch (concern.category) {
+    case 'off_plan':
+      return Boolean(paths?.length) && paths.every(inPaths);
+    case 'removal': {
+      const owned = tasks.flatMap((t) => t.files_owned || []);
+      return Boolean(paths?.length) && owned.length > 0 && paths.every((rel) => inPaths(rel) && matchAny(rel, owned, ANCHORED));
+    }
+    case 'p2:dependency_add': {
+      const allowlist = dependencyAllowlist(ap).map(wildcard);
+      const pkgs = concern.packages || [];
+      return p2Allows(ap, 'dependency_add') && ecosystemAllowed(ap, concern) && pkgs.length > 0 && allowlist.length > 0
+        && pkgs.every((p) => allowlist.some((re) => re.test(p)));
+    }
+    default:
+      return false;
+  }
+}
+
+function safeStatus(root) {
+  try {
+    return autopilotStatus(root) || { valid: false };
+  } catch {
+    return { valid: false };
+  }
+}
+
+/**
+ * Apply the autopilot policy to a finalized guard decision (a command result { decision, reasons,
+ * concerns } or a write result { decision, reason, category, tag }). Only `ask` changes, and only under
+ * a valid (approved, unchanged) policy:
+ *   - any never-list category        → unchanged (the prompt stays);
+ *   - every concern inside the envelope → allow;
+ *   - an unused one-shot grant for this exact command/path (answered inbox item) → allow, once;
+ *   - otherwise                       → park: an inbox item opens and the call is denied with "parked as D-NNN".
+ * Without a workspace or a valid policy, the result is returned exactly as given (1.7.0 behaviour).
+ * @param {string} root
+ * @param {object} result
+ * @param {{ context: object, actor: object, toolName?: string, key: string, subject: string, rel?: string|null }} p
+ */
+export function applyAutopilot(root, result, { context, actor, toolName = 'Bash', key, subject, rel = null }) {
+  if (!result || result.decision !== 'ask' || !context?.ws) return result;
+  const status = safeStatus(root);
+  if (!status.valid) return result;
+  const ap = status.policy || context.config?.autopilot || {};
+  const isCommand = Array.isArray(result.reasons);
+  const concerns = isCommand
+    ? (result.concerns?.length ? result.concerns : (result.tags || ['other']).map((t) => ({ category: t, reason: result.reasons.join(' '), paths: null })))
+    : [{ category: result.category || result.tag || 'other', reason: result.reason, paths: rel ? [rel] : null }];
+  const never = neverSet();
+  if (concerns.some((c) => never.has(c.category) || never.has(String(c.category).split(':')[0]))) return { ...result, autopilot: 'never' };
+  const reasonText = isCommand ? result.reasons.join(' ') : result.reason;
+  const allow = (why) => (isCommand
+    ? { ...result, decision: 'allow', reasons: [why], autopilot: 'allow' }
+    : { ...result, decision: 'allow', reason: why, autopilot: 'allow' });
+  if (concerns.every((c) => insideEnvelope(c, ap, { tasks: context.tasks || [] }))) {
+    return allow(`inside the approved autopilot envelope (${[...new Set(concerns.map((c) => c.category))].join(', ')}).`);
+  }
+  const granted = consumeGrant(root, key);
+  if (granted) return allow(`allowed once by the developer's answer to ${granted}.`);
+  const ownTask = actor?.kind === 'aieos-impl' ? (context.locks || []).find((l) => l.agent_id === actor.agentId)?.task_id : null;
+  const item = openItem(root, {
+    kind: 'permission',
+    summary: `${toolName} ${subject}: ${reasonText}`.slice(0, 400),
+    detail: { tool: toolName, subject, reasons: isCommand ? result.reasons : [result.reason], categories: [...new Set(concerns.map((c) => c.category))], actor: actor?.agentType || 'main', task: ownTask || null },
+    options: ['allow', 'deny'],
+    recommended: 'allow',
+    blocks: ownTask ? [ownTask] : [],
+    key,
+  });
+  const message = `parked as ${item.id}: ${reasonText} The developer answers with /ai-eos:decide ${item.id} allow|deny; meanwhile continue with other work${actor?.kind !== 'main' ? ` (report \`blocked\` with ${item.id} if this blocks your task)` : ''}.`;
+  return isCommand
+    ? { ...result, decision: 'deny', reasons: [message], parked: item.id, autopilot: 'park' }
+    : { ...result, decision: 'deny', reason: message, parked: item.id, autopilot: 'park' };
+}
+
+// ---------------------------------------------------------------- prompts.jsonl
+
+// Shell commands carry secrets unquoted (`TOKEN=abc …`, `--password abc`), which the generic rules miss.
+const SHELL_SECRET_NAME = '(?:api[_-]?key|secret|token|passwd|password|client[_-]?secret|access[_-]?key|credential)';
+const SHELL_SECRET_RULES = [
+  new RegExp(`(\\b[A-Za-z0-9_-]*${SHELL_SECRET_NAME}[A-Za-z0-9_-]*\\s*=\\s*)[^\\s;&|]+`, 'gi'),
+  new RegExp(`(--?[A-Za-z0-9_-]*${SHELL_SECRET_NAME}[A-Za-z0-9_-]*(?:\\s+|=))[^\\s;&|-][^\\s;&|]*`, 'gi'),
+];
+function redactShell(text) {
+  let out = redact(String(text ?? ''));
+  for (const re of SHELL_SECRET_RULES) out = out.replace(re, '$1[REDACTED]');
+  return out;
+}
+
+/**
+ * Record a guard ask (or a park) in engineering/.ai-eos/prompts.jsonl for `aieos report prompts`:
+ * { at, tool, command, tag, tags, decision, parked, agent_type, message }. Observer only: never throws.
+ */
+export function logGuardPrompt(root, { result, tool, command, actor }) {
+  try {
+    if (!result || !(result.decision === 'ask' || result.parked)) return;
+    if (!hasWorkspace(root)) return;
+    const categories = result.categories?.length ? result.categories : result.concerns?.length ? result.concerns.map((c) => c.category) : [result.category || result.tag || (result.tags || [])[0] || 'other'];
+    const message = Array.isArray(result.reasons) ? result.reasons.join(' ') : result.reason;
+    const entry = {
+      at: nowIso(), source: 'guard', tool: tool || 'Bash', command: redactShell(command).slice(0, 500), tag: categories[0] || 'other',
+      tags: [...new Set(categories)], decision: result.parked ? 'park' : 'ask', parked: result.parked || null,
+      agent_type: actor?.agentType || 'main', message: redactShell(message).slice(0, 300),
+    };
+    fs.appendFileSync(`${workspace(root).dot}/prompts.jsonl`, `${JSON.stringify(entry)}\n`);
+  } catch { /* observer only */ }
 }

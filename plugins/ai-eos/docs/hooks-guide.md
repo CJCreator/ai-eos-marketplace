@@ -7,13 +7,14 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 | Event | Matcher | Script | Behavior | Blocks? |
 |---|---|---|---|---|
 | SessionStart | `startup\|resume\|clear\|compact\|fork` | session-start | Injects workflow status, approvals, ready/blocked tasks, last checkpoint, rules and the CLI path | no |
-| UserPromptExpansion | `^ai-eos:(plan\|release\|verify\|review)$` | prompt-expansion | Human-only actions typed by the developer: `plan approve`, `release approve`, `verify reopen REC-NNN <reason>`, `verify unblock <STATE> <reason>`, `review accept F-NNN <reason>` | no |
-| PreToolUse | `Bash\|PowerShell` | guard-bash | Command policy: catastrophic deny, secret exposure deny, engine-record tampering deny, deploy gating, P2 ask, read-only agents, `claim` binding | deny/ask |
+| UserPromptExpansion | `^ai-eos:(decide\|plan\|release\|verify\|review)$` | prompt-expansion | Human-only decisions typed by the developer: `/ai-eos:decide D-NNN <option>`, `approve autopilot\|plan\|release`, `accept F-NNN <reason>`, `reopen REC-NNN <reason>`, `unblock <STATE> <reason>`; the 1.7 verbs (`plan approve`, `release approve`, `verify reopen`, `verify unblock`, `review accept`) as deprecated aliases | no |
+| PreToolUse | `Bash\|PowerShell` | guard-bash | Command policy: catastrophic deny, secret exposure deny, engine-record tampering deny, deploy gating, P2 ask, read-only agents, `claim` binding (task locks and, since 1.7, ad-hoc reservations) | deny/ask |
 | PreToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | guard-write | Secrets/.git/engine records deny; approval gate; claim + ownership; read-only confinement; P2 ask | deny/ask |
 | PreToolUse | `Read\|Grep` | guard-read | Secret files (`.env`, keys, credentials, tfstate…) deny | deny |
 | PostToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | post-write | Records touched files per agent; optional formatter on that file; JSON/JS/Python syntax check (exit 2 feedback) | feedback |
 | PostToolUse | `Bash\|PowerShell` | post-bash | Records files written through the shell (redirects, heredocs, `sed -i`, `cp`, `tee`) as touched by the acting agent and syntax-checks them | feedback |
-| SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture | once |
+| SubagentStart | all (filters `ai-eos:*`) | subagent-start | Appends an `agent` event `{ action: "start", agent_type, agent_id }` for the concurrency report (since 1.6.0) | never |
+| SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture; releases the agent's ad-hoc reservation (1.7); appends an `agent` event `{ action: "stop", agent_type, agent_id, task_id }` | once |
 | Stop | all | stop | Blocks once if COMPLETED fails the gate or a mandatory FAIL has no recovery record | once |
 | PreCompact | `manual\|auto` | pre-compact | Writes a checkpoint and refreshes progress.md | never |
 | Notification | `permission_prompt` | notification | Logs each permission prompt to `engineering/.ai-eos/prompts.jsonl` for `aieos report timing` (Claude Code fires it only after a prompt has waited a few seconds, so quickly answered prompts are not counted) | never |
@@ -45,7 +46,7 @@ the band above the prompt, the step cards, the status line and the notifications
 | Hook | Used for |
 |---|---|
 | `ui.render` on `Pane` | The AI-EOS pane (whole board on the main transcript, one agent's card with an agent transcript in view) |
-| `ui.render` on `AbovePrompt` | The band: spinner, state, bar, wave glyphs, elapsed, tokens, cost, context fill |
+| `ui.render` on `AbovePrompt` | The band: spinner, state, bar, slots in use (`▶ 5/7 slots`), task glyphs (`⌛` overdue), elapsed, ETA (`~38m left`, from `progress.eta_ms`), tokens, cost, context fill |
 | `ui.render` on `Placed` | Step cards left in the transcript (`$.ui.place`) |
 | `classic.PostToolUse`, `classic.SubagentStart`, `classic.SubagentStop`, `classic.Stop`, `classic.Notification` | Re-read the event log and `$.agent.list()`; mark a waiting prompt; stop timers when the last agent finishes |
 | `turn.complete` | Per-agent tokens and cost (`usage`, `agentId`) |

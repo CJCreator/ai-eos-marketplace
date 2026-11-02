@@ -1,9 +1,8 @@
 // Completion and release gates: the only path to COMPLETED.
 import { approvalStatus } from './approvals.mjs';
-import { buildCatalog, latestByCheck, listEvidence } from './checks.mjs';
+import { buildCatalog, freshness, latestForIntegration, listEvidence } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { openBlockers, loadFindings } from './findings.mjs';
-import { treeFingerprint } from './fingerprint.mjs';
 import { readText } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { planCheck } from './plan.mjs';
@@ -29,10 +28,13 @@ export function evaluateGate(root, { forRelease = false } = {}) {
     if (s !== 'VERIFIED') unmet.push(`${t.task_id} is ${s}, not VERIFIED`);
   }
 
-  const latest = latestByCheck(listEvidence(root));
+  // Integration never accepts scoped (`check run --files`) evidence: the latest full run counts per check.
+  const latest = latestForIntegration(listEvidence(root));
   const catalog = buildCatalog(root);
-  const fingerprint = treeFingerprint(root);
-  const fresh = (e) => !e.tree_fingerprint || e.tree_fingerprint === fingerprint;
+  const ctx = {};
+  // Fresh: the full fingerprint matches, or (impact) the check's paths fingerprint does. Records without a
+  // fingerprint (recorded verdicts) are not judged on freshness.
+  const fresh = (e) => !e.tree_fingerprint || Boolean(freshness(root, catalog.get(e.check_id), e, ctx));
   for (const c of catalog.values()) {
     if (!c.mandatory) continue;
     const e = latest.get(c.check_id);

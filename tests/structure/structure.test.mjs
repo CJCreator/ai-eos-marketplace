@@ -167,6 +167,24 @@ test('no placeholders or unfinished markers in shipped plugin files', () => {
   assert.deepEqual(offenders, []);
 });
 
+test('tests import modules portably: no dynamic import() of a filesystem path', () => {
+  // On Windows an absolute path such as D:\\a\\x.mjs is not a valid ESM specifier (ERR_UNSUPPORTED_ESM_URL_SCHEME);
+  // use a static relative import, or pathToFileURL(path).href.
+  const offenders = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { if (!['fixtures', 'results', 'node_modules'].includes(e.name)) walk(p); continue; }
+      if (!/\.m?js$/.test(e.name)) continue;
+      fs.readFileSync(p, 'utf8').split('\n').forEach((line, i) => {
+        if (/\bimport\(\s*(path\.|PLUGIN|REPO|HOOKS|process\.cwd|__dirname)/.test(line)) offenders.push(`${path.relative(REPO, p)}:${i + 1}`);
+      });
+    }
+  };
+  walk(path.join(REPO, 'tests'));
+  assert.deepEqual(offenders, [], `dynamic import of a filesystem path breaks on Windows: ${offenders.join(', ')}`);
+});
+
 test('official validator: plugin and marketplace pass in strict mode', { skip: !claude && 'claude CLI not available' }, () => {
   for (const target of [path.join(REPO, 'plugins', 'ai-eos'), REPO]) {
     const r = runClaude(['plugin', 'validate', target, '--strict', '--json']);

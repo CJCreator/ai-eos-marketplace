@@ -16,6 +16,26 @@ export const fmt = (v) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
 };
 
+export const NO_USAGE = 'No usage recorded (the live view writes it while Claude Code runs)';
+
+/** Tokens and cost accumulated by the live view (engineering/.ai-eos/usage.json), or null. */
+export function loadUsage(root) {
+  const usage = readJson(`${workspace(root).dot}/usage.json`, null);
+  return usage && typeof usage === 'object' ? usage : null;
+}
+
+export const fmtTokens = (n) => {
+  if (!Number.isFinite(n)) return '—';
+  return n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(2)}M`;
+};
+export const fmtCost = (v) => (Number.isFinite(v) ? `$${v.toFixed(2)}` : '—');
+
+function usageRow(u) {
+  if (!u) return null;
+  const n = (k) => Number(u[k]) || 0;
+  return { input_tokens: n('input_tokens'), output_tokens: n('output_tokens'), cache_read_input_tokens: n('cache_read_input_tokens'), cache_creation_input_tokens: n('cache_creation_input_tokens'), cost_usd: Number.isFinite(Number(u.cost_usd)) ? Number(u.cost_usd) : null, turns: n('turns') };
+}
+
 export function promptLog(root) {
   const file = `${workspace(root).dot}/prompts.jsonl`;
   if (!fs.existsSync(file)) return [];
@@ -24,8 +44,9 @@ export function promptLog(root) {
   }).filter(Boolean);
 }
 
-export function buildTiming(root, now = new Date().toISOString()) {
+export function buildTiming(root, now = new Date().toISOString(), { tokens = false } = {}) {
   const state = loadState(root);
+  const usage = tokens ? loadUsage(root) : null;
   const { config } = loadConfig(root);
   const { plan } = loadPlan(root);
 
@@ -50,6 +71,7 @@ export function buildTiming(root, now = new Date().toISOString()) {
       dispatches: hist.filter((x) => x.to === 'IN_PROGRESS').length,
       state: state.tasks?.[t.task_id]?.state || 'PENDING',
       agent_ms: ms(started, reported), verify_wait_ms: ms(reported, verified), total_ms: ms(started, verified),
+      ...(tokens ? { usage: usageRow(usage?.by_task?.[t.task_id]) } : {}),
     };
   });
 
@@ -77,8 +99,11 @@ export function buildTiming(root, now = new Date().toISOString()) {
     stages, tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
     prompts: { count: prompts.length, by_actor: byActor, last: prompts.slice(-5) },
     adhoc_agents: adhoc,
+    ...(tokens ? { usage: usage ? { workflow: usageRow(usage.workflow), by_phase: usage.by_phase || {}, by_agent: usage.by_agent || {}, updated_at: usage.updated_at ?? null } : null } : {}),
   };
 }
+
+const tokensCell = (u) => (u ? `${fmtTokens(u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens)} in / ${fmtTokens(u.output_tokens)} out ${fmtCost(u.cost_usd)}` : '—');
 
 export function renderTiming(t) {
   const lines = [`Workflow ${t.workflow.state}, ${fmt(t.workflow.elapsed_ms)} since the workspace was created.`, '', 'Time per stage:'];
@@ -88,7 +113,15 @@ export function renderTiming(t) {
   if (t.tasks.length) {
     lines.push('', 'Tasks (agent = dispatch → report; verify = report → VERIFIED):');
     for (const k of t.tasks) {
-      lines.push(`  ${k.task_id.padEnd(9)} ${k.agent.padEnd(18)} ${k.complexity.padEnd(3)} ${k.model.padEnd(7)} agent ${fmt(k.agent_ms).padStart(7)}  verify ${fmt(k.verify_wait_ms).padStart(7)}  ${k.dispatches > 1 ? `${k.dispatches} dispatches  ` : ''}${k.state}`);
+      const tok = 'usage' in k ? `  tokens ${tokensCell(k.usage)}` : '';
+      lines.push(`  ${k.task_id.padEnd(9)} ${k.agent.padEnd(18)} ${k.complexity.padEnd(3)} ${k.model.padEnd(7)} agent ${fmt(k.agent_ms).padStart(7)}  verify ${fmt(k.verify_wait_ms).padStart(7)}  ${k.dispatches > 1 ? `${k.dispatches} dispatches  ` : ''}${k.state}${tok}`);
+    }
+  }
+  if ('usage' in t) {
+    if (!t.usage) lines.push('', NO_USAGE);
+    else {
+      const w = t.usage.workflow;
+      lines.push('', `Workflow total: ${tokensCell(w)}${w ? ` (${w.turns} turn(s); cache read ${fmtTokens(w.cache_read_input_tokens)}, cache write ${fmtTokens(w.cache_creation_input_tokens)})` : ''}${t.usage.updated_at ? ` as of ${t.usage.updated_at}` : ''}`);
     }
   }
   if (t.checks.length) {

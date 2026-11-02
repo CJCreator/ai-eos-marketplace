@@ -1,0 +1,81 @@
+// The band above the prompt: full at 160 columns, collapsed to 40 under 80, silent without a workspace.
+import { expect, test } from 'claude-code/testing'
+
+import { EMPTY_BOARD, EMPTY_USAGE } from './contract'
+import type { Board } from './contract'
+
+const NOW = 1_700_000_000_000
+
+function bandProps(bodyColumns: number) {
+  return {
+    plugin: 'ai-eos',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isWorking: true, maxRows: 4, bodyColumns, scroll: { offset: 0, bodyRows: 3 }, view: {} },
+  } as const
+}
+
+function board(): Board {
+  const row = {
+    title: '', agent: 'backend-engineer', model: 'sonnet', complexity: 'M' as const, wave: 2, agent_id: null, started_at: NOW - 100_000,
+    finished_at: null, tool_calls: 3, last_tool: null, last_tool_at: null, last_file: null, checks: [], usage: { ...EMPTY_USAGE }, live: null,
+    changed_at: NOW - 30_000,
+  }
+  return {
+    ...EMPTY_BOARD,
+    has_workspace: true, state: 'IN_PROGRESS', state_since: NOW - 252_000, wave: { current: 2, total: 3 },
+    tasks: [
+      { ...row, task_id: 'BE-002', state: 'IN_PROGRESS' },
+      { ...row, task_id: 'FE-002', state: 'IN_PROGRESS' },
+      { ...row, task_id: 'BE-003', state: 'READY' },
+      { ...row, task_id: 'BE-001', state: 'VERIFIED', changed_at: NOW - 500 },
+    ],
+    progress: { percent: 62, phase: 'IN_PROGRESS', previous: 62, changed_at: NOW - 10_000 },
+    usage: { workflow: { ...EMPTY_USAGE, input_tokens: 40_000, output_tokens: 1_200, cost_usd: 0.38, turns: 9 }, by_phase: {} },
+    context_percent: 72, updated_at: NOW,
+  }
+}
+
+test('the band shows the state, the percent, the wave glyphs and the context fill at 160 columns', async ($, on) => {
+  on('state.get', (_, e) => ({
+    value: e.key === 'board' ? { value: { shape: 'board-1', value: board() }, version: 1 } : { value: undefined, version: 0 },
+  }))
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...bandProps(160), surface })
+    const head = await ui.find({ type: 'Text', text: /IN_PROGRESS/ })
+    expect(head?.text).toMatch(/AI-EOS {2}IN_PROGRESS {2}[▰▱▶▬]{10} 62 %/)
+    expect((await ui.find({ type: 'Text', text: /BE-002/ }))?.text).toBe('●BE-002')
+    expect((await ui.find({ type: 'Text', text: /BE-003/ }))?.text).toBe('○BE-003')
+    expect((await ui.find({ type: 'Text', text: /^✔1$/ }))?.props.bold).toBe(true)
+    expect((await ui.find({ type: 'Text', text: /tok/ }))?.text).toMatch(/⏱ 04:12 {3}⬡ 41\.2k tok · \$0\.38/)
+    const ctx = await ui.find({ type: 'Text', text: /ctx/ })
+    expect(ctx?.text).toBe('ctx 72 %')
+    expect(ctx?.props.color).toBe('warning')
+    await ui.unmount()
+  }
+})
+
+test('the band collapses to its first 40 columns under 80 and yields without a workspace', async ($, on) => {
+  let stored: Board | null = board()
+  on('state.get', (_, e) => ({
+    value: e.key === 'board' && stored ? { value: { shape: 'board-1', value: stored }, version: 1 } : { value: undefined, version: 0 },
+  }))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const narrow = await $.ui.mount({ ...bandProps(60), surface })
+    const rows = await narrow.findAll({ type: 'Text' })
+    expect(rows.length).toBe(1)
+    expect([...rows[0].text].length <= 40).toBe(true)
+    expect(rows[0].text).toMatch(/IN_PROGRESS/)
+    expect(await narrow.find({ type: 'Text', text: /tok/ })).toBeUndefined()
+    await narrow.unmount()
+  }
+  stored = null
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const quiet = await $.ui.mount({ ...bandProps(160), surface })
+    expect((await quiet.find({ type: 'Text' }))?.text).toBe('engine')
+    await quiet.unmount()
+  }
+})

@@ -1,0 +1,122 @@
+// Reads the engine's workspace files for the live view: the event log tail, the config, and the
+// state file's progress for a cold start. Everything goes through `$.fs`; nothing here throws.
+import type { EngineInterface } from 'claude-code'
+import { CONFIG_FILE, DEFAULT_LIVE_CONFIG, EVENTS_FILE, STATE_FILE } from './contract'
+import type { LiveConfig, LogEvent } from './contract'
+
+/** The reader needs only `$.fs`; typed structurally so tests can hand it a stub. */
+export type Reader = { fs: Pick<EngineInterface['fs'], 'read' | 'exists'> }
+
+/** `$.fs.read` refuses over 4 MiB; we keep the last 3 MiB of text so one read stays cheap. */
+export const TAIL_CHARS = 3 * 1024 * 1024
+
+/**
+ * Events with `seq` greater than `sinceSeq`, in file order. Corrupt lines are skipped; a missing
+ * file is an empty log. When the file's highest seq is lower than `sinceSeq` the log was rotated or
+ * the workspace archived and re-created, so every event is new: all of them are returned.
+ */
+export async function readNewEvents($: Reader, sinceSeq: number): Promise<LogEvent[]> {
+  let text: string
+  try {
+    text = await $.fs.read(EVENTS_FILE)
+  } catch {
+    return []
+  }
+  return parseEvents(text, sinceSeq)
+}
+
+/** The parsing half of readNewEvents, for callers that already hold the text. */
+export function parseEvents(text: string, sinceSeq: number): LogEvent[] {
+  if (text.length > TAIL_CHARS) {
+    const tail = text.slice(text.length - TAIL_CHARS)
+    const nl = tail.indexOf('\n')
+    text = nl >= 0 ? tail.slice(nl + 1) : tail
+  }
+  const events: LogEvent[] = []
+  let maxSeq = 0
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    if (!isEvent(parsed)) continue
+    if (parsed.seq > maxSeq) maxSeq = parsed.seq
+    events.push(parsed)
+  }
+  if (maxSeq < sinceSeq) return events
+  return events.filter((e) => e.seq > sinceSeq)
+}
+
+function isEvent(value: unknown): value is LogEvent {
+  if (!value || typeof value !== 'object') return false
+  const v = value as Record<string, unknown>
+  return typeof v.type === 'string' && typeof v.seq === 'number' && Number.isFinite(v.seq)
+}
+
+/** Whether the project has an AI-EOS workspace (the engine's state file exists). */
+export async function hasWorkspace($: Reader): Promise<boolean> {
+  try {
+    return await $.fs.exists(STATE_FILE)
+  } catch {
+    return false
+  }
+}
+
+/** The `live` section of engineering/ai-eos.config.json over the defaults; any error gives the defaults. */
+export async function readLiveConfig($: Reader): Promise<LiveConfig> {
+  try {
+    const text = await $.fs.read(CONFIG_FILE)
+    const parsed = JSON.parse(text) as { live?: unknown }
+    return mergeLiveConfig(parsed?.live)
+  } catch {
+    return { ...DEFAULT_LIVE_CONFIG }
+  }
+}
+
+/** Validate each key of a `live` object; unknown or ill-typed values keep their default. */
+export function mergeLiveConfig(live: unknown): LiveConfig {
+  const out: LiveConfig = { ...DEFAULT_LIVE_CONFIG }
+  if (!live || typeof live !== 'object') return out
+  const v = live as Record<string, unknown>
+  if (typeof v.enabled === 'boolean') out.enabled = v.enabled
+  if (typeof v.auto_open === 'boolean') out.auto_open = v.auto_open
+  if (typeof v.notify === 'boolean') out.notify = v.notify
+  if (v.motion === 'full' || v.motion === 'reduced' || v.motion === 'off') out.motion = v.motion
+  if (v.cards === 'all' || v.cards === 'milestones' || v.cards === 'off') out.cards = v.cards
+  if (typeof v.tick_ms === 'number' && Number.isFinite(v.tick_ms) && v.tick_ms >= 100) out.tick_ms = Math.round(v.tick_ms)
+  if (v.budget_usd === null) out.budget_usd = null
+  else if (typeof v.budget_usd === 'number' && Number.isFinite(v.budget_usd) && v.budget_usd > 0) out.budget_usd = v.budget_usd
+  return out
+}
+
+/** `progress` from state.json (the engine writes it), for a cold start before any event arrives. */
+export async function readProgressFromState($: Reader): Promise<{ percent: number; phase: string } | null> {
+  try {
+    const text = await $.fs.read(STATE_FILE)
+    const parsed = JSON.parse(text) as { state?: unknown; progress?: { percent?: unknown; phase?: unknown } }
+    const p = parsed?.progress
+    if (!p || typeof p.percent !== 'number' || !Number.isFinite(p.percent)) return null
+    const phase = typeof p.phase === 'string' ? p.phase : typeof parsed.state === 'string' ? parsed.state : 'none'
+    return { percent: Math.max(0, Math.min(100, p.percent)), phase }
+  } catch {
+    return null
+  }
+}
+
+/** The workflow's id and state from state.json, for a cold start. */
+export async function readStateFromFile($: Reader): Promise<{ workflow_id: string | null; state: string | null } | null> {
+  try {
+    const text = await $.fs.read(STATE_FILE)
+    const parsed = JSON.parse(text) as { workflow_id?: unknown; state?: unknown }
+    return {
+      workflow_id: typeof parsed.workflow_id === 'string' ? parsed.workflow_id : null,
+      state: typeof parsed.state === 'string' ? parsed.state : null,
+    }
+  } catch {
+    return null
+  }
+}

@@ -12,6 +12,7 @@ import { hasWorkspace, relToRoot, workspace } from '../../scripts/lib/paths.mjs'
 import { actorOf } from '../../scripts/lib/policy.mjs';
 import { syntaxError } from '../../scripts/lib/syntax.mjs';
 import { recordTouch } from '../../scripts/lib/touched.mjs';
+import { appendEvent } from '../../scripts/lib/events.mjs';
 
 /** Quote a path for the shell that will run the formatter, so it is never expanded. */
 function quoteFor(shell, value) {
@@ -32,6 +33,16 @@ runHook('post-write', async (input) => {
   const locks = safeJson(workspace(root).locks, { locks: [] }).value?.locks || [];
   const lock = actor.agentId ? locks.find((l) => l.agent_id === actor.agentId) : null;
   recordTouch(root, { path: rel, agentType: actor.agentType, agentId: actor.agentId, tool: input.tool_name, taskId: lock?.task_id });
+  try {
+    // Live view observer: a failure here never changes the hook's result.
+    appendEvent(root, 'tool', {
+      tool: input.tool_name || 'Write',
+      agent_type: actor.agentType || 'main',
+      agent_id: actor.agentId,
+      task_id: lock?.task_id ?? null,
+      summary: `${input.tool_name || 'Write'} ${rel}`,
+    });
+  } catch { /* observer only */ }
 
   const { config } = loadConfig(root);
   const notes = [];

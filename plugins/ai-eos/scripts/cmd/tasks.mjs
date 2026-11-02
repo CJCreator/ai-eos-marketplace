@@ -1,5 +1,6 @@
 import { loadConfig } from '../lib/config.mjs';
 import { UsageError } from '../lib/errors.mjs';
+import { appendEvent } from '../lib/events.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { renderPacket } from '../lib/packet.mjs';
 import { acquireLock } from './lock.mjs';
@@ -54,7 +55,8 @@ export async function run({ root, args, flags, out }) {
     const ready = readyTasks(check.plan, state, locks);
     const freeSlots = Math.max(0, config.max_parallel_agents - locks.locks.length);
     const max = flags.max ? Math.max(1, Number(flags.max) || 1) : freeSlots;
-    const firstWave = check.waves.find((w) => w.some((id) => ready.includes(id))) || [];
+    const waveIndex = check.waves.findIndex((w) => w.some((id) => ready.includes(id)));
+    const firstWave = waveIndex === -1 ? [] : check.waves[waveIndex];
     const dispatchable = firstWave.filter((id) => ready.includes(id)).slice(0, Math.min(freeSlots, max));
     const recovery = loadRecovery(root);
     const dispatches = [];
@@ -68,7 +70,9 @@ export async function run({ root, args, flags, out }) {
         continue;
       }
       const { model, reason } = resolveModel(config, { agent: task.agent, task, recoveryLevel: recoveryLevel(recovery, id, loadState(root)) });
-      dispatches.push({ task_id: id, agent: task.agent, subagent_type: `ai-eos:${task.agent}`, description: `${id}: ${task.title}`, model, model_reason: reason, packet: renderPacket(root, task) });
+      const dispatch = { task_id: id, agent: task.agent, subagent_type: `ai-eos:${task.agent}`, model, wave: waveIndex + 1, description: `${id}: ${task.title}` };
+      appendEvent(root, 'dispatch', dispatch);
+      dispatches.push({ ...dispatch, model_reason: reason, packet: renderPacket(root, task) });
     }
     const text = dispatches.length
       ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.packet}`).join('\n\n')

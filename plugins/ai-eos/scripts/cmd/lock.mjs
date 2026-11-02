@@ -21,7 +21,7 @@ export async function run({ root, args, flags, out }) {
     const stale = annotateLocks(root, { staleMinutes: config.stale_lock_minutes }).filter((l) => l.stale);
     const released = [];
     for (const l of stale) {
-      if (removeLock(root, l.task_id)) {
+      if (removeLock(root, l.task_id, { action: 'stale' })) {
         released.push(l.task_id);
         if (taskState(loadState(root), l.task_id) === 'IN_PROGRESS') setTaskState(root, l.task_id, 'READY', { actor: 'orchestrator', reason: `stale lock released after ${l.idle_minutes} minutes without activity` });
       }

@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildTrace } from './trace.mjs';
+import { appendEvent } from './events.mjs';
 import { ENGINEERING_FILES, initWorkspace } from './init.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, exists, nowIso, readText } from './io.mjs';
 import { pluginRoot, workspace } from './paths.mjs';
@@ -112,7 +113,7 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
     try { fs.rmSync(target, { recursive, force: true, maxRetries: 10, retryDelay: 50 }); } catch (err) { failed.push(`${path.relative(root, target)}: ${err.code || err.message}`); }
   };
   for (const key of RUNTIME_JSON) rm(ws[key]);
-  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`]) rm(target);
+  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, `${ws.dot}/events.1.jsonl`, `${ws.dot}/usage.json`]) rm(target);
   for (const d of [ws.reports, ws.evidence, ws.checkpoints]) rm(d, true);
   for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) rm(path.join(ws.dot, lock));
   if (failed.length) {
@@ -120,10 +121,13 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
   }
   atomicWriteJson(ws.state, newState());
   initWorkspace(root);
-  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, prompts, reports, evidence, checkpoints)');
+  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, prompts, events, usage, reports, evidence, checkpoints)');
+  const archiveDir = path.relative(root, dir).replace(/\\/g, '/');
+  // The close-out is the first line of the new workspace's log so the live view sees it.
+  appendEvent(root, 'archive', { workflow_id: id, archive_dir: archiveDir, final_state: state.state });
 
   return {
-    archive_dir: path.relative(root, dir).replace(/\\/g, '/'),
+    archive_dir: archiveDir,
     workflow_id: id,
     final_state: state.state,
     copied,

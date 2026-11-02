@@ -33,6 +33,43 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 - **Inert without a workspace:** only universal protections (secrets, catastrophic commands, deployments, `.git`)
   apply in repositories without `engineering/.ai-eos/`.
 
+## Hooks module (live view)
+
+`hooks/hooks.json` also names a hooks module, `"modules": ["./register.tsx"]`, since 1.5.0. It is TypeScript that the
+engine compiles and runs inside Claude Code (no Node, no DOM; everything goes through `$`). It draws the AI-EOS pane,
+the band above the prompt, the step cards, the status line and the notifications. Its code lives under
+`hooks/live/`; its `$.state` contract is `types/index.d.ts`.
+
+**What it hooks**
+
+| Hook | Used for |
+|---|---|
+| `ui.render` on `Pane` | The AI-EOS pane (whole board on the main transcript, one agent's card with an agent transcript in view) |
+| `ui.render` on `AbovePrompt` | The band: spinner, state, bar, wave glyphs, elapsed, tokens, cost, context fill |
+| `ui.render` on `Placed` | Step cards left in the transcript (`$.ui.place`) |
+| `classic.PostToolUse`, `classic.SubagentStart`, `classic.SubagentStop`, `classic.Stop`, `classic.Notification` | Re-read the event log and `$.agent.list()`; mark a waiting prompt; stop timers when the last agent finishes |
+| `turn.complete` | Per-agent tokens and cost (`usage`, `agentId`) |
+| `command.run` | `/ai-eos-live open\|close\|toggle` |
+| `ui.close` | Remember that the person closed the pane, so it is not reopened on the next event |
+
+**What it never hooks:** `tool.call`, `tool.check`, `agent.spawn`. The module cannot allow, deny, delay or alter a
+tool call or a dispatch; those decisions stay with the command hooks above. `claude plugin validate --strict` lists no
+gating hooks for the module.
+
+**Where the data comes from:** `engineering/.ai-eos/events.jsonl` (tailed by offset through `$.fs.read`, 4 MiB
+guard), `$.agent.list()` for the live status of each subagent, `turn.complete` and `$.session.usage()` for tokens,
+cost, context fill and rate-limit windows. It reads `state.json` only for the initial board.
+
+**What it writes:** `engineering/.ai-eos/usage.json` (tokens and cost per workflow, agent, task and phase). Nothing
+else: no state transition, no lock, no approval, no file of yours.
+
+**Config** (`engineering/ai-eos.config.json`, `live`): `enabled`, `auto_open`, `motion` (`full` | `reduced` | `off`),
+`cards` (`all` | `milestones` | `off`), `notify`, `tick_ms` (100–10000), `budget_usd` (number or `null`). Defaults in
+`scripts/lib/config.mjs`.
+
+**Fails quiet:** a missing or corrupt log draws "no workflow" and logs once through `$.ui.log`; a hook that throws is
+skipped by the engine. Under `claude -p` there is no surface: the module loads and draws nothing.
+
 ## Performance
 
 Each guard is one Node process: about 140–320 ms on Windows, of which 75–110 ms is Node startup (measured on the

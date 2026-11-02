@@ -10,6 +10,9 @@ AI-EOS ships 20 skills in `skills/<name>/SKILL.md`.
 calls, so only you can start them. They use `$ARGUMENTS` and call the engine through
 `${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs`, which resolves on every machine.
 
+`/ai-eos-live open|close|toggle` is not a skill: the hooks module registers it (`hooks/register.tsx`) for the live
+view pane. It is display only and shares nothing with the command skills above.
+
 The spec's `commands/` directory is the documented *older* plugin format. AI-EOS uses the current
 `skills/<name>/SKILL.md` layout, with identical invocation.
 

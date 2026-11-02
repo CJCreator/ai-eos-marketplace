@@ -1,4 +1,5 @@
 // Agent report extraction, validation and persistence (driven by the SubagentStop hook).
+import { appendEvent } from './events.mjs';
 import { addFinding, loadFindings } from './findings.mjs';
 import { atomicWriteJson, nowIso } from './io.mjs';
 import { loadLocks, removeLock } from './locks.mjs';
@@ -69,6 +70,7 @@ export function storeReport(root, report, { agentId = null, agentType = null } =
   // kept in history only: the running agent owns the task now.
   const current = task ? loadLocks(root).locks.find((l) => l.task_id === task.task_id) : null;
   if (task && current?.agent_id && agentId && current.agent_id !== agentId) {
+    reportEvent(root, report, { agentId, agentType }, { transition: null, superseded: true });
     return { task_id: report.task_id, transition: null, findings_added: [], superseded: true };
   }
   if (task) {
@@ -98,5 +100,13 @@ export function storeReport(root, report, { agentId = null, agentType = null } =
       result.findings_added.push(added.id);
     }
   }
+  reportEvent(root, report, { agentId, agentType }, { transition: result.transition, superseded: false });
   return result;
+}
+
+function reportEvent(root, report, { agentId, agentType }, { transition, superseded }) {
+  appendEvent(root, 'report', {
+    task_id: report.task_id, agent_id: agentId, agent_type: agentType || `${PLUGIN_PREFIX}${report.agent}`,
+    status: report.status, valid: true, transition, superseded,
+  });
 }

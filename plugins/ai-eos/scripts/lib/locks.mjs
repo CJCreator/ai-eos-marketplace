@@ -1,5 +1,6 @@
 // Task locks: file ownership for running tasks, and agent_id -> task binding.
 // Hooks consult these to allow or deny each Write/Edit made by an AI-EOS agent.
+import { appendEvent } from './events.mjs';
 import { anyOverlap, matchAny } from './glob.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
@@ -14,7 +15,7 @@ export function loadLocks(root) {
 
 /** Add a lock for a task. Throws when the task is already locked or ownership overlaps. */
 export function addLock(root, task) {
-  return updateJson(workspace(root).locks, EMPTY, (data) => {
+  const lock = updateJson(workspace(root).locks, EMPTY, (data) => {
     if (data.locks.some((l) => l.task_id === task.task_id)) {
       throw new Error(`${task.task_id} is already locked`);
     }
@@ -36,14 +37,21 @@ export function addLock(root, task) {
     data.locks.push(lock);
     return lock;
   });
+  appendEvent(root, 'lock', { task_id: task.task_id, action: 'acquired', agent_id: null });
+  return lock;
 }
 
-export function removeLock(root, taskId) {
-  return updateJson(workspace(root).locks, EMPTY, (data) => {
+/** Remove a task's lock. `action` names the event written ('released', or 'stale' for a timed-out agent). */
+export function removeLock(root, taskId, { action = 'released' } = {}) {
+  let agentId = null;
+  const removed = updateJson(workspace(root).locks, EMPTY, (data) => {
     const before = data.locks.length;
+    agentId = data.locks.find((l) => l.task_id === taskId)?.agent_id ?? null;
     data.locks = data.locks.filter((l) => l.task_id !== taskId);
     return before !== data.locks.length;
   });
+  if (removed) appendEvent(root, 'lock', { task_id: taskId, action, agent_id: agentId });
+  return removed;
 }
 
 /**
@@ -51,7 +59,7 @@ export function removeLock(root, taskId) {
  * agent runs `aieos claim <TASK>`). Returns { ok, reason, lock }.
  */
 export function bindAgent(root, taskId, agentId, agentType) {
-  return updateJson(workspace(root).locks, EMPTY, (data) => {
+  const result = updateJson(workspace(root).locks, EMPTY, (data) => {
     const lock = data.locks.find((l) => l.task_id === taskId);
     if (!lock) return { ok: false, reason: `${taskId} is not locked for execution (the orchestrator must run \`aieos lock acquire ${taskId}\` first)` };
     if (lock.agent_type !== agentType) {
@@ -66,6 +74,8 @@ export function bindAgent(root, taskId, agentId, agentType) {
     lock.bound_at = nowIso();
     return { ok: true, reason: `Bound to ${taskId}`, lock };
   });
+  if (result.ok) appendEvent(root, 'lock', { task_id: taskId, action: 'bound', agent_id: agentId });
+  return result;
 }
 
 /**

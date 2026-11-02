@@ -5,11 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadConfig } from './config.mjs';
+import { appendEvent } from './events.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, listFiles, nowIso, readJson, sha256File, withLock } from './io.mjs';
 import { table, writeSection } from './markers.mjs';
 import { aieosScript, workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
+import { refreshProgress } from './progress.mjs';
 import { validateWith } from './schema.mjs';
 import { redact } from './secrets.mjs';
 
@@ -248,7 +250,22 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   };
   writeEvidence(root, record);
   renderChecks(root);
+  checkEvent(root, record);
   return record;
+}
+
+/** A verdict was recorded: log it and refresh the progress number (a task's own checks move it). */
+function checkEvent(root, record, { reused = false } = {}) {
+  appendEvent(root, 'check', {
+    check_id: record.check_id, verdict: record.verdict, evidence_id: record.evidence_id, reused,
+    duration_ms: record.duration_ms ?? 0, recovery_id: record.recovery_id ?? null, attempt: record.attempt ?? null,
+  });
+  if (!reused) refreshProgress(root);
+}
+
+/** `aieos check run --if-stale` reused a PASS instead of running the command. */
+export function reusedCheckEvent(root, record) {
+  checkEvent(root, record, { reused: true });
 }
 
 /** Register a non-executed verdict (SKIPPED / NOT APPLICABLE / BLOCKED) with a mandatory reason. */
@@ -292,6 +309,7 @@ export function recordVerdict(root, checkId, verdict, reason, { category, name }
   };
   writeEvidence(root, record);
   renderChecks(root);
+  checkEvent(root, record);
   return record;
 }
 

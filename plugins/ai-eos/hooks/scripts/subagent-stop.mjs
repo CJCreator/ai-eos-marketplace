@@ -4,6 +4,7 @@ import { updateJson } from '../../scripts/lib/io.mjs';
 import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
 import { PLUGIN_PREFIX } from '../../scripts/lib/plan.mjs';
 import { extractReport, normalizeReportPaths, storeReport, validateReport } from '../../scripts/lib/reports.mjs';
+import { appendEvent } from '../../scripts/lib/events.mjs';
 
 const FIELDS = 'task_id, agent, status, requirements_addressed, files_inspected, files_created, files_modified, implementation_summary, tests_executed, evidence, blockers, risks, handoff';
 
@@ -18,6 +19,21 @@ runHook('subagent-stop', async (input) => {
   const errors = normalized ? validateReport(normalized, agentType) : [error];
 
   if (errors.length) {
+    if (ws) {
+      try {
+        // Live view observer (the valid case is logged by storeReport). Never changes the result.
+        appendEvent(root, 'report', {
+          task_id: report?.task_id ?? null,
+          agent_id: input.agent_id || null,
+          agent_type: agentType,
+          status: null,
+          valid: false,
+          transition: null,
+          superseded: false,
+          errors: errors.slice(0, 3),
+        });
+      } catch { /* observer only */ }
+    }
     if (!input.stop_hook_active) {
       emit({
         decision: 'block',

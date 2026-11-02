@@ -38,8 +38,9 @@ record of the finished workflow (plan, evidence, logs, reports, approvals, state
 `architecture.md`, `risks.md`, `decisions.md` and the config with its checks. To change the finished feature instead,
 `/ai-eos:plan` re-plans the same workflow. `aieos archive --force --reason "<why>"` closes an unfinished one.
 
-`/ai-eos:status` shows where everything stands at any time; `aieos report timing` shows where the time went;
-`aieos guard explain <command>` explains a permission decision.
+`/ai-eos:status` shows where everything stands at any time; `aieos report timing` shows where the time went
+(`--tokens` adds tokens and cost); `aieos guard explain <command>` explains a permission decision. While a run is on,
+the live view (pane and band, `/ai-eos-live`) shows the same without a command.
 
 ## The `aieos` CLI
 
@@ -48,7 +49,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
-| Added in 1.1–1.4 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing`, `archive`, `guard explain`, `lock release --stale`, `plan amend` |
+| Added in 1.1–1.5 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing [--tokens]`, `archive`, `guard explain`, `lock release --stale`, `plan amend`, `events [tail\|list]` |
 | Workspace | `init` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
 | Analysis | `detect` · `trace` · `scan secrets [--fail-on-findings]` |
 | Planning | `plan check [--submit]` · `plan render` · `plan hash` · `tasks ready` · `tasks waves` |
@@ -75,6 +76,54 @@ The engine runs without Claude Code:
 node path/to/ai-eos/scripts/aieos.mjs check run CHK-NODE-UNIT --json
 node path/to/ai-eos/scripts/aieos.mjs gate --json      # exit 1 if any gate is unmet
 ```
+
+## The live view module
+
+Since 1.5.0 the plugin ships a hooks module next to the command hooks: `hooks/hooks.json` names
+`"modules": ["./register.tsx"]`. It runs inside Claude Code, compiled by the engine, with no Node and no npm packages,
+and it only reads and draws (see [docs/hooks-guide.md](hooks-guide.md#hooks-module-live-view)).
+
+| File | Role |
+|---|---|
+| `hooks/register.tsx` | `register(on)`: declares the hooks, opens the pane, registers `/ai-eos-live` |
+| `hooks/live/contract.ts` | Shared constants (empty board, default `live` config, pane id, file paths, glyphs, spinner frames, complexity weights) and re-exported types |
+| `hooks/live/reader.ts` | Offset-based tail of `events.jsonl` (4 MiB guard) |
+| `hooks/live/model.ts` | Folds events and `$.agent.list()` into the board |
+| `hooks/live/motion.ts` | Frame clock, tweens, spinner; every frame a pure function of `(state, now)`; `live.motion` modes |
+| `hooks/live/usage.ts` | `turn.complete` and `$.session.usage()` accumulation; writes `usage.json` |
+| `hooks/live/format.ts` | Elapsed, token and cost formatting, width-aware truncation |
+| `hooks/live/pane.tsx` | The pane: header with bar, agent rows, footer, per-agent view |
+| `hooks/live/band.tsx` | The band above the prompt, narrow-width collapse |
+| `hooks/live/cards.tsx` | Step cards through `$.ui.place` |
+| `hooks/live/state.ts` | `$.state` atoms (board, motion, agentUsage, paneClosed) |
+| `types/index.d.ts` | The `$.state` contract (`plugin.json` → `types`). Self-contained: no `import` line, by rule of the validator |
+
+**Type-check:** once the plugin has loaded in Claude Code, the engine writes its API declarations under
+`.claude-plugin/types/`. A `tsconfig.json` that includes `.claude-plugin/types/**/*.d.ts`, `types/index.d.ts` and
+`hooks/**/*.ts*` with `"jsx": "react-jsx"` lets `npx tsc --noEmit` check the module. **Test:** `claude plugin test
+plugins/ai-eos` runs `hooks/live/*.test.tsx` against the engine's test kit with mounted surfaces (terminal, desktop).
+`claude plugin validate plugins/ai-eos --strict` checks the module statically.
+
+**Event log contract** (`engineering/.ai-eos/events.jsonl`, one JSON object per line, `{ ts, seq, type, ...fields }`;
+written by `scripts/lib/events.mjs` under the workspace lock, never throws, rotated at 5 MB):
+
+| Type | Fields |
+|---|---|
+| `state` | `from, to, actor, reason` |
+| `task` | `task_id, from, to, actor, reason` |
+| `dispatch` | `task_id, agent, subagent_type, model, wave, description` |
+| `report` | `task_id, agent_id, agent_type, status, valid, transition, superseded` |
+| `lock` | `task_id, action: acquired \| bound \| released \| stale, agent_id` |
+| `check` | `check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt` |
+| `recovery` | `id, check_id, action: opened \| attempt \| resolved \| blocked \| reopened \| note, attempts, max_attempts` |
+| `prompt` | `tool, summary, agent_type, agent_id` (a permission prompt the person must answer) |
+| `tool` | `tool, agent_type, agent_id, task_id, summary` (a file written or command run; redacted) |
+| `progress` | `percent, phase` |
+| `archive` | `workflow_id, archive_dir, final_state` |
+| `usage` | `scope: workflow \| agent \| task \| phase, id, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd, model` |
+
+`aieos events tail` prints the last events; `aieos events list --type check --json` filters. The same log feeds
+`report timing` and the archive's run report.
 
 ## Optional integrations
 

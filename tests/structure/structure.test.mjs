@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { loadSchema, validate } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
 import { frontmatter, PLUGIN, REPO } from '../helpers/env.mjs';
 import { AGENT_DEFAULT_MODELS } from '../../plugins/ai-eos/scripts/lib/models.mjs';
+import { DEFAULTS } from '../../plugins/ai-eos/scripts/lib/config.mjs';
 import { claudeAvailable, runClaude } from '../helpers/claude.mjs';
 
 const AGENTS = [
@@ -39,6 +40,24 @@ test('manifests: plugin and marketplace agree on name and version', () => {
   assert.ok(plugin.author?.name && plugin.description);
   const changelog = readText(PLUGIN, 'CHANGELOG.md');
   assert.match(changelog, new RegExp(`## \\[?${plugin.version.replace(/\./g, '\\.')}`), 'CHANGELOG has an entry for the current version');
+});
+
+test('hooks module: hooks.json names register.tsx, types are self-contained, contract exists', () => {
+  const hooks = JSON.parse(readText(PLUGIN, 'hooks', 'hooks.json'));
+  assert.deepEqual(hooks.modules, ['./register.tsx'], 'hooks.json names the live view module next to the command hooks');
+  assert.ok(fs.existsSync(path.join(PLUGIN, 'hooks', 'register.tsx')), 'hooks/register.tsx exists');
+  assert.equal(Object.keys(hooks.hooks).length, 8, 'the eight command hook events stay');
+  const plugin = JSON.parse(readText(PLUGIN, '.claude-plugin', 'plugin.json'));
+  assert.equal(plugin.types, './types/index.d.ts');
+  const typesFile = path.join(PLUGIN, plugin.types);
+  assert.ok(fs.existsSync(typesFile), 'plugin.json types points to an existing file');
+  const types = fs.readFileSync(typesFile, 'utf8');
+  assert.ok(!/^\s*import\b/m.test(types), 'types/index.d.ts is self-contained (no import line)');
+  assert.match(types, /export type LiveConfig/, 'types declare LiveConfig');
+  assert.ok(fs.existsSync(path.join(PLUGIN, 'hooks', 'live', 'contract.ts')), 'hooks/live/contract.ts exists');
+  for (const key of ['enabled', 'auto_open', 'motion', 'cards', 'notify', 'tick_ms', 'budget_usd']) {
+    assert.match(types, new RegExp(`^\\s+${key}:`, 'm'), `LiveConfig declares ${key}`);
+  }
 });
 
 test('agents: nine least-privilege definitions with the report contract', () => {
@@ -113,6 +132,7 @@ test('templates: engineering artifacts carry the spec-required fields', () => {
   }
   const config = JSON.parse(readText(PLUGIN, 'templates', 'ai-eos.config.json'));
   assert.deepEqual(validate(loadSchema('config'), config), []);
+  assert.deepEqual(config.live, DEFAULTS.live, 'config template carries the live view defaults');
   const settings = JSON.parse(readText(PLUGIN, 'templates', 'claude-settings.project.json'));
   assert.deepEqual(Object.keys(settings).sort(), ['enabledPlugins', 'extraKnownMarketplaces', 'permissions', 'sandbox']);
   assert.ok(settings.enabledPlugins['ai-eos@ai-eos-marketplace']);

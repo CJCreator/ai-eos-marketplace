@@ -22,6 +22,10 @@ Run 5 (same day, after the adversarial review's guard corrections): scenario P a
 (**PASS**, $0.42, 81 s) and in `--permission-mode auto` (**PASS**, $0.54, 131 s), no permission denials in either:
 [evidence/live/run-5-1.4.0-P-default-auto.md](evidence/live/run-5-1.4.0-P-default-auto.md).
 
+Run 6 (1.5.0, 2026-11-02): scenario P with the event log and progress model: **PASS**, $0.45, 69 s; the two new
+assertions (events.jsonl holds dispatch, report and check events; progress is 100 at COMPLETED) hold:
+[evidence/live/run-6-1.5.0-P-live-view.md](evidence/live/run-6-1.5.0-P-live-view.md).
+
 ## Final result (1.0.0, runs 1–3)
 
 | Scenario | Fixture | Result | Run | Cost |

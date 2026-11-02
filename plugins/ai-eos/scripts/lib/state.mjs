@@ -1,7 +1,9 @@
 // Workflow and task state machines persisted in engineering/.ai-eos/state.json.
 // History is append-only; illegal transitions throw.
+import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
+import { refreshProgress } from './progress.mjs';
 import { validateWith } from './schema.mjs';
 
 export const WORKFLOW_STATES = [
@@ -106,18 +108,26 @@ export function transitionError(from, to, actor) {
 
 /** Transition the workflow state under lock. Throws on an illegal transition. */
 export function setWorkflowState(root, to, { actor, reason = '' }) {
-  return updateJson(workspace(root).state, null, (state) => {
+  let from = null;
+  const result = updateJson(workspace(root).state, null, (state) => {
     if (!state) throw new Error('No AI-EOS workspace (run `aieos init`)');
     const err = transitionError(state.state, to, actor);
     if (err) throw new Error(err);
     if (state.state !== to) {
       const at = nowIso();
+      from = state.state;
       state.history.push({ at, from: state.state, to, actor, reason });
       state.state = to;
       state.updated_at = at;
     }
     return state.state;
   });
+  // The event and the progress refresh happen after the record is written, outside its lock.
+  if (from !== null) {
+    appendEvent(root, 'state', { from, to, actor, reason });
+    refreshProgress(root);
+  }
+  return result;
 }
 
 export function taskTransitionError(from, to) {
@@ -129,13 +139,15 @@ export function taskTransitionError(from, to) {
 
 /** Mutate a task's live state. `extra` fields (report_captured_at, report_invalid) are merged. */
 export function setTaskState(root, taskId, to, { actor, reason = '', extra = {} }) {
-  return updateJson(workspace(root).state, null, (state) => {
+  let from = null;
+  const task = updateJson(workspace(root).state, null, (state) => {
     if (!state) throw new Error('No AI-EOS workspace (run `aieos init`)');
     const at = nowIso();
     const task = state.tasks[taskId] || { state: 'PENDING', updated_at: at, history: [] };
     const err = taskTransitionError(task.state, to);
     if (err) throw new Error(`${taskId}: ${err}`);
     if (task.state !== to) {
+      from = task.state;
       task.history.push({ at, from: task.state, to, actor, reason });
       task.state = to;
     }
@@ -145,6 +157,11 @@ export function setTaskState(root, taskId, to, { actor, reason = '', extra = {} 
     state.updated_at = at;
     return task;
   });
+  if (from !== null) {
+    appendEvent(root, 'task', { task_id: taskId, from, to, actor, reason });
+    refreshProgress(root);
+  }
+  return task;
 }
 
 export function taskState(state, taskId) {

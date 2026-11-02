@@ -65,7 +65,29 @@
         "updated_at": { "type": ["string", "null"] }
       }
     },
-    "counters": { "type": "object", "additionalProperties": { "type": "integer" } }
+    "counters": { "type": "object", "additionalProperties": { "type": "integer" } },
+    "progress": {
+      "type": "object",
+      "required": ["percent", "phase", "tasks", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "phase": { "$ref": "#/$defs/workflowState" },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["weight", "progress"],
+            "additionalProperties": false,
+            "properties": {
+              "weight": { "type": "number" },
+              "progress": { "type": "number" }
+            }
+          }
+        },
+        "at": { "type": "string" }
+      }
+    }
   },
   "$defs": {
     "workflowState": {

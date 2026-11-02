@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { buildCatalog, latestByCheck, listEvidence, recordVerdict, RECORDABLE, renderChecks } from '../lib/checks.mjs';
+import { buildCatalog, latestByCheck, listEvidence, recordVerdict, RECORDABLE, renderChecks, reusedCheckEvent } from '../lib/checks.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { aieosScript } from '../lib/paths.mjs';
@@ -33,6 +33,7 @@ export async function run({ root, args, flags, out }) {
     if (flags['if-stale']) {
       const reuse = reusablePass(root, checkId);
       if (reuse) {
+        reusedCheckEvent(root, reuse);
         out.print(
           `✓ ${checkId} PASS — reused ${reuse.evidence_id} (code unchanged since it ran at ${reuse.finished_at})\n  evidence: ${reuse.evidence_id} · log: ${reuse.log_path}`,
           { evidence: reuse, reused: true, recovery: null },

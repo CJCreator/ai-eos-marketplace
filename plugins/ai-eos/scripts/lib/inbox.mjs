@@ -4,7 +4,8 @@
 //
 // engineering/.ai-eos/inbox.json: { "items": [ { id, kind, summary, detail, options[], recommended, blocks[], key,
 //   category (questions), similar (permission: { category, scope } | null), workflow_id, created_at,
-//   status: "open" | "answered", answer: { option, text, by, at } | null, grant: { key, used_at } | null } ],
+//   status: "open" | "answered", answer: { option, text, by, at, raise_usd? } | null, grant: { key, used_at } | null,
+//   reply: { code, issued_at, expires_at } (only when a notification went out, lib/notify.mjs) } ],
 //   "grants": [ { id: "G-NNN", from_item, category, scope, workflow_id, created_at, uses, last_used_at } ] }
 //
 // allow-similar (feature-scoped grants): a parked permission item whose concern has a `similar` descriptor
@@ -15,18 +16,22 @@
 //
 // kinds: permission (a parked guard ask; answering "allow" grants a one-shot allow for the exact command/path),
 //        plan (approve records the plan approval), recovery (reopen gives a new attempt budget),
-//        question (the answer is written to requirements.md), unblock (leave BLOCKED/FAILED).
+//        question (the answer is written to requirements.md), unblock (leave BLOCKED/FAILED),
+//        budget (the spending cap was reached under autopilot: raise <usd> records a higher cap for this workflow
+//        in the answer, stop keeps dispatch stopped; lib/budget.mjs).
 import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
+import { notifyItem } from './notify.mjs';
 import { workspace } from './paths.mjs';
 
 const EMPTY = { items: [], grants: [] };
-export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'other'];
+export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'budget', 'other'];
 export const DEFAULT_OPTIONS = {
   permission: ['allow', 'deny'],
   plan: ['approve', 'reject'],
   recovery: ['reopen', 'leave'],
   unblock: ['unblock', 'leave'],
+  budget: ['raise', 'stop'],
   question: [],
   other: ['ok'],
 };
@@ -103,7 +108,20 @@ export function openItem(root, { kind = 'other', summary, detail = null, options
     data.items.push(item);
     return { item: structuredClone(item), reused: false };
   });
-  if (!result.reused) event(root, 'inbox_open', { id: result.item.id, kind, summary, blocks: result.item.blocks });
+  if (!result.reused) {
+    event(root, 'inbox_open', { id: result.item.id, kind, summary, blocks: result.item.blocks });
+    // Notify outside the terminal (no-op without notify channels); the reply code it carries is kept on the item.
+    const reply = notifyItem(root, result.item);
+    if (reply) {
+      try {
+        updateJson(inboxPath(root), EMPTY, (data) => {
+          const it = (data.items || []).find((i) => i.id === result.item.id);
+          if (it) it.reply = reply;
+        });
+        result.item.reply = reply;
+      } catch { /* the notification went out without a code on record: the answer just omits the code */ }
+    }
+  }
   return { ...result.item, reused: result.reused };
 }
 
@@ -113,7 +131,7 @@ export function openItem(root, { kind = 'other', summary, detail = null, options
  * feature-scoped grant (grants[]) from the item's `similar` descriptor, bound to `workflowId` (the current
  * workflow). Returns the answered item (with `feature_grant` when one was recorded).
  */
-export function answerItem(root, id, option, { by = null, text = null, workflowId = null } = {}) {
+export function answerItem(root, id, option, { by = null, text = null, workflowId = null, raiseUsd = null } = {}) {
   const item = updateJson(inboxPath(root), EMPTY, (data) => {
     const it = (data.items || []).find((i) => i.id === id);
     if (!it) throw new Error(`Unknown inbox item ${id}`);
@@ -136,6 +154,7 @@ export function answerItem(root, id, option, { by = null, text = null, workflowI
     }
     it.status = 'answered';
     it.answer = { option: match || chosen, text: text ?? null, by, at: nowIso() };
+    if (it.kind === 'budget' && raiseUsd !== null) it.answer.raise_usd = raiseUsd;
     if (it.kind === 'permission' && it.key && GRANTING.has(String(match || '').toLowerCase())) it.grant = { key: it.key, used_at: null };
     if (featureGrant) it.feature_grant = featureGrant.id;
     return { ...structuredClone(it), feature_grant: featureGrant ? structuredClone(featureGrant) : null };
@@ -305,9 +324,32 @@ export function parkedTasks(root) {
   return out;
 }
 
-/** One line per open item for status and the CLI listing. */
-export function renderItem(it) {
-  const opts = (it.options || []).map((o) => (o === it.recommended ? `${o} (recommended)` : o)).join(' | ') || 'free-text answer';
+/** How an option is typed: a budget raise needs its amount. */
+const typedOption = (it, o) => (it.kind === 'budget' && o === 'raise' ? 'raise <usd>' : o);
+
+/**
+ * One line per open item for status and the CLI listing. `feature` (another worktree's item) prefixes `[name]`
+ * and says which session answers it: answers are recorded in the session's own workspace.
+ */
+export function renderItem(it, { feature = null, path: where = null } = {}) {
+  const opts = (it.options || []).map((o) => (o === it.recommended ? `${typedOption(it, o)} (recommended)` : typedOption(it, o))).join(' | ') || 'free-text answer';
   const blocks = it.blocks?.length ? ` · blocks ${it.blocks.join(', ')}` : '';
-  return `${it.id} [${it.kind}${it.category ? `:${it.category}` : ''}] ${it.summary}${blocks}\n    options: ${opts} → /ai-eos:decide ${it.id} ${it.recommended || '<answer>'}`;
+  const code = it.reply?.code ? ` · reply code ${it.reply.code}` : '';
+  const answerIn = feature ? `  (answer in a Claude Code session in ${feature === 'main' ? 'the main checkout' : `worktree ${feature}`}${where ? `: ${where}` : ''})` : '';
+  return `${feature ? `[${feature}] ` : ''}${it.id} [${it.kind}${it.category ? `:${it.category}` : ''}] ${it.summary}${blocks}${code}\n    options: ${opts} → /ai-eos:decide ${it.id} ${typedOption(it, it.recommended || '<answer>')}${answerIn}`;
+}
+
+// ---------------------------------------------------------------- reply codes (1.9.0, item 6)
+
+/**
+ * Check a typed reply code against an item: { ok, reason }. The code must be the one the item's notification carried
+ * and must not have expired. An item that was never notified has no code, so any code is refused.
+ */
+export function checkReplyCode(item, code, now = Date.now()) {
+  const typed = String(code ?? '').toUpperCase();
+  const reply = item?.reply;
+  if (!reply?.code) return { ok: false, reason: `${item?.id ?? 'the item'} carries no reply code (no notification went out); answer without the code` };
+  if (reply.code.toUpperCase() !== typed) return { ok: false, reason: `reply code ${typed} does not match ${item.id}` };
+  if (reply.expires_at && Date.parse(reply.expires_at) <= now) return { ok: false, reason: `reply code ${typed} of ${item.id} expired at ${reply.expires_at}` };
+  return { ok: true, reason: null };
 }

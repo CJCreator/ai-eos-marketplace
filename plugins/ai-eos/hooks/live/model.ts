@@ -185,9 +185,11 @@ function onLock(b: Board, e: LogEvent, now: number): void {
   const row = ensureTask(b, id, now)
   const action = str(e, 'action')
   const agentId = str(e, 'agent_id')
+  if (action === 'acquired') row.speculative = e.speculative === true
+  else if (action === 'confirmed' || action === 'speculative') row.speculative = false
   if (action === 'bound' && agentId) row.agent_id = agentId
   else if (action === 'acquired' && agentId) row.agent_id = row.agent_id ?? agentId
-  else if (action === 'released' || action === 'stale') row.live = null
+  else if (action === 'released' || action === 'stale' || action === 'speculative') row.live = null
 }
 
 function onReport(b: Board, e: LogEvent, t: number, now: number): void {
@@ -443,10 +445,35 @@ export function openDecisions(board: Board): number {
   return board.inbox?.length ?? 0
 }
 
-/** `🛎 2 decisions` while inbox items are open, else null. */
+/** Open decisions in the other features' checkouts (worktrees, or the main checkout seen from one). */
+export function otherDecisions(board: Board): { name: string; count: number }[] {
+  return (board.features ?? []).filter(f => (f.decisions ?? 0) > 0).map(f => ({ name: f.name, count: f.decisions ?? 0 }))
+}
+
+/**
+ * `🛎 2 decisions` while this checkout's inbox items are open; with other features' decisions waiting, every
+ * feature's count: `🛎 3 (2 in auth)`. null when nothing waits anywhere.
+ */
 export function decisionsText(board: Board): string | null {
   const n = openDecisions(board)
-  return n > 0 ? `🛎 ${n} decision${n === 1 ? '' : 's'}` : null
+  const others = otherDecisions(board)
+  if (others.length === 0) return n > 0 ? `🛎 ${n} decision${n === 1 ? '' : 's'}` : null
+  const total = n + others.reduce((s, o) => s + o.count, 0)
+  return `🛎 ${total} (${others.map(o => `${o.count} in ${o.name}`).join(', ')})`
+}
+
+/** Share of the budget spent (0..), or null without a budget. */
+export function budgetShare(board: Board): number | null {
+  return board.budget_usd !== null && board.budget_usd > 0 ? board.usage.workflow.cost_usd / board.budget_usd : null
+}
+
+const money = (v: number): string => (Number.isInteger(v) ? String(v) : v.toFixed(1))
+
+/** `$ 8.1 / 10` once 80 % of the budget is spent, else null. */
+export function budgetText(board: Board): string | null {
+  const share = budgetShare(board)
+  if (share === null || share < 0.8 || board.budget_usd === null) return null
+  return `$ ${board.usage.workflow.cost_usd.toFixed(1)} / ${money(board.budget_usd)}`
 }
 
 /** `autopilot ✓` (policy valid), `autopilot ✗` (approval needed), or null without a policy. */

@@ -1,0 +1,296 @@
+{
+  "schema_version": 1,
+  "plan_id": "PLAN-001",
+  "summary": "Word-frequency report: a 4-deep text chain (TXT-001 → TXT-002 → TXT-003 → TXT-004), two independent I/O tasks, the CLI on top of them and the README",
+  "tasks": [
+    {
+      "task_id": "TXT-001",
+      "requirement_ids": [
+        "REQ-001"
+      ],
+      "title": "Tokenize text into words",
+      "description": "Add tokenize(text) to src/text/tokenize.js: split on anything that is not a letter, digit or apostrophe; drop empty tokens. Tests in test/tokenize.test.js.",
+      "agent": "backend-engineer",
+      "priority": "high",
+      "depends_on": [],
+      "files_owned": [
+        "src/text/tokenize.js",
+        "test/tokenize.test.js"
+      ],
+      "files_read": [
+        "src/index.js"
+      ],
+      "acceptance_criteria": [
+        "tokenize(\"a b,c\") returns [\"a\",\"b\",\"c\"]"
+      ],
+      "validation": [
+        {
+          "check_id": "CHK-NODE-UNIT",
+          "name": "node unit tests",
+          "command": "npm test",
+          "category": "unit"
+        }
+      ],
+      "expected_outputs": [
+        "code",
+        "unit tests"
+      ],
+      "complexity": "M",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "TXT-002",
+      "requirement_ids": [
+        "REQ-001"
+      ],
+      "title": "Normalize words",
+      "description": "Add normalize(words) to src/text/normalize.js: lower-case and strip accents (NFD, remove combining marks). Uses tokenize from TXT-001 in its tests. Tests in test/normalize.test.js.",
+      "agent": "backend-engineer",
+      "priority": "high",
+      "depends_on": [
+        "TXT-001"
+      ],
+      "files_owned": [
+        "src/text/normalize.js",
+        "test/normalize.test.js"
+      ],
+      "files_read": [
+        "src/text/tokenize.js"
+      ],
+      "acceptance_criteria": [
+        "normalize([\"Café\"]) returns [\"cafe\"]"
+      ],
+      "validation": [
+        {
+          "check_id": "CHK-NODE-UNIT",
+          "name": "node unit tests",
+          "command": "npm test",
+          "category": "unit"
+        }
+      ],
+      "expected_outputs": [
+        "code",
+        "unit tests"
+      ],
+      "complexity": "S",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "TXT-003",
+      "requirement_ids": [
+        "REQ-001"
+      ],
+      "title": "Drop stop words",
+      "description": "Add STOP_WORDS and withoutStopWords(words) to src/text/stopwords.js (the, and, of, a, to, in, is, it). Expects normalized words. Tests in test/stopwords.test.js.",
+      "agent": "backend-engineer",
+      "priority": "medium",
+      "depends_on": [
+        "TXT-002"
+      ],
+      "files_owned": [
+        "src/text/stopwords.js",
+        "test/stopwords.test.js"
+      ],
+      "files_read": [
+        "src/text/normalize.js"
+      ],
+      "acceptance_criteria": [
+        "withoutStopWords([\"the\",\"menu\"]) returns [\"menu\"]"
+      ],
+      "validation": [
+        {
+          "check_id": "CHK-NODE-UNIT",
+          "name": "node unit tests",
+          "command": "npm test",
+          "category": "unit"
+        }
+      ],
+      "expected_outputs": [
+        "code",
+        "unit tests"
+      ],
+      "complexity": "S",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "TXT-004",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002"
+      ],
+      "title": "Word-frequency pipeline",
+      "description": "Add topWords(text, n) to src/pipeline.js: tokenize, normalize, drop stop words, count, sort by count then word, take n. Export it from src/index.js. Tests in test/pipeline.test.js.",
+      "agent": "backend-engineer",
+      "priority": "high",
+      "depends_on": [
+        "TXT-003"
+      ],
+      "files_owned": [
+        "src/pipeline.js",
+        "src/index.js",
+        "test/pipeline.test.js"
+      ],
+      "files_read": [
+        "src/text/**"
+      ],
+      "acceptance_criteria": [
+        "topWords(\"b a b\", 1) returns [[\"b\",2]]"
+      ],
+      "validation": [
+        {
+          "check_id": "CHK-NODE-UNIT",
+          "name": "node unit tests",
+          "command": "npm test",
+          "category": "unit"
+        }
+      ],
+      "expected_outputs": [
+        "code",
+        "unit tests"
+      ],
+      "complexity": "M",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "IO-001",
+      "requirement_ids": [
+        "REQ-002"
+      ],
+      "title": "Read input files",
+      "description": "Add readText(path) to src/io/read.js: UTF-8, strips a BOM, throws a clear error for a missing file. Tests in test/read.test.js.",
+      "agent": "backend-engineer",
+      "priority": "medium",
+      "depends_on": [],
+      "files_owned": [
+        "src/io/read.js",
+        "test/read.test.js"
+      ],
+      "files_read": [],
+      "acceptance_criteria": [
+        "readText strips a leading BOM"
+      ],
+      "validation": [
+        {
+          "check_id": "CHK-NODE-UNIT",
+          "name": "node unit tests",
+          "command": "npm test",
+          "category": "unit"
+        }
+      ],
+      "expected_outputs": [
+        "code",
+        "unit tests"
+      ],
+      "complexity": "S",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "IO-002",
+      "requirement_ids": [
+        "REQ-002"
+      ],
+      "title": "Write the JSON report",
+      "description": "Add writeReport(path, rows) to src/io/write.js: writes [{word,count}] as pretty JSON, creating the directory. Tests in test/write.test.js.",
+      "agent": "backend-engineer",
+      "priority": "medium",
+      "depends_on": [],
+      "files_owned": [
+        "src/io/write.js",
+        "test/write.test.js"
+      ],
+      "files_read": [],
+      "acceptance_criteria": [
+        "writeReport writes [{word,count}] JSON"
+      ],
+      "validation": [
+        {
+          "check_id": "CHK-NODE-UNIT",
+          "name": "node unit tests",
+          "command": "npm test",
+          "category": "unit"
+        }
+      ],
+      "expected_outputs": [
+        "code",
+        "unit tests"
+      ],
+      "complexity": "S",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "CLI-001",
+      "requirement_ids": [
+        "REQ-002"
+      ],
+      "title": "Command-line tool",
+      "description": "Add src/cli.js: node src/cli.js <input> [--top N] [--out file]; uses readText, writeReport and topWords (imported lazily so its tests can stub them). Tests in test/cli.test.js.",
+      "agent": "backend-engineer",
+      "priority": "high",
+      "depends_on": [
+        "IO-001",
+        "IO-002"
+      ],
+      "files_owned": [
+        "src/cli.js",
+        "test/cli.test.js"
+      ],
+      "files_read": [
+        "src/io/**",
+        "src/pipeline.js"
+      ],
+      "acceptance_criteria": [
+        "--top 1 on \"b a b\" prints b 2"
+      ],
+      "validation": [
+        {
+          "check_id": "CHK-NODE-UNIT",
+          "name": "node unit tests",
+          "command": "npm test",
+          "category": "unit"
+        }
+      ],
+      "expected_outputs": [
+        "code",
+        "unit tests"
+      ],
+      "complexity": "S",
+      "status": "PENDING"
+    },
+    {
+      "task_id": "DOC-001",
+      "requirement_ids": [
+        "REQ-003"
+      ],
+      "title": "Document the tool",
+      "description": "Write README.md: what counts as a word (from TXT-001), the stop words, the command and its options.",
+      "agent": "qa-engineer",
+      "priority": "low",
+      "depends_on": [
+        "TXT-001"
+      ],
+      "files_owned": [
+        "README.md"
+      ],
+      "files_read": [
+        "src/text/tokenize.js"
+      ],
+      "acceptance_criteria": [
+        "The README shows the command with --top and --out"
+      ],
+      "validation": [
+        {
+          "check_id": "CHK-NODE-UNIT",
+          "name": "node unit tests",
+          "command": "npm test",
+          "category": "unit"
+        }
+      ],
+      "expected_outputs": [
+        "code",
+        "unit tests"
+      ],
+      "complexity": "XS",
+      "status": "PENDING"
+    }
+  ]
+}

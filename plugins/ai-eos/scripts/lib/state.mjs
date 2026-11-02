@@ -2,6 +2,7 @@
 // History is append-only; illegal transitions throw.
 import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
+import { notifyTransition } from './notify.mjs';
 import { workspace } from './paths.mjs';
 import { refreshProgress } from './progress.mjs';
 import { validateWith } from './schema.mjs';
@@ -51,7 +52,8 @@ const TASK_TRANSITIONS = {
   PENDING: ['READY', 'IN_PROGRESS', 'BLOCKED'],
   READY: ['IN_PROGRESS', 'BLOCKED', 'PENDING'],
   IN_PROGRESS: ['REPORTED', 'BLOCKED', 'FAILED', 'READY'],
-  REPORTED: ['VERIFIED', 'IN_PROGRESS', 'BLOCKED', 'FAILED'],
+  // REPORTED -> READY: a speculative start cancelled after its report because a dependency failed (lib/speculative.mjs).
+  REPORTED: ['VERIFIED', 'IN_PROGRESS', 'BLOCKED', 'FAILED', 'READY'],
   VERIFIED: ['IN_PROGRESS', 'BLOCKED'],
   BLOCKED: ['READY', 'IN_PROGRESS'],
   FAILED: ['READY', 'IN_PROGRESS'],
@@ -126,6 +128,8 @@ export function setWorkflowState(root, to, { actor, reason = '' }) {
   if (from !== null) {
     appendEvent(root, 'state', { from, to, actor, reason });
     refreshProgress(root);
+    // BLOCKED / COMPLETED reach the developer outside the terminal (lib/notify.mjs; a no-op without channels).
+    notifyTransition(root, { from, to, reason });
   }
   return result;
 }

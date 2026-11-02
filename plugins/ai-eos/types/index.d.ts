@@ -55,6 +55,8 @@ export type TaskRow = {
   reviewed?: boolean
   /** Marked by a `review` event of kind `security` since its latest dispatch. */
   security_reviewed?: boolean
+  /** Started speculatively (a dependency only REPORTED, not yet VERIFIED); drawn as ⚡ until confirmed or cancelled. */
+  speculative?: boolean
   /** The engine's estimate of the latest dispatch (ms); null when the dispatch carried none. */
   estimate_ms?: number | null
   /** Live status of the subagent from $.agent.list(), when it is known. */
@@ -132,6 +134,8 @@ export type FeatureRow = {
   name: string           // the worktree name, or `main` for the main checkout seen from a worktree
   state: string | null   // its workflow state
   percent: number        // 0..100
+  /** Open decisions in that checkout's inbox (answered in a session there); absent when unknown. */
+  decisions?: number
 }
 
 export type Milestone = {
@@ -151,6 +155,7 @@ export type LiveConfig = {
   cards: 'all' | 'milestones' | 'off'
   notify: boolean
   tick_ms: number
+  /** The spending cap: top-level `budget_usd` of the config, else `live.budget_usd` (1.8.x). */
   budget_usd: number | null
   /** Top-level `max_parallel_agents` of the config (not under `live`). */
   max_parallel_agents: number

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { applySuggested } from '../../plugins/ai-eos/scripts/cmd/config.mjs';
-import { buildPromptsReport, commandHead, renderPromptsReport, suggestRule } from '../../plugins/ai-eos/scripts/lib/timing.mjs';
+import { buildPromptsReport, commandHead, dedupePrompts, renderPromptsReport, suggestRule } from '../../plugins/ai-eos/scripts/lib/timing.mjs';
 import { aieos, cleanup, tempDir, tempProject } from '../helpers/env.mjs';
 
 const dirs = [];
@@ -140,4 +140,31 @@ test('CLI: report prompts [--json], and install-settings --apply-suggested only 
   const after2 = aieos(dir, ['report', 'prompts', '--json']);
   assert.ok(!after2.json.suggested.includes('Bash(git shortlog*)'));
   assert.ok(after2.json.groups.find((g) => g.head === 'git shortlog').already_allowed);
+});
+
+test('old logs: each guard ask pairs with the nearest Notification line within 10 s, and the guard line wins', () => {
+  const guard = (s, command, extra = {}) => ({ at: at(s), source: 'guard', tool: 'Bash', command, tag: 'p2:dependency_add', decision: 'ask', agent_type: 'main', message: 'confirm', ...extra });
+  const note = (s, t = 'Bash', agent_type = null) => ({ at: at(s), type: 'permission_prompt', message: msg(t), agent_type });
+  const log = [
+    guard(1000, 'npm install a'), note(1001), note(1002), // one pair; the second prompt stays
+    guard(1100, 'npm install b'), note(1100.5, 'Read'), note(1109), // Read does not pair; Bash at +9 s does
+    guard(1200, 'npm install c'), note(1215), // 15 s apart: no pair
+    guard(1300, 'npm install d', { decision: 'park', parked: 'D-001' }), note(1301), // a park is no prompt
+    guard(1400, 'npm install e', { agent_type: 'ai-eos:backend-engineer' }), note(1401, 'Bash', 'ai-eos:frontend-engineer'), note(1402, 'Bash', 'ai-eos:backend-engineer'),
+    note(1499), guard(1500, 'npm install f'), // the Notification may come first
+  ];
+  const { prompts, duplicates } = dedupePrompts(log);
+  assert.equal(duplicates, 4);
+  assert.deepEqual(prompts.map((p) => `${p.source || 'note'}@${(Date.parse(p.at) - T0) / 1000}`), [
+    'guard@1000', 'note@1002', 'guard@1100', 'note@1100.5', 'guard@1200', 'note@1215', 'guard@1300', 'note@1301',
+    'guard@1400', 'note@1401', 'guard@1500',
+  ]);
+
+  const r = buildPromptsReport('/nonexistent', { prompts: log, events: [], allowed: new Set() });
+  assert.equal(r.count, log.length - 4);
+  assert.equal(r.duplicates, 4);
+  const dep = r.groups.find((g) => g.key === 'Bash|npm install|p2:dependency_add');
+  assert.equal(dep.count, 6, 'every guard line is kept and counted');
+  assert.match(renderPromptsReport(r), /4 duplicate Notification line\(s\) of guard asks not counted/);
+  assert.equal(buildPromptsReport('/nonexistent', { prompts: PROMPTS, events: EVENTS, allowed: new Set() }).duplicates, 0, 'nothing to pair');
 });

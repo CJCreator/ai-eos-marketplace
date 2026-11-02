@@ -53,6 +53,10 @@ unrelated work keeps running. The 1.7 commands (`/ai-eos:analyze` … `/ai-eos:s
 `go` and `decide`: [migration table](plugins/ai-eos/README.md#migrating-from-17). Details:
 [plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#autopilot-18).
 
+Since 1.9 a run needs no one at the keyboard: `notify` sends decisions, blocks, completion and budget alerts outside
+the terminal with a one-time reply code (`/ai-eos:decide D-003 allow 7F2K` from any session), `budget_usd` caps
+the spend, and `aieos inbox --all-features` gathers every worktree's decisions.
+
 ## Live view
 
 While a workflow runs, the plugin draws a pane beside the transcript and a band above the prompt inside Claude Code,
@@ -76,6 +80,9 @@ npm run test:e2e       # live scenarios A–G and P (spends model tokens; budget
 claude --plugin-dir ./plugins/ai-eos   # try the working copy in any project
 claude plugin test plugins/ai-eos      # the live view module against the engine's test kit
 ```
+
+The nightly live proof (`.github/workflows/live-proof.yml`, scenario Q, capped at `--max-budget-usd`, default $3)
+needs the `ANTHROPIC_API_KEY` repository secret; without it the job is skipped. It never gates pull requests.
 
 Releasing a new plugin version: [plugins/ai-eos/docs/release-management.md](plugins/ai-eos/docs/release-management.md).
 

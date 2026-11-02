@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.8.1 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.9.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -107,6 +107,11 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Guardrails:** secrets never read or printed; catastrophic commands denied; P2 changes (dependencies, migrations,
   auth, CI) require confirmation; deployments denied until release approval. Guards fail closed.
 - **Report contract:** every agent ends with a schema-validated JSON report. Invalid reports are sent back automatically.
+- **Unattended runs (1.9):** decisions, blocks, completion and the budget reach you outside the terminal (`notify`:
+  a shell command, a webhook or the desktop), each with a one-time reply code you type from any session
+  (`/ai-eos:decide D-003 allow 7F2K`); `budget_usd` stops dispatching at the cap and parks a `raise`/`stop`
+  decision; `aieos inbox --all-features` shows every worktree's decisions in one list. See
+  [docs/developer-guide.md](docs/developer-guide.md#unattended-operation-19).
 - **Live view:** while a run is on, a pane beside the transcript and a band above the prompt show each agent's task,
   progress, tokens and cost; `/ai-eos-live` opens and closes the pane (see [Live view](#live-view)).
 - **Zero dependencies:** Node.js standard library only; nothing to `npm install`.
@@ -161,8 +166,8 @@ on its own. The stage procedures `analyze`, `plan`, `run`, `review`, `verify` an
 | `/ai-eos:verify unblock <STATE> <reason>` | `/ai-eos:decide unblock <STATE> <reason>` |
 | permission prompts during a run | allowed inside the envelope, otherwise parked: `/ai-eos:decide D-NNN <option>` |
 
-The old typed verbs still work in 1.8 as deprecated aliases, recorded the same way. Without an approved envelope,
-behaviour is 1.7's: prompts stay and you approve each plan.
+Since 1.9 the old typed verbs are retired: the hook records nothing and prints the `/ai-eos:decide …` line to type.
+Without an approved envelope, behaviour is 1.7's: prompts stay and you approve each plan.
 
 ## Live view
 
@@ -226,7 +231,7 @@ may never decide: [docs/governance.md](docs/governance.md#autopilot).
 | `require_plan_approval` | `true` | Plans need an approval before implementation: automatic inside an approved envelope, otherwise `/ai-eos:decide approve plan` |
 | `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
 | `max_parallel_agents` | `7` | Agents dispatched at once (max 10), background reviewers included |
-| `scheduling` | `rolling` | `rolling`: dispatch ready tasks from any wave, critical path first. `waves`: one wave at a time (1.5 behaviour) |
+| `scheduling` | `rolling` | `rolling`: dispatch ready tasks from any wave, critical path first. `waves`: one wave at a time (1.5 behaviour). `speculative` (opt-in, 1.9): also start a task whose dependencies are REPORTED but not yet VERIFIED (`⚡`); it is restored and re-queued if one fails |
 | `verification` | `rolling` | `rolling`: verify each task as it reports, while others run. `wave`: verify only when no agent runs (1.5 behaviour) |
 | `parallel_checks` | `auto` | Checks `check run-many` runs at once: `auto` = cpus − 1 within 2–8, or a number (1 = serial); a check with `"serial": true` always runs alone |
 | `stale_lock_minutes` | `45` | A task lock with no agent activity for this long is flagged stale (`aieos lock release --stale`) |
@@ -245,7 +250,8 @@ may never decide: [docs/governance.md](docs/governance.md#autopilot).
 | `guards.*` | — | Extra protected/secret/sensitive paths and commands, exemptions, protected branches |
 | `format` | disabled | Per-glob formatter run on edited files |
 | `deploy` | — | Deploy commands and post-deploy checks |
-| `live` | enabled | Live view: `auto_open`, `motion` (`full`/`reduced`/`off`), `cards` (`all`/`milestones`/`off`), `notify`, `tick_ms`, `budget_usd` |
+| `live` | enabled | Live view: `auto_open`, `motion` (`full`/`reduced`/`off`), `cards` (`all`/`milestones`/`off`), `notify`, `tick_ms`, `budget_usd` (enforced under autopilot since 1.9: dispatch stops at the cap) |
+| `notify` | absent | 1.9: `channels` (`command` with the payload on stdin, `webhook` with `url_env`, `desktop`) and `on` (`decision`, `blocked`, `completed`, `overdue`, `budget`). Never blocks the run |
 
 Permissions and sandbox settings cannot be shipped by a plugin. Run `node <plugin>/scripts/aieos.mjs config install-settings`
 to merge [templates/claude-settings.project.json](templates/claude-settings.project.json) (allow list for read-only,
@@ -306,7 +312,9 @@ Full list: [docs/security.md](docs/security.md#known-limitations).
 | Agent slots idle | Ready tasks overlap a running task's files (`aieos tasks ready --json` → `blocked_by_overlap`); narrow ownership at the next plan |
 | Workflow `BLOCKED` | Investigate `engineering/recovery-log.md`, then type `/ai-eos:decide reopen REC-NNN <reason>` |
 | `report timing` flags a stage `serial` | It ran mostly one agent or the orchestrator alone; [troubleshooting](docs/troubleshooting.md) names the cause per stage and how to widen it |
-| A prompt you did not expect | `node <plugin>/scripts/aieos.mjs guard explain <command>` (or `--write <path>`) prints the guard's decision and why |
+| A prompt you did not expect | `node <plugin>/scripts/aieos.mjs guard explain <command>` (or `--write <path>`) prints the guard's decision, why, and the autopilot step (envelope, never-list, grant or park) |
+| `budget reached` | The workflow hit `budget_usd`: `/ai-eos:decide D-NNN raise <usd>` or `/ai-eos:decide D-NNN stop` |
+| A reply code is refused | Wrong or expired: use the latest notification's code, in a session of the worktree it names |
 | An agent never reported | `/ai-eos:status` flags its lock `STALE`; `aieos lock release --stale`, then re-dispatch |
 
 More: [docs/troubleshooting.md](docs/troubleshooting.md).

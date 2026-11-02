@@ -17,8 +17,8 @@ refuse model-initiated calls, so only you can start them. They use `$ARGUMENTS` 
 them with the Skill tool (`ai-eos:analyze`, …) instead of duplicating them. Their content is unchanged apart from
 autopilot: under a valid policy they ask no inline questions (what needs you is parked in the inbox), and `plan`
 continues when the plan was approved automatically. Their old human-decision branches (`plan approve`,
-`review accept`, `verify reopen|unblock`) moved to `/ai-eos:decide`; the typed verbs still work as deprecated aliases
-recorded by the prompt hook.
+`review accept`, `verify reopen|unblock`) moved to `/ai-eos:decide`; since 1.9 the typed verbs are retired: the prompt hook records
+nothing and prints the `/ai-eos:decide …` line.
 
 `/ai-eos-live open|close|toggle` is not a skill: the hooks module registers it (`hooks/register.tsx`) for the live
 view pane. It is display only and shares nothing with the command skills above.

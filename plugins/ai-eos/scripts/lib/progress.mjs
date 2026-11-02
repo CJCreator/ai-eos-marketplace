@@ -98,7 +98,7 @@ export function estimateEta(root, { plan, state, now = Date.now() } = {}) {
     const { config } = loadConfig(root);
     const locks = readJson(workspace(root).locks, { locks: [] }) || { locks: [] };
     const est = taskMinutes(root, config);
-    const scheduling = config.scheduling === 'waves' ? 'waves' : 'rolling';
+    const scheduling = ['waves', 'speculative'].includes(config.scheduling) ? config.scheduling : 'rolling';
     return simulate({ plan, minutes: est.minutes, verify_minutes: est.verify_minutes, slots: config.max_parallel_agents, scheduling, state, locks, now }).makespan_ms;
   } catch {
     return null;

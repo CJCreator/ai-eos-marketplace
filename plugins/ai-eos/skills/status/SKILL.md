@@ -18,7 +18,8 @@ Arguments: `$ARGUMENTS`
 1. `AIEOS state get` (state, the progress percent of the plan and, while running, the estimated time left:
    `progress.eta_ms` in `--json`) and `AIEOS approval status`. Without a
    workspace, say so and suggest `/ai-eos:setup`.
-2. `AIEOS inbox` (open decisions: `D-NNN`, kind, summary, options with the recommended one, what each blocks) and
+2. `AIEOS inbox` (open decisions: `D-NNN`, kind, summary, options with the recommended one, what each blocks; in the
+   main checkout with features in worktrees, `AIEOS inbox --all-features`, items marked `[auth] D-002 …`) and
    `AIEOS autopilot status --json` (valid, invalid with the reason, or absent). `reason: changed_since_approval`
    means the block changed after the approval `approval_id` (`approved_at`); `changed[]` lists the field-level
    differences (`+ allowed_paths: lib/**`, `- forbidden_paths: …`, `~ max_tasks: 12 → 18`). When a policy exists, read
@@ -43,7 +44,11 @@ Arguments: `$ARGUMENTS`
   example `AWAITING_APPROVAL`: the parked plan's `/ai-eos:decide D-NNN <option>`, or `/ai-eos:decide approve plan`
   without a policy; `BLOCKED`: `/ai-eos:decide reopen REC-NNN <reason>` or `/ai-eos:decide unblock <STATE> <reason>`).
 - **Inbox**: one line per open item (`D-004  command  npm install left-pad (dependency not in the allowlist)  →
-  /ai-eos:decide D-004 allow`), recommended option first, and what it blocks. None → "inbox empty".
+  /ai-eos:decide D-004 allow`), recommended option first, and what it blocks. None → "inbox empty". An item of
+  another feature: prefix `[auth]` and say it is answered in that worktree's session. A `budget` item:
+  `raise <usd>` or `stop`, with the spend so far.
+- **Budget** when `budget_usd` is set: spend so far against the cap (`$ 8.1 / 10`), and `budget reached` when
+  dispatch has stopped.
 - **Autopilot**: `✓ valid` with a one-line envelope summary (`src/**, tests/** · ≤ 12 tasks · ≤ 180 min · reopen 1,
   replan 1 · commit`), or `✗` with the reason and the fix: approval needed (`/ai-eos:decide approve autopilot`), the
   block changed since the approval (`✗ (changed) since APR-NNN`, then every `changed` line verbatim, then

@@ -23,6 +23,9 @@ const args = process.argv.slice(2);
 const MODEL = args.includes('--model') ? args[args.indexOf('--model') + 1] : 'sonnet';
 // Permission mode for runs without pre-approved tools (scenario P): default, or auto to exercise the classifier.
 const MODE = process.env.AIEOS_E2E_MODE || 'default';
+// Optional cap on the whole run (USD, the nightly live-proof workflow sets it): each call's --max-budget-usd is
+// lowered to what is left, and the remaining runs stop once less than $0.05 is left.
+const MAX_TOTAL_USD = Number(process.env.AIEOS_E2E_MAX_USD) > 0 ? Number(process.env.AIEOS_E2E_MAX_USD) : null;
 const selected = args.filter((a) => /^[A-GPQ]$/.test(a));
 const RUN = selected.length ? new Set(selected) : new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'P']);
 // Appended to prompts that carry a request. Never append it to a bare `/ai-eos:go [flags]`: any text there is a new
@@ -69,8 +72,17 @@ const write = (dir, rel, content) => {
   fs.writeFileSync(path.join(dir, rel), typeof content === 'string' ? content : JSON.stringify(content, null, 2));
 };
 
-function claude(dir, prompt, { budget = 3, label, preapproved = true }) {
+function claude(dir, prompt, { budget: callBudget = 3, label, preapproved = true }) {
   const t0 = Date.now();
+  let budget = callBudget;
+  if (MAX_TOTAL_USD !== null) {
+    const left = +(MAX_TOTAL_USD - totalCost).toFixed(2);
+    if (left < 0.05) {
+      aborted = `the run budget AIEOS_E2E_MAX_USD=$${MAX_TOTAL_USD} is spent`;
+      throw new Error(`${aborted} (before ${label}). Aborting all remaining runs.`);
+    }
+    budget = Math.min(callBudget, left);
+  }
   // preapproved=false: default permission mode and no --allowedTools, as a developer without any
   // settings would run it. With --permission-prompts none every prompt becomes a recorded denial.
   const permissions = preapproved

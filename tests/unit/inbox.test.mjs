@@ -1,6 +1,6 @@
 // Decision inbox and guard asks under the autopilot policy (1.8.0): AP-4 (asks inside the envelope are
 // allowed, never-list asks unchanged, others park and deny), AP-5 (/ai-eos:decide D-NNN releases parked work;
-// the scheduler keeps unblocked tasks running), the /ai-eos:decide grammar and its deprecated aliases,
+// the scheduler keeps unblocked tasks running), the /ai-eos:decide grammar and the retired 1.7.0 verbs (H-2),
 // inbox.json as an engine record, and exactly 1.7.0 behaviour without a policy.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -208,16 +208,29 @@ describe('/ai-eos:decide answers and verbs', () => {
     assert.equal(items(dir)[0].answer.option, 'use port 8080 everywhere');
   });
 
-  test('decide verbs reuse the existing actions; the old typed verbs still work as aliases', () => {
+  test('decide verbs reuse the existing actions; the retired typed verbs record nothing and print the replacement (H-2)', () => {
     const dir = tempProject('node-web');
     dirs.push(dir);
     assert.match(message(decide(dir, 'unblock PLANNING not blocked yet')), /refused: the workflow is/);
-    assert.match(message(typed(dir, 'ai-eos:verify', 'unblock PLANNING not blocked yet')), /refused: the workflow is/);
     assert.match(message(decide(dir, 'accept F-001 no such finding exists')), /refused|Unknown/i);
     assert.match(message(decide(dir, 'reopen REC-1')), /Usage: \/ai-eos:decide reopen/);
-    assert.match(message(typed(dir, 'ai-eos:verify', 'reopen REC-1')), /Usage: \/ai-eos:verify reopen/);
     assert.match(message(decide(dir, 'approve plan')), /plan approval refused/);
-    assert.match(message(typed(dir, 'ai-eos:plan', 'approve')), /plan approval refused/);
+    const before = fs.readFileSync(path.join(dir, 'engineering/.ai-eos/state.json'), 'utf8');
+    const retired = [
+      ['ai-eos:plan', 'approve', '/ai-eos:decide approve plan'],
+      ['ai-eos:release', 'approve', '/ai-eos:decide approve release'],
+      ['ai-eos:verify', 'reopen REC-001 flaky runner, retry', '/ai-eos:decide reopen REC-001 flaky runner, retry'],
+      ['ai-eos:verify', 'unblock RECOVERING looked at it', '/ai-eos:decide unblock RECOVERING looked at it'],
+      ['ai-eos:review', 'accept F-001 known and accepted', '/ai-eos:decide accept F-001 known and accepted'],
+    ];
+    for (const [command, args, replacement] of retired) {
+      const text = message(typed(dir, command, args));
+      assert.match(text, /retired in AI-EOS 1\.9\.0 and recorded nothing/, `${command} ${args}`);
+      assert.equal(text.split('\n').at(-1), replacement, `${command} ${args}: the exact replacement line`);
+    }
+    assert.equal(fs.readFileSync(path.join(dir, 'engineering/.ai-eos/state.json'), 'utf8'), before, 'nothing recorded');
+    assert.deepEqual(readJson(dir, 'engineering/.ai-eos/approvals.json').approvals, [], 'no approval');
+    assert.equal(typed(dir, 'ai-eos:plan', 'check').stdout, '', 'other verbs of the old commands stay untouched'); 
     assert.match(message(decide(dir, 'approve autopilot')), /autopilot approval refused/);
     assert.match(message(decide(dir, 'approve everything')), /Usage: \/ai-eos:decide approve autopilot\|plan\|release/);
     assert.match(message(decide(dir, 'frobnicate')), /Usage: \/ai-eos:decide D-NNN/);

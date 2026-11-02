@@ -26,6 +26,8 @@ export const CONCURRENT_FAIL_GLYPH = '✖~'
 export const REVIEWED_GLYPH = '☑'
 export const SECURITY_REVIEWED_GLYPH = '⛨'
 export const OVERDUE_GLYPH = '⌛'
+/** A task started speculatively: one of its dependencies is REPORTED, not yet VERIFIED (scheduling "speculative"). */
+export const SPECULATIVE_GLYPH = '⚡'
 
 export const EMPTY_BOARD: Board = {
   has_workspace: false, workflow_id: null, state: null, state_since: null, wave: null, tasks: [], prompt: null,

@@ -7,3 +7,5 @@ Thumbs.db
 # local test output
 tests/.tmp/
 tests/e2e/results/
+# agent worktrees created by Claude Code
+.claude/worktrees/

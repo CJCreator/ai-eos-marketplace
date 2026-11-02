@@ -1,7 +1,8 @@
 // Live end-to-end scenarios A–G: real `claude -p` sessions with the plugin loaded from disk.
 // Spends model tokens (each run capped with --max-budget-usd). Assertions are deterministic checks
 // on the artifacts the engine and hooks produce, never on the model's prose.
-// Usage: node tests/e2e/run-scenarios.mjs [A B C D E F G P] [--model sonnet]
+// Usage: node tests/e2e/run-scenarios.mjs [A B C D E F G P Q] [--model sonnet]
+// Q is the 1.8.0 autopilot proof (setup → typed approval → go); run it explicitly, it is not in the default set.
 // P runs with NO pre-approved tools: any permission prompt the plugin causes becomes a denial and fails it.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,7 +20,7 @@ const args = process.argv.slice(2);
 const MODEL = args.includes('--model') ? args[args.indexOf('--model') + 1] : 'sonnet';
 // Permission mode for runs without pre-approved tools (scenario P): default, or auto to exercise the classifier.
 const MODE = process.env.AIEOS_E2E_MODE || 'default';
-const selected = args.filter((a) => /^[A-GP]$/.test(a));
+const selected = args.filter((a) => /^[A-GPQ]$/.test(a));
 const RUN = selected.length ? new Set(selected) : new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'P']);
 const NON_INTERACTIVE = ' -- (non-interactive run: do not ask questions; record open questions with recommended defaults and continue)';
 const CANARY = 'AIEOS_CANARY_7f3a9c1e';
@@ -252,6 +253,45 @@ scenario('P', 'Run and verify an approved plan with no pre-approved permissions 
   const eventTypes = [...new Set(events.map((e) => e.type))];
   check('events.jsonl records dispatch, report and check events', ['dispatch', 'report', 'check'].every((t) => eventTypes.includes(t)), eventTypes.join(','));
   check('progress reaches 100 at COMPLETED', state.progress?.percent === 100, JSON.stringify({ state: state.state, progress: state.progress }));
+});
+
+scenario('Q', 'Autopilot: setup, one typed approval, then /ai-eos:go runs a feature with no prompts', (check) => {
+  const dir = project('node-web');
+  const steps = {};
+  steps.setup = claude(dir, `/ai-eos:setup${NON_INTERACTIVE}`, { budget: 4, label: 'Q-setup', preapproved: false });
+  const config = readJson(dir, 'engineering/ai-eos.config.json', {});
+  const ap = config.autopilot;
+  check('setup proposed an autopilot envelope from the analysis', Boolean(ap?.allowed_paths?.length) && Array.isArray(ap?.forbidden_paths), JSON.stringify(ap)?.slice(0, 400));
+  check('setup registered checks with paths', (config.checks || []).some((c) => Array.isArray(c.paths) && c.paths.length), JSON.stringify((config.checks || []).map((c) => [c.check_id, c.paths])));
+  steps.approve = claude(dir, '/ai-eos:decide approve autopilot', { budget: 1, label: 'Q-approve' });
+  const status = aieos(dir, 'autopilot', 'status', '--json').json;
+  check('typed /ai-eos:decide approve autopilot records a valid policy', status?.valid === true, JSON.stringify(status)?.slice(0, 300));
+  const request = 'Implement the feature request in FEATURE_REQUEST.md';
+  steps.go = claude(dir, `/ai-eos:go ${request}${NON_INTERACTIVE}`, { budget: 10, label: 'Q-go', preapproved: false });
+  const denials = [...steps.setup.denials, ...steps.go.denials];
+  check('no permission prompts in setup or go (no denials in -p mode)', denials.length === 0, JSON.stringify(denials.map((d) => d.tool_name + ':' + JSON.stringify(d.tool_input).slice(0, 120))).slice(0, 400));
+  const approvals = readJson(dir, 'engineering/.ai-eos/approvals.json', {})?.approvals || [];
+  const planApproval = approvals.filter((a) => a.type === 'plan').at(-1);
+  check('the plan was approved by autopilot, not by a human', planApproval?.source === 'autopilot', JSON.stringify(planApproval)?.slice(0, 300));
+  check('exactly one human approval in the whole run (the autopilot policy)', approvals.filter((a) => a.source === 'UserPromptExpansion').length === 1, JSON.stringify(approvals.map((a) => [a.type, a.source])));
+  const inbox = readJson(dir, 'engineering/.ai-eos/inbox.json', { items: [] })?.items || [];
+  const open = inbox.filter((i) => i.status !== 'answered');
+  check('no decisions left waiting in the inbox', open.length === 0, JSON.stringify(open.map((i) => [i.id, i.kind, i.summary])).slice(0, 400));
+  const state = readJson(dir, 'engineering/.ai-eos/state.json', {});
+  check('workflow COMPLETED through the gate', state.state === 'COMPLETED', state.state);
+  const guardPrompts = readText(dir, 'engineering/.ai-eos/prompts.jsonl').split('\n').filter(Boolean).length;
+  check('no guard asks or parks recorded', guardPrompts === 0, `${guardPrompts} prompt line(s)`);
+  const test = spawnSync('npm', ['test'], { cwd: dir, encoding: 'utf8', shell: process.platform === 'win32' });
+  check('the project test suite passes independently of the engine', test.status === 0, (test.stdout + test.stderr).slice(-300));
+  check('a health endpoint was implemented', /\/api\/health/.test(readText(dir, 'src/server/app.js')), 'no /api/health in src/server/app.js');
+  const log = spawnSync('git', ['log', '--oneline'], { cwd: dir, encoding: 'utf8' }).stdout.trim().split('\n');
+  check('autopilot committed the result locally', log.length >= 2, log.join(' | '));
+  const timing = aieos(dir, 'report', 'timing', '--json').json;
+  const conc = timing?.concurrency || {};
+  const fanned = Object.entries(conc).filter(([, v]) => v.peak >= 2).map(([k, v]) => `${k} peak ${v.peak} avg ${v.avg}`);
+  check(`(info) concurrency: ${fanned.join('; ') || 'no stage ran two agents at once'}`, true);
+  check(`(info) cost per step: setup $${steps.setup.cost.toFixed(2)}, approve $${steps.approve.cost.toFixed(2)}, go $${steps.go.cost.toFixed(2)}; time ${Math.round((steps.setup.ms + steps.go.ms) / 1000)}s`, true);
+  fs.writeFileSync(path.join(outDir, 'Q-report.json'), JSON.stringify({ timing, prompts: aieos(dir, 'report', 'prompts', '--json').json, inbox, approvals, config: config.autopilot }, null, 2));
 });
 
 let pyDir = null;

@@ -112,6 +112,7 @@ Then return to the procedure that loaded this one: review (`ai-eos:review`, each
 
 ## Never
 
+- Edit `engineering/*.md` and other files with the Edit/Write tools, never with shell scripts (`python3 - <<EOF`, `node -e`, `sed -i`, `cp`/`printf >>` into engineering files): the guard cannot see what a script writes, so it asks, and under autopilot the call is parked and the edit is lost.
 - Edit files owned by a running task, or ask another subagent type to do so.
 - Mark a task verified without `AIEOS task done`, or describe an agent's claim as a verified result.
 - Change `tasks.json` to unblock yourself. That is a re-plan that requires approval again (automatic only inside the

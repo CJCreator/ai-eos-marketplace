@@ -136,6 +136,7 @@ A second overrun → `AIEOS task set <TASK> BLOCKED --reason …`, or a re-plan 
 
 ## Never
 
+- Edit `engineering/*.md` and other files with the Edit/Write tools, never with shell scripts (`python3 - <<EOF`, `node -e`, `sed -i`, `cp`/`printf >>` into engineering files): the guard cannot see what a script writes, so it asks, and under autopilot the call is parked and the edit is lost.
 - Record or simulate an approval, answer an inbox item, accept a finding, reopen or unblock: those are typed by the
   developer (`/ai-eos:decide …`).
 - Claim a check passed without an evidence ID; weaken tests or criteria; edit files a running task owns.

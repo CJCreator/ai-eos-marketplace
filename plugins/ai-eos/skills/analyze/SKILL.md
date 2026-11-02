@@ -116,3 +116,7 @@ reservation (the ID is already reserved) means another agent holds it: take the 
 2. Report to the developer: requirement count by priority and status, status classification counts
    (COMPLETE/PARTIAL/MISSING/UNVERIFIED), top risks, open questions, detected stack and candidate checks.
 3. Return to `/ai-eos:go`, which continues with the plan (`ai-eos:plan`).
+
+## Never
+
+- Edit `engineering/*.md` and other files with the Edit/Write tools, never with shell scripts (`python3 - <<EOF`, `node -e`, `sed -i`, `cp`/`printf >>` into engineering files): the guard cannot see what a script writes, so it asks, and under autopilot the call is parked and the edit is lost.

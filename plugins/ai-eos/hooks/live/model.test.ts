@@ -1,9 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 import { EMPTY_BOARD } from './contract'
 import type { Board, LogEvent } from './contract'
-import { readLiveConfig } from './reader'
+import { readLiveConfig, readProgressFromState } from './reader'
 import type { Reader } from './reader'
-import { applyEvents, attention, mergeAgentStatus, nextCommand, reviewCounts, wave, waveSpan, waveSpanText, withSlots } from './model'
+import { applyEvents, attention, isOverdue, mergeAgentStatus, nextCommand, overdueTasks, reviewCounts, wave, waveSpan, waveSpanText, withSlots } from './model'
+import { fmtEta, fmtMinutes } from './format'
 
 const T0 = Date.parse('2026-11-02T10:00:00.000Z')
 const NOW = T0 + 60_000
@@ -164,8 +165,8 @@ test('a review event marks tasks reviewed until their next dispatch; reviewer ag
   ], NOW)
   expect(board.tasks.map((t) => t.reviewed)).toEqual([true, false])
   expect(board.tasks).toHaveLength(2)
-  expect(board.review).toEqual({ events: 1, reviewer: 'code-reviewer', at: T0 + 9000 })
-  expect(reviewCounts(board)).toEqual({ reviewed: 1, pending: 1 })
+  expect(board.review).toEqual({ events: 1, reviewer: 'code-reviewer', at: T0 + 9000, security_events: 0 })
+  expect(reviewCounts(board)).toEqual({ reviewed: 1, pending: 1, security: 0 })
   const again = applyEvents(board, [ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1 })], NOW)
   expect(again.tasks[0].reviewed).toBe(false)
   const merged = mergeAgentStatus(again, [
@@ -192,4 +193,75 @@ test('max_parallel_agents is read from the top level of the config, defaulting t
   expect((await readLiveConfig(fsWith('{"max_parallel_agents": 4, "live": {"motion": "off"}}'))).max_parallel_agents).toBe(4)
   expect((await readLiveConfig(fsWith('{"max_parallel_agents": 0}'))).max_parallel_agents).toBe(7)
   expect((await readLiveConfig(fsWith('not json'))).max_parallel_agents).toBe(7)
+})
+
+test('progress events carry eta_ms; an event without the field keeps the last one; the state file seeds it', async () => {
+  seq = 0
+  const b = applyEvents(ws, [ev('progress', { percent: 40, phase: 'IN_PROGRESS', eta_ms: 38 * 60_000 })], NOW)
+  expect(b.progress.eta_ms).toBe(38 * 60_000)
+  expect(b.progress.eta_at).toBe(NOW)
+  const kept = applyEvents(b, [ev('progress', { percent: 45 })], NOW + 1000)
+  expect(kept.progress.eta_ms).toBe(38 * 60_000)
+  expect(kept.progress.eta_at).toBe(NOW)
+  const unknown = applyEvents(kept, [ev('progress', { percent: 50, eta_ms: null })], NOW + 2000)
+  expect(unknown.progress.eta_ms).toBeNull()
+  const fsWith = (text: string) => ({ fs: { read: async () => text, exists: async () => true } }) as unknown as Reader
+  expect(await readProgressFromState(fsWith('{"state":"IN_PROGRESS","progress":{"percent":40,"phase":"IN_PROGRESS","eta_ms":120000}}')))
+    .toEqual({ percent: 40, phase: 'IN_PROGRESS', eta_ms: 120_000 })
+  expect((await readProgressFromState(fsWith('{"progress":{"percent":40}}')))?.eta_ms).toBeNull()
+})
+
+test('ETA and duration formatting: h/m, counted down from eta_at, done at 100 %, hidden when unknown', async () => {
+  expect(fmtMinutes(38 * 60_000)).toBe('38m')
+  expect(fmtMinutes(37 * 60_000 + 1)).toBe('38m')
+  expect(fmtMinutes(70 * 60_000)).toBe('1h10m')
+  expect(fmtMinutes(125 * 60_000)).toBe('2h05m')
+  expect(fmtMinutes(120 * 60_000)).toBe('2h')
+  expect(fmtMinutes(20_000)).toBe('<1m')
+  expect(fmtMinutes(0)).toBe('0m')
+  expect(fmtEta({ percent: 40, eta_ms: 38 * 60_000, eta_at: NOW }, NOW)).toBe('~38m left')
+  expect(fmtEta({ percent: 40, eta_ms: 38 * 60_000, eta_at: NOW }, NOW + 8 * 60_000)).toBe('~30m left')
+  expect(fmtEta({ percent: 99, eta_ms: 60_000, eta_at: NOW }, NOW + 10 * 60_000)).toBe('~<1m left')
+  expect(fmtEta({ percent: 40, eta_ms: null }, NOW)).toBeNull()
+  expect(fmtEta({ percent: 40 }, NOW)).toBeNull()
+  expect(fmtEta({ percent: 100, eta_ms: 0 }, NOW)).toBe('done')
+})
+
+test('a running task past overdue_factor × estimate_ms is overdue; security reviews are tracked apart', async () => {
+  seq = 0
+  const b = applyEvents(ws, [
+    ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1, estimate_ms: 20 * 60_000 }),
+    ev('dispatch', { task_id: 'BE-002', agent: 'backend-engineer', wave: 1 }),
+    ev('dispatch', { task_id: 'BE-003', agent: 'backend-engineer', wave: 1, estimate_ms: 20 * 60_000 }),
+    ev('task', { task_id: 'BE-003', to: 'VERIFIED' }),
+  ], NOW)
+  expect(b.tasks.map((t) => t.estimate_ms)).toEqual([20 * 60_000, null, 20 * 60_000])
+  expect(b.pending_cards[0].detail).toContain('est 20m')
+  const late = T0 + 41 * 60_000
+  expect(isOverdue(b.tasks[0], T0 + 39 * 60_000)).toBe(false)
+  expect(isOverdue(b.tasks[0], late)).toBe(true)
+  expect(isOverdue(b.tasks[0], late, 3)).toBe(false)
+  expect(isOverdue(b.tasks[1], late)).toBe(false)
+  expect(isOverdue(b.tasks[2], late)).toBe(false)
+  expect(overdueTasks(b, late).map((t) => t.task_id)).toEqual(['BE-001'])
+  expect(isOverdue({ ...b.tasks[0], live: 'completed' }, late)).toBe(false)
+
+  const reviewed = applyEvents(b, [
+    ev('review', { task_ids: ['BE-003'], reviewer: 'code-reviewer' }),
+    ev('review', { task_ids: ['BE-003', 'BE-001'], reviewer: 'security-engineer', kind: 'security' }),
+  ], NOW)
+  expect(reviewed.tasks.map((t) => [t.reviewed, t.security_reviewed])).toEqual([[false, true], [false, false], [true, true]])
+  expect(reviewed.review).toEqual({ events: 2, reviewer: 'security-engineer', at: T0, security_events: 1 })
+  expect(reviewCounts(reviewed)).toEqual({ reviewed: 1, pending: 0, security: 2 })
+  const again = applyEvents(reviewed, [ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1 })], NOW)
+  expect(again.tasks[0].security_reviewed).toBe(false)
+  expect(again.tasks[0].estimate_ms).toBeNull()
+})
+
+test('overdue_factor is read from the top level of the config, defaulting to 2', async () => {
+  const fsWith = (text: string) => ({ fs: { read: async () => text, exists: async () => true } }) as unknown as Reader
+  expect((await readLiveConfig(fsWith('{"overdue_factor": 3}'))).overdue_factor).toBe(3)
+  expect((await readLiveConfig(fsWith('{"overdue_factor": 0}'))).overdue_factor).toBe(2)
+  expect((await readLiveConfig(fsWith('{}'))).overdue_factor).toBe(2)
+  expect((await readLiveConfig(fsWith('not json'))).overdue_factor).toBe(2)
 })

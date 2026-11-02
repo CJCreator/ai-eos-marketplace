@@ -4,10 +4,10 @@
 import { atom, read } from 'claude-code'
 import type { On } from 'claude-code'
 
-import { CRITICAL_GLYPH, STATE_GLYPH } from './contract'
+import { CRITICAL_GLYPH, OVERDUE_GLYPH, STATE_GLYPH } from './contract'
 import type { Board, TaskRow } from './contract'
-import { fmtCost, fmtElapsed, fmtTokens, truncate } from './format'
-import { runningCount, waveSpan, waveSpanText } from './model'
+import { fmtCost, fmtElapsed, fmtEta, fmtTokens, truncate } from './format'
+import { isOverdue, runningCount, waveSpan, waveSpanText } from './model'
 import { barText, flash, spinner } from './motion'
 import { BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, MOTION_SHAPE, getConfig } from './state'
 
@@ -57,6 +57,17 @@ export function slotsText(b: Board, maxFallback: number): string {
   return `▶ ${running}/${max} slots${span ? ` · ${span}` : ''}`
 }
 
+/** "●◆BE-002⌛": state glyph, critical mark, id, and ⌛ while the task runs past its overdue limit. */
+export function bandTaskText(t: TaskRow, now: number, overdueFactor: number): string {
+  return `${STATE_GLYPH[t.state]}${t.critical ? CRITICAL_GLYPH : ''}${t.task_id}${isOverdue(t, now, overdueFactor) ? OVERDUE_GLYPH : ''}`
+}
+
+/** The head of the band: glyph, state, bar, percent, and the ETA (`~38m left`, `done`) when known. */
+export function bandHead(b: Board, glyph: string, bar: string, now: number): string {
+  const eta = b.state === null ? null : fmtEta(b.progress, now)
+  return `${glyph} AI-EOS  ${b.state ?? 'NO STATE'}  ${bar} ${Math.round(b.progress.percent)} %${eta ? ` · ${eta}` : ''}`
+}
+
 export function totalTokens(b: Board): number {
   const u = b.usage.workflow
   return u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
@@ -76,11 +87,10 @@ export function registerBand(on: On): void {
     const now = m.now || b.updated_at
 
     const { Box, Text } = $.ui.resolve(e)
-    const percent = Math.round(b.progress.percent)
     const bar = barText(b.progress.percent, BAND_BAR_WIDTH, {
       motion: config.motion, now, changedAt: b.progress.changed_at, previous: b.progress.previous, style: 'thin',
     })
-    const head = `${bandGlyph(b, m.frame, e.props.isWorking)} AI-EOS  ${b.state ?? 'NO STATE'}  ${bar} ${percent} %`
+    const head = bandHead(b, bandGlyph(b, m.frame, e.props.isWorking), bar, now)
 
     if (e.props.bodyColumns < NARROW_COLUMNS) {
       return (
@@ -104,7 +114,7 @@ export function registerBand(on: On): void {
           <Text key="wave:slots" wrap="truncate-end">{slotsText(b, config.max_parallel_agents)}</Text>
           {open.map(t => (
             <Text key={`wave:${t.task_id}`} wrap="truncate-end" bold={flash(t.changed_at, now, 2000) ? true : undefined}>
-              {STATE_GLYPH[t.state]}{t.critical ? CRITICAL_GLYPH : ''}{t.task_id}
+              {bandTaskText(t, now, config.overdue_factor)}
             </Text>
           ))}
           {verified.length > 0 && (

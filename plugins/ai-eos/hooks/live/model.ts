@@ -1,8 +1,9 @@
 // The board model: pure functions that fold events.jsonl into the Board the pane, band, cards and
 // status line draw, merge the live subagent list into it, and derive the one-line hints
 // (next command, attention line). No `$` here: everything is a function of (board, events, now).
-import { CRITICAL_GLYPH, DEFAULT_MAX_PARALLEL_AGENTS, EMPTY_BOARD, EMPTY_USAGE, FLASH_MS } from './contract'
+import { CRITICAL_GLYPH, DEFAULT_MAX_PARALLEL_AGENTS, DEFAULT_OVERDUE_FACTOR, EMPTY_BOARD, EMPTY_USAGE, FLASH_MS } from './contract'
 import type { Board, LogEvent, Milestone, RecoveryRow, TaskRow, TaskState, Usage, WorkflowState } from './contract'
+import { fmtMinutes } from './format'
 
 const WORKFLOW_STATES: ReadonlySet<string> = new Set<WorkflowState>([
   'DRAFT', 'ANALYZING', 'PLANNING', 'AWAITING_APPROVAL', 'READY', 'IN_PROGRESS',
@@ -39,7 +40,7 @@ export function cloneBoard(board: Board): Board {
     concurrent_checks: [...(board.concurrent_checks ?? [])],
     slots: { ...(board.slots ?? { running: 0, max: DEFAULT_MAX_PARALLEL_AGENTS }) },
     scheduling: board.scheduling ?? null,
-    review: { ...(board.review ?? { events: 0, reviewer: null, at: null }) },
+    review: { security_events: 0, ...(board.review ?? { events: 0, reviewer: null, at: null }) },
     reviewers_running: board.reviewers_running ?? 0,
   }
 }
@@ -61,7 +62,7 @@ export function newTask(task_id: string, now: number): TaskRow {
   return {
     task_id, title: task_id, agent: 'unknown', model: null, state: 'PENDING', complexity: 'M', wave: null,
     agent_id: null, started_at: null, finished_at: null, tool_calls: 0, last_tool: null, last_tool_at: null,
-    last_file: null, checks: [], usage: { ...EMPTY_USAGE }, critical: false, rank: null, reviewed: false, live: null, changed_at: now,
+    last_file: null, checks: [], usage: { ...EMPTY_USAGE }, critical: false, rank: null, reviewed: false, security_reviewed: false, estimate_ms: null, live: null, changed_at: now,
   }
 }
 
@@ -157,6 +158,9 @@ function onDispatch(b: Board, e: LogEvent, t: number, now: number): void {
   const scheduling = str(e, 'scheduling')
   if (scheduling === 'rolling' || scheduling === 'waves') b.scheduling = scheduling
   row.reviewed = false
+  row.security_reviewed = false
+  const estimate = num(e, 'estimate_ms')
+  row.estimate_ms = estimate !== null && estimate > 0 ? estimate : null
   const title = titleOf(id, str(e, 'description') ?? str(e, 'title'))
   if (title) row.title = title
   const agentId = str(e, 'agent_id')
@@ -172,7 +176,7 @@ function onDispatch(b: Board, e: LogEvent, t: number, now: number): void {
   for (const cid of checkIdsOf(e)) if (!row.checks.some((c) => c.check_id === cid)) row.checks.push({ check_id: cid, verdict: b.check_verdicts?.[cid] ?? null })
   const total = num(e, 'waves') ?? num(e, 'wave_total')
   if (total !== null) b.wave = { current: w ?? b.wave?.current ?? 1, total }
-  push(b, { id: `dispatch:${e.seq}:${id}`, kind: 'dispatch', at: now, text: `▶ ${w !== null ? `wave ${w} · ` : ''}${row.critical ? `${CRITICAL_GLYPH} ` : ''}${id} → ${row.agent}${row.model ? ` (${row.model})` : ''}`, detail: [row.title, row.checks.length ? `validation ${row.checks.map((c) => c.check_id).join(', ')}` : 'no validation ids known'] })
+  push(b, { id: `dispatch:${e.seq}:${id}`, kind: 'dispatch', at: now, text: `▶ ${w !== null ? `wave ${w} · ` : ''}${row.critical ? `${CRITICAL_GLYPH} ` : ''}${id} → ${row.agent}${row.model ? ` (${row.model})` : ''}`, detail: [row.title, row.checks.length ? `validation ${row.checks.map((c) => c.check_id).join(', ')}` : 'no validation ids known', ...(row.estimate_ms ? [`est ${fmtMinutes(row.estimate_ms)}`] : [])] })
 }
 
 function onLock(b: Board, e: LogEvent, now: number): void {
@@ -233,17 +237,24 @@ function isConcurrent(e: LogEvent): boolean {
   return !!evidence && typeof evidence === 'object' && (evidence as { concurrent?: unknown }).concurrent === true
 }
 
-/** An incremental review marked these tasks reviewed (a later dispatch re-lists them). */
+/**
+ * An incremental review marked these tasks reviewed (a later dispatch re-lists them). `kind` is
+ * `code` (the default, also for events written before kinds existed) or `security`.
+ */
 function onReview(b: Board, e: LogEvent, t: number): void {
+  const security = str(e, 'kind') === 'security'
   const ids = Array.isArray(e.task_ids) ? e.task_ids.filter((v): v is string => typeof v === 'string' && v !== '') : []
   const single = str(e, 'task_id')
   if (single) ids.push(single)
   for (const id of ids) {
     const row = b.tasks.find((r) => r.task_id === id)
-    if (row) row.reviewed = true
+    if (!row) continue
+    if (security) row.security_reviewed = true
+    else row.reviewed = true
   }
   const prev = b.review ?? { events: 0, reviewer: null, at: null }
-  b.review = { events: prev.events + 1, reviewer: str(e, 'reviewer') ?? prev.reviewer, at: t }
+  const securityEvents = (prev.security_events ?? 0) + (security ? 1 : 0)
+  b.review = { events: prev.events + 1, reviewer: str(e, 'reviewer') ?? prev.reviewer, at: t, security_events: securityEvents }
 }
 
 function onRecovery(b: Board, e: LogEvent, _t: number): void {
@@ -300,7 +311,11 @@ function onProgress(b: Board, e: LogEvent, now: number): void {
   const percent = num(e, 'percent')
   if (percent === null) return
   const next = Math.max(0, Math.min(100, percent))
-  b.progress = { percent: next, phase: str(e, 'phase') ?? b.progress.phase, previous: b.progress.percent, changed_at: now }
+  // `eta_ms` (remaining simulated run time) is kept from the last event that carried the field.
+  const hasEta = Object.prototype.hasOwnProperty.call(e, 'eta_ms')
+  const eta = hasEta ? etaOf(e.eta_ms) : b.progress.eta_ms ?? null
+  const etaAt = hasEta ? now : b.progress.eta_at ?? 0
+  b.progress = { percent: next, phase: str(e, 'phase') ?? b.progress.phase, previous: b.progress.percent, changed_at: now, eta_ms: eta, eta_at: etaAt }
 }
 
 function onArchive(b: Board, e: LogEvent, t: number, now: number): void {
@@ -377,15 +392,39 @@ export function waveSpanText(board: Board): string | null {
   return span && span.to > span.from ? `wave ${span.from}–${span.to}` : null
 }
 
-/** Tasks marked reviewed and verified tasks still awaiting an incremental review. */
-export function reviewCounts(board: Board): { reviewed: number; pending: number } {
+/** Tasks marked (code) reviewed, verified tasks still awaiting a code review, and security-reviewed tasks. */
+export function reviewCounts(board: Board): { reviewed: number; pending: number; security: number } {
   let reviewed = 0
   let pending = 0
+  let security = 0
   for (const t of board.tasks) {
     if (t.reviewed) reviewed += 1
     else if (t.state === 'VERIFIED') pending += 1
+    if (t.security_reviewed) security += 1
   }
-  return { reviewed, pending }
+  return { reviewed, pending, security }
+}
+
+/** ms a task has run since its latest dispatch (until it finished), or null before any dispatch. */
+export function taskElapsedMs(t: TaskRow, now: number): number | null {
+  if (t.started_at === null) return null
+  return Math.max(0, (t.finished_at ?? now) - t.started_at)
+}
+
+/**
+ * A running task (IN_PROGRESS, its subagent not ended) whose time since dispatch exceeds `factor` ×
+ * its estimate. Without an estimate (an engine before estimates) nothing is overdue.
+ */
+export function isOverdue(t: TaskRow, now: number, factor = DEFAULT_OVERDUE_FACTOR): boolean {
+  if (t.state !== 'IN_PROGRESS' || t.live === 'completed' || t.live === 'failed' || t.live === 'killed') return false
+  const estimate = t.estimate_ms
+  if (typeof estimate !== 'number' || !(estimate > 0) || t.started_at === null) return false
+  return now - t.started_at > (factor > 0 ? factor : DEFAULT_OVERDUE_FACTOR) * estimate
+}
+
+/** The overdue tasks of the board at `now`. */
+export function overdueTasks(board: Board, now: number, factor = DEFAULT_OVERDUE_FACTOR): TaskRow[] {
+  return board.tasks.filter((t) => isOverdue(t, now, factor))
 }
 
 /** Current and total wave from the rows' dispatch waves and states. */
@@ -549,6 +588,11 @@ function usageOf(e: LogEvent): Partial<Usage> {
 function eventTime(e: LogEvent, now: number): number {
   const t = typeof e.ts === 'string' ? Date.parse(e.ts) : NaN
   return Number.isFinite(t) ? t : now
+}
+
+/** `eta_ms` of an event or state file: a non-negative number, else null (unknown). */
+export function etaOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
 function str(e: LogEvent, key: string): string | null {

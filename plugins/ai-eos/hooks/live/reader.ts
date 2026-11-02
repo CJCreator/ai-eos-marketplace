@@ -1,7 +1,7 @@
 // Reads the engine's workspace files for the live view: the event log tail, the config, and the
 // state file's progress for a cold start. Everything goes through `$.fs`; nothing here throws.
 import type { EngineInterface } from 'claude-code'
-import { CONFIG_FILE, DEFAULT_LIVE_CONFIG, DEFAULT_MAX_PARALLEL_AGENTS, EVENTS_FILE, STATE_FILE } from './contract'
+import { CONFIG_FILE, DEFAULT_LIVE_CONFIG, DEFAULT_MAX_PARALLEL_AGENTS, DEFAULT_OVERDUE_FACTOR, EVENTS_FILE, STATE_FILE } from './contract'
 import type { LiveConfig, LogEvent } from './contract'
 
 /** The reader needs only `$.fs`; typed structurally so tests can hand it a stub. */
@@ -70,9 +70,10 @@ export async function hasWorkspace($: Reader): Promise<boolean> {
 export async function readLiveConfig($: Reader): Promise<LiveConfig> {
   try {
     const text = await $.fs.read(CONFIG_FILE)
-    const parsed = JSON.parse(text) as { live?: unknown; max_parallel_agents?: unknown }
+    const parsed = JSON.parse(text) as { live?: unknown; max_parallel_agents?: unknown; overdue_factor?: unknown }
     const out = mergeLiveConfig(parsed?.live)
     out.max_parallel_agents = maxParallelAgents(parsed?.max_parallel_agents)
+    out.overdue_factor = overdueFactorOf(parsed?.overdue_factor)
     return out
   } catch {
     return { ...DEFAULT_LIVE_CONFIG }
@@ -82,6 +83,11 @@ export async function readLiveConfig($: Reader): Promise<LiveConfig> {
 /** The top-level `max_parallel_agents` (a positive integer), else the default. */
 export function maxParallelAgents(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : DEFAULT_MAX_PARALLEL_AGENTS
+}
+
+/** The top-level `overdue_factor` (a positive number), else the default 2. */
+export function overdueFactorOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : DEFAULT_OVERDUE_FACTOR
 }
 
 /** Validate each key of a `live` object; unknown or ill-typed values keep their default. */
@@ -100,15 +106,19 @@ export function mergeLiveConfig(live: unknown): LiveConfig {
   return out
 }
 
-/** `progress` from state.json (the engine writes it), for a cold start before any event arrives. */
-export async function readProgressFromState($: Reader): Promise<{ percent: number; phase: string } | null> {
+/**
+ * `progress` from state.json (the engine writes it), for a cold start before any event arrives.
+ * `eta_ms` is the remaining simulated run time (null when the file has none: an older engine).
+ */
+export async function readProgressFromState($: Reader): Promise<{ percent: number; phase: string; eta_ms: number | null } | null> {
   try {
     const text = await $.fs.read(STATE_FILE)
-    const parsed = JSON.parse(text) as { state?: unknown; progress?: { percent?: unknown; phase?: unknown } }
+    const parsed = JSON.parse(text) as { state?: unknown; progress?: { percent?: unknown; phase?: unknown; eta_ms?: unknown } }
     const p = parsed?.progress
     if (!p || typeof p.percent !== 'number' || !Number.isFinite(p.percent)) return null
     const phase = typeof p.phase === 'string' ? p.phase : typeof parsed.state === 'string' ? parsed.state : 'none'
-    return { percent: Math.max(0, Math.min(100, p.percent)), phase }
+    const eta = typeof p.eta_ms === 'number' && Number.isFinite(p.eta_ms) && p.eta_ms >= 0 ? p.eta_ms : null
+    return { percent: Math.max(0, Math.min(100, p.percent)), phase, eta_ms: eta }
   } catch {
     return null
   }

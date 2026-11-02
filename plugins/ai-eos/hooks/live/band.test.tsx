@@ -98,3 +98,31 @@ test('in rolling mode the band shows the slots over max and the wave span of the
     await ui.unmount()
   }
 })
+
+test('the band shows the ETA, done at 100 %, and ⌛ on a task running past twice its estimate', async ($, on) => {
+  const b = board()
+  const late: Board = {
+    ...b,
+    progress: { ...b.progress, eta_ms: 38 * 60_000, eta_at: NOW },
+    tasks: b.tasks.map(t => (t.task_id === 'BE-002' ? { ...t, critical: true, estimate_ms: 40_000 } : t.task_id === 'FE-002' ? { ...t, estimate_ms: 60_000 } : t)),
+  }
+  let stored = late
+  on('state.get', (_, e) => ({
+    value: e.key === 'board' ? { value: { shape: 'board-1', value: stored }, version: 1 } : { value: undefined, version: 0 },
+  }))
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...bandProps(160), surface })
+    expect((await ui.find({ type: 'Text', text: /IN_PROGRESS/ }))?.text).toMatch(/62 % · ~38m left$/)
+    expect((await ui.find({ type: 'Text', text: /BE-002/ }))?.text).toBe('●◆BE-002⌛')
+    expect((await ui.find({ type: 'Text', text: /FE-002/ }))?.text).toBe('●FE-002')
+    await ui.unmount()
+  }
+  stored = { ...late, state: 'COMPLETED', progress: { ...late.progress, percent: 100, eta_ms: 0 } }
+  const done = await $.ui.mount({ ...bandProps(160), surface: 'terminal' })
+  expect((await done.find({ type: 'Text', text: /COMPLETED/ }))?.text).toMatch(/100 % · done$/)
+  await done.unmount()
+  stored = { ...late, progress: { ...late.progress, eta_ms: null } }
+  const unknown = await $.ui.mount({ ...bandProps(160), surface: 'terminal' })
+  expect((await unknown.find({ type: 'Text', text: /IN_PROGRESS/ }))?.text).toMatch(/62 %$/)
+  await unknown.unmount()
+})

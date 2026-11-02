@@ -11,7 +11,8 @@ import { registerBand } from './live/band'
 import { placeCards, registerCards } from './live/cards'
 import { PANE_ID, PANE_TITLE, USAGE_FILE } from './live/contract'
 import type { Board, WorkflowState } from './live/contract'
-import { applyEvents, attention, mergeAgentStatus, runningCount, withSlots } from './live/model'
+import { fmtEta } from './live/format'
+import { applyEvents, attention, mergeAgentStatus, overdueTasks, runningCount, withSlots } from './live/model'
 import { tickMs, wantsTimer } from './live/motion'
 import { registerPane } from './live/pane'
 import { hasWorkspace, readLiveConfig, readNewEvents, readProgressFromState } from './live/reader'
@@ -55,11 +56,15 @@ function logOnce($: Dollar, key: string, text: string): void {
   try { $.ui.log(`ai-eos: ${text}`, { to: 'debug' }) } catch { /* nothing draws */ }
 }
 
-/** The status line pinned under the prompt (plan §1.2). */
-export function statusLine(b: Board): string {
+/** The status line pinned under the prompt (plan §1.2): state, slots, percent, ETA, overdue tasks, a waiting prompt. */
+export function statusLine(b: Board, now = b.updated_at): string {
   const running = runningCount(b)
   const max = b.slots?.max ?? getConfig().max_parallel_agents
   const parts = [`AI-EOS ${b.state ?? 'NO STATE'}`, `${running}/${max} running`, `${Math.round(b.progress.percent)} %`]
+  const eta = b.state === null ? null : fmtEta(b.progress, now)
+  if (eta !== null && eta !== 'done') parts.push(eta)
+  const overdue = overdueTasks(b, now, getConfig().overdue_factor).length
+  if (overdue > 0) parts.push(`${overdue} overdue`)
   if (b.prompt) parts.push('1 prompt waiting')
   return parts.join(' · ')
 }
@@ -148,8 +153,8 @@ async function refresh($: Dollar): Promise<void> {
     if (events.length > 0) b = applyEvents(b, events, now)
     if (b.last_event_seq === 0) {
       const progress = await readProgressFromState($)
-      if (progress && progress.percent !== b.progress.percent) {
-        b = { ...b, progress: { percent: progress.percent, phase: progress.phase, previous: b.progress.percent, changed_at: now } }
+      if (progress && (progress.percent !== b.progress.percent || progress.eta_ms !== (b.progress.eta_ms ?? null))) {
+        b = { ...b, progress: { percent: progress.percent, phase: progress.phase, previous: b.progress.percent, changed_at: now, eta_ms: progress.eta_ms, eta_at: now } }
       }
     }
 

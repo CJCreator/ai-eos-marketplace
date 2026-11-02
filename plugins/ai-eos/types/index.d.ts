@@ -51,8 +51,12 @@ export type TaskRow = {
   critical?: boolean
   /** Scheduling rank of the latest dispatch (1 = dispatched first when slots are scarce). */
   rank?: number | null
-  /** Marked by a `review` event since its latest dispatch (incremental review). */
+  /** Marked by a code `review` event since its latest dispatch (incremental review). */
   reviewed?: boolean
+  /** Marked by a `review` event of kind `security` since its latest dispatch. */
+  security_reviewed?: boolean
+  /** The engine's estimate of the latest dispatch (ms); null when the dispatch carried none. */
+  estimate_ms?: number | null
   /** Live status of the subagent from $.agent.list(), when it is known. */
   live: 'pending' | 'running' | 'waiting' | 'idle' | 'completed' | 'failed' | 'killed' | null
   /** ms when the row last changed state: drives the flash / fade animations. */
@@ -80,7 +84,11 @@ export type Board = {
   recoveries: RecoveryRow[]
   /** `concurrent` counts the FAILs among `fail` taken while other tasks ran (to re-run). */
   checks: { pass: number; fail: number; total: number; concurrent?: number }
-  progress: { percent: number; phase: string; previous: number; changed_at: number }
+  /**
+   * `eta_ms`: the engine's remaining simulated run time (0 at COMPLETED, null unknown), as of
+   * `eta_at` (ms the module learned it), so a drawing can count it down between progress events.
+   */
+  progress: { percent: number; phase: string; previous: number; changed_at: number; eta_ms?: number | null; eta_at?: number }
   usage: { workflow: Usage; by_phase: Record<string, Usage> }
   context_percent: number | null // the main conversation's context-window fill
   rate_limits: { name: string; used_percent: number; resets_at: number | null }[]
@@ -97,8 +105,8 @@ export type Board = {
   slots?: { running: number; max: number }
   /** Scheduling mode from the latest dispatch event (`rolling` overlaps waves). */
   scheduling?: 'rolling' | 'waves' | null
-  /** Incremental reviews seen (review events) and who made the latest. */
-  review?: { events: number; reviewer: string | null; at: number | null }
+  /** Incremental reviews seen (review events, every kind) and who made the latest; `security_events` counts kind `security`. */
+  review?: { events: number; reviewer: string | null; at: number | null; security_events?: number }
   /** Background reviewer subagents running that are not bound to a task. */
   reviewers_running?: number
 }
@@ -123,6 +131,8 @@ export type LiveConfig = {
   budget_usd: number | null
   /** Top-level `max_parallel_agents` of the config (not under `live`). */
   max_parallel_agents: number
+  /** Top-level `overdue_factor` of the config: a running task past this × its estimate is overdue (default 2). */
+  overdue_factor: number
 }
 
 

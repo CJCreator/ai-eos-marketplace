@@ -5,10 +5,12 @@
 import { atom, read } from 'claude-code'
 import type { EngineInterface, On, RenderElement, RenderInput } from 'claude-code'
 
-import { CONCURRENT_FAIL_GLYPH, CRITICAL_GLYPH, PANE_ID, REVIEWED_GLYPH, STATE_GLYPH } from './contract'
+import {
+  CONCURRENT_FAIL_GLYPH, CRITICAL_GLYPH, DEFAULT_OVERDUE_FACTOR, OVERDUE_GLYPH, PANE_ID, REVIEWED_GLYPH, SECURITY_REVIEWED_GLYPH, STATE_GLYPH,
+} from './contract'
 import type { Board, LiveConfig, TaskRow, TaskState } from './contract'
-import { fmtCost, fmtElapsed, fmtTokens, truncate } from './format'
-import { attention, nextCommand, reviewCounts, runningCount, waveSpan, waveSpanText } from './model'
+import { fmtCost, fmtElapsed, fmtMinutes, fmtTokens, truncate } from './format'
+import { attention, isOverdue, nextCommand, overdueTasks, reviewCounts, runningCount, taskElapsedMs, waveSpan, waveSpanText } from './model'
 import { barCells, barText, flash, pulse, spinner } from './motion'
 import { BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, MOTION_SHAPE, getConfig } from './state'
 
@@ -71,21 +73,42 @@ function rowElapsed(t: TaskRow, now: number): string {
   return fmtElapsed(Math.max(0, end - t.started_at))
 }
 
+/** The row: glyph, ◆ mark, id, agent, model, elapsed, ⌛ (two columns) while overdue, title. */
 export function rowText(t: TaskRow, now: number, config: LiveConfig): string {
   const model = t.model ?? '-'
   const mark = t.critical ? CRITICAL_GLYPH : ' '
-  return `${rowGlyph(t, now, config)} ${mark}${t.task_id.padEnd(7)} ${t.agent.padEnd(18)} ${model.padEnd(7)} ${rowElapsed(t, now).padStart(5)}  ${t.title}`
+  const overdue = isOverdue(t, now, config.overdue_factor) ? OVERDUE_GLYPH : '  '
+  return `${rowGlyph(t, now, config)} ${mark}${t.task_id.padEnd(7)} ${t.agent.padEnd(18)} ${model.padEnd(7)} ${rowElapsed(t, now).padStart(5)} ${overdue} ${t.title}`
 }
 
-export function rowDetail(t: TaskRow): string {
+/** "est 20m · 41m elapsed" (with "⌛ overdue" past the limit) for a dispatched task that carries an estimate. */
+export function estimateText(t: TaskRow, now: number, overdueFactor = DEFAULT_OVERDUE_FACTOR): string | null {
+  const elapsed = taskElapsedMs(t, now)
+  if (typeof t.estimate_ms !== 'number' || !(t.estimate_ms > 0) || elapsed === null) return null
+  const text = `est ${fmtMinutes(t.estimate_ms)} · ${fmtMinutes(elapsed)} ${t.finished_at === null ? 'elapsed' : 'taken'}`
+  return isOverdue(t, now, overdueFactor) ? `${OVERDUE_GLYPH} overdue · ${text}` : text
+}
+
+/** The review marks of a task: "☑ reviewed", "⛨ security", both, or none. */
+export function reviewMarks(t: TaskRow): string[] {
+  const out: string[] = []
+  if (t.reviewed) out.push(`${REVIEWED_GLYPH} reviewed`)
+  if (t.security_reviewed) out.push(`${SECURITY_REVIEWED_GLYPH} security`)
+  return out
+}
+
+export function rowDetail(t: TaskRow, now = t.changed_at, overdueFactor = DEFAULT_OVERDUE_FACTOR): string {
   const parts: string[] = []
   if (typeof t.rank === 'number') parts.push(`#${t.rank}${t.critical ? ' critical' : ''}`)
   else if (t.critical) parts.push('critical')
   if (t.state === 'VERIFIED') {
     parts.push(t.reviewed ? `verified ${REVIEWED_GLYPH} reviewed` : 'verified')
+    if (t.security_reviewed) parts.push(`${SECURITY_REVIEWED_GLYPH} security`)
     for (const c of t.checks) if (c.verdict) parts.push(checkLabel(c))
   } else {
-    if (t.reviewed) parts.push(`${REVIEWED_GLYPH} reviewed`)
+    const estimate = estimateText(t, now, overdueFactor)
+    if (estimate !== null) parts.push(estimate)
+    parts.push(...reviewMarks(t))
     for (const c of t.checks) if (c.verdict === 'FAIL') parts.push(checkLabel(c))
     if (t.last_file) parts.push(`editing ${t.last_file}`)
     parts.push(`${t.tool_calls} tool call${t.tool_calls === 1 ? '' : 's'}`)
@@ -95,14 +118,15 @@ export function rowDetail(t: TaskRow): string {
   return `         └ ${parts.join(' · ')}`
 }
 
-export function headerText(b: Board, now: number, frame: number): string {
+export function headerText(b: Board, now: number, frame: number, overdueFactor = DEFAULT_OVERDUE_FACTOR): string {
   const anyRunning = b.tasks.some(isRunning)
   const lead = b.prompt ? '◉' : anyRunning ? spinner(frame) : b.state === 'COMPLETED' ? '✔' : '·'
   const span = waveSpanText(b) !== null ? waveSpan(b) : null
   const wave = span ? ` · wave ${span.from}–${span.to} of ${b.wave?.total ?? span.to}` : b.wave ? ` · wave ${b.wave.current} of ${b.wave.total}` : ''
   const slots = b.slots && (b.tasks.length > 0) ? ` · ▶ ${runningCount(b)}/${b.slots.max} slots` : ''
   const elapsed = b.state_since === null ? '' : ` · ${fmtElapsed(Math.max(0, now - b.state_since))}`
-  return `${lead} AI-EOS · ${b.state ?? 'NO STATE'}${slots}${wave}${elapsed}`
+  const overdue = overdueTasks(b, now, overdueFactor).length
+  return `${lead} AI-EOS · ${b.state ?? 'NO STATE'}${slots}${wave}${elapsed}${overdue > 0 ? ` · ${OVERDUE_GLYPH} ${overdue} overdue` : ''}`
 }
 
 export function countersText(b: Board): string {
@@ -116,13 +140,14 @@ export function countersText(b: Board): string {
   return `${tasks}   ${checks}   ${fmtTokens(total)} tok · ${fmtCost(tokens.cost_usd)}${ctx}`
 }
 
-/** "review  3 ☑ reviewed · 2 awaiting · last by code-reviewer · 1 reviewer running", or null before any review. */
+/** "review  3 ☑ reviewed · 2 awaiting · 1 ⛨ security · last by code-reviewer · 1 reviewer running", or null before any review. */
 export function reviewText(b: Board): string | null {
   const events = b.review?.events ?? 0
   const running = b.reviewers_running ?? 0
   if (events === 0 && running === 0) return null
-  const { reviewed, pending } = reviewCounts(b)
+  const { reviewed, pending, security } = reviewCounts(b)
   const parts = [`review  ${reviewed} ${REVIEWED_GLYPH} reviewed`, `${pending} awaiting`]
+  if (security > 0 || (b.review?.security_events ?? 0) > 0) parts.push(`${security} ${SECURITY_REVIEWED_GLYPH} security`)
   if (b.review?.reviewer) parts.push(`last by ${b.review.reviewer}`)
   if (running > 0) parts.push(`${running} reviewer${running === 1 ? '' : 's'} running`)
   return parts.join(' · ')
@@ -191,7 +216,7 @@ export function registerPane(on: On): void {
     return (
       <Box flexDirection="column">
         <Box justifyContent="space-between">
-          <Text bold wrap="truncate-end">{line(headerText(b, now, m.frame))}</Text>
+          <Text bold wrap="truncate-end">{line(headerText(b, now, m.frame, config.overdue_factor))}</Text>
           <Box gap={1}>{bar}<Text>{percentLabel}</Text></Box>
         </Box>
         <Text dimColor>{rule}</Text>
@@ -205,7 +230,7 @@ export function registerPane(on: On): void {
               <Text color={color} bold={changed ? true : undefined} dimColor={t.state === 'VERIFIED' && !changed} wrap="truncate-end">
                 {line(rowText(t, now, config))}
               </Text>
-              <Text dimColor wrap="truncate-end">{line(rowDetail(t))}</Text>
+              <Text dimColor wrap="truncate-end">{line(rowDetail(t, now, config.overdue_factor))}</Text>
             </Box>
           )
         })}
@@ -261,7 +286,8 @@ function agentCard(
   }
   const facts: string[] = [
     `agent    ${t.agent}${t.model ? ` (${t.model})` : ''}${t.live ? ` · ${t.live}` : ''}`,
-    `state    ${t.state} · ${rowElapsed(t, now)} · complexity ${t.complexity}${t.wave !== null ? ` · wave ${t.wave}` : ''}${typeof t.rank === 'number' ? ` · rank ${t.rank}` : ''}${t.critical ? ` · ${CRITICAL_GLYPH} critical path` : ''}${t.reviewed ? ` · ${REVIEWED_GLYPH} reviewed` : ''}`,
+    `state    ${t.state} · ${rowElapsed(t, now)} · complexity ${t.complexity}${t.wave !== null ? ` · wave ${t.wave}` : ''}${typeof t.rank === 'number' ? ` · rank ${t.rank}` : ''}${t.critical ? ` · ${CRITICAL_GLYPH} critical path` : ''}${reviewMarks(t).map(mark => ` · ${mark}`).join('')}`,
+    ...(estimateText(t, now, config.overdue_factor) !== null ? [`time     ${estimateText(t, now, config.overdue_factor)}`] : []),
     `tools    ${t.tool_calls} call${t.tool_calls === 1 ? '' : 's'}${t.last_tool ? ` · last: ${t.last_tool}` : ''}`,
     `file     ${t.last_file ?? '-'}`,
     `tokens   ${fmtTokens(taskTokens(t))} (${fmtTokens(t.usage.input_tokens)} in · ${fmtTokens(t.usage.output_tokens)} out · ${fmtTokens(t.usage.cache_read_input_tokens)} cached) · ${fmtCost(t.usage.cost_usd)} · ${t.usage.turns} turns`,

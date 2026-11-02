@@ -15,8 +15,8 @@ Arguments: `$ARGUMENTS`
 ## Approval
 
 The developer approves a release by typing `/ai-eos:decide approve release`; the hook records it, and autopilot
-never does (release approval is on its never-list). The 1.7 typed `/ai-eos:release approve` is a deprecated alias
-recorded the same way: if the first argument is `approve`, run `AIEOS approval status release`, report it verbatim,
+never does (release approval is on its never-list). The 1.7 typed `/ai-eos:release approve` is retired
+since 1.9 (the hook records nothing and prints `/ai-eos:decide approve release`): if the first argument is `approve`, run `AIEOS approval status release`, report it verbatim,
 and stop. Never record, simulate or work around an approval.
 
 ## `deploy`

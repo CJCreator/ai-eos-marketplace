@@ -8,7 +8,7 @@
 | 2 | Read the envelope summary, then type `/ai-eos:decide approve autopilot` (once) | Hook records the policy approval bound to the hash of the `autopilot` block |
 | 3 | `/ai-eos:go FEATURE_REQUEST.md` | Analyses the request (`--no-questions`: defaults recorded, blocking questions parked), plans it (a larger plan through parallel task planners and `aieos plan merge`), `plan check --submit` approves it automatically inside the envelope, then runs the tasks in parallel (critical path first, each verified as it reports), reviews in the background, verifies every mandatory check, recovers failures, passes the gate → `COMPLETED`, and commits (never pushes) |
 | 4 | Read the final report; answer anything parked with `/ai-eos:decide D-NNN <option>`, then `/ai-eos:go` | The answer releases the parked work; a bare `/ai-eos:go` resumes where the workflow is |
-| 5 | `/ai-eos:release 1.8.0` | Release notes, checklist, rollback plan; release → `AWAITING_APPROVAL` |
+| 5 | `/ai-eos:release 1.9.0` | Release notes, checklist, rollback plan; release → `AWAITING_APPROVAL` |
 | 6 | Read `release-notes.md`, then type `/ai-eos:decide approve release` | Hook records the release approval (autopilot never does) |
 | 7 | `/ai-eos:release deploy` | Runs the configured deploy command, which still asks you to confirm |
 
@@ -33,7 +33,11 @@ The SessionStart hook restores context in new sessions, and PreCompact checkpoin
   `/ai-eos:decide accept F-NNN <reason>` (accept a finding as a known risk).
 
 The 1.7 typed verbs (`/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept …`,
-`/ai-eos:verify reopen …`, `/ai-eos:verify unblock …`) still work in 1.8 as deprecated aliases, recorded the same way.
+`/ai-eos:verify reopen …`, `/ai-eos:verify unblock …`) are retired in 1.9: the hook records nothing and prints the
+`/ai-eos:decide …` line to type instead.
+
+Away from the terminal, decisions reach you through `notify` and can be answered from any session with the reply
+code, see [Unattended operation](#unattended-operation-19).
 
 ## The next feature
 
@@ -51,7 +55,8 @@ To build a second feature **while** the first is still running, do not re-analyz
 worktree runs its own workflow.
 
 `/ai-eos:status` shows where everything stands at any time; `aieos report timing` shows where the time went
-(`--tokens` adds tokens and cost); `aieos guard explain <command>` explains a permission decision. While a run is on,
+(`--tokens` adds tokens and cost); `aieos guard explain <command>` explains a permission decision (since 1.9 with the
+autopilot step: inside the envelope, never-list, a grant `G-NNN`, or the item it would park). While a run is on,
 the live view (pane and band, `/ai-eos-live`) shows the same without a command.
 
 ## The `aieos` CLI
@@ -61,6 +66,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
+| Added in 1.9 | `inbox --all-features [--json]` (open items of every worktree, `[auth] D-002 …`) · `guard explain` shows the autopilot step (`--json`: `autopilot: { valid, step, category, grant, would_park }`) · `tasks dispatch` refuses at `live.budget_usd` (`budget reached`) · `lock release <T> --reason speculative` · `report timing` shows speculative time saved and lost |
 | Added in 1.8 | `autopilot evaluate [--json]` (is the current plan inside the envelope, and why not) · `autopilot replan <TASK> --reason <text>` (spend one `auto_replan` of that task, or park it) · `autopilot propose [--json]` (derive the envelope from the analysis into `ai-eos.config.json → autopilot`; shows the diff) · `autopilot status [--json]` (valid, invalid with the reason, or absent) · `inbox [--json]` (open and answered decisions) · `plan check --submit` approves automatically inside a valid envelope or parks `D-NNN` · `report prompts [--json]` (prompts by tool, command and tag, with suggested allow rules) · `config install-settings --auto --apply-suggested` |
 | Added in 1.7 | `check affected [--task T \| --files a,b \| --since-pass] [--json]` · `check run <CHK> --files a,b` (scoped run) · `worktree new <name> [--base <ref>] [--json]` · `worktree list [--json]` · `worktree remove <name> [--force]` · `lock reserve <ID> --agent <type>` (ad-hoc reservation; `claim <ID>` binds it) |
 | Added in 1.6 | `analyze shards [--max N] [--json]` · `analyze merge [--kind survey\|requirements] [--json]` · `plan merge [--json]`; `report timing` adds Concurrency per stage; `review [pending] [--kind code\|security] [--json]` · `review mark <TASK...> [--kind code\|security] [--reviewer REVIEW-NNN]` (orchestrator only) · `review status [--kind …]`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`, `overdue`, `estimate_ms`; `plan check` reports parallelism and the estimate; `lock list` marks `OVERDUE` |
@@ -147,7 +153,8 @@ an unblock. `/ai-eos:go` ends every turn with one report listing the open items 
 
 | Typed | Effect |
 |---|---|
-| `/ai-eos:decide D-NNN <option> [D-NNN <option> …]` | answers inbox items with one of their `options[]`: `allow`/`deny` (a parked call), `approve`/`reject` (a plan), `reopen`/`leave` (recovery), `unblock`/`leave`, or free text (a question) |
+| `/ai-eos:decide D-NNN <option> [D-NNN <option> …]` | answers inbox items with one of their `options[]`: `allow`/`deny` (a parked call), `approve`/`reject` (a plan), `reopen`/`leave` (recovery), `unblock`/`leave`, `raise <usd>`/`stop` (a budget item, 1.9), or free text (a question) |
+| `/ai-eos:decide D-NNN <option> <CODE>` | the same answer with the reply code from a notification (1.9), typed in any session attached to the repository |
 | `/ai-eos:decide approve autopilot` | approves the current `autopilot` block |
 | `/ai-eos:decide approve plan` | approves the current plan (needed only without a valid policy, or instead of a parked plan item) |
 | `/ai-eos:decide approve release` | approves the prepared release |
@@ -161,6 +168,53 @@ an unblock. `/ai-eos:go` ends every turn with one report listing the open items 
 Claude Code allow rules for the read-only ones. `aieos config install-settings --auto --apply-suggested` writes those
 rules into your settings, only when you run it.
 
+## Unattended operation (1.9)
+
+### Notifications
+
+```json
+"notify": {
+  "channels": [
+    { "type": "command", "run": "ntfy publish my-topic" },
+    { "type": "webhook", "url_env": "AIEOS_WEBHOOK_URL" },
+    { "type": "desktop" }
+  ],
+  "on": ["decision", "blocked", "completed", "overdue", "budget"]
+}
+```
+
+- `command` (the portable default) gets the payload as JSON on stdin: pipe it to `ntfy`, `mail`, a chat CLI or a
+  phone app. `webhook` POSTs the JSON to the URL in the environment variable `url_env` names; the URL is a secret and
+  never goes in the config file.
+- The engine sends when an inbox item opens and when the workflow reaches BLOCKED or COMPLETED. Sends are
+  rate-limited and de-duplicated per item; a failing channel is logged and never blocks the run.
+
+### Answering remotely
+
+A decision notification carries a one-time reply code: `D-003 · reply code 7F2K`. Type
+`/ai-eos:decide D-003 allow 7F2K` in any Claude Code session attached to the repository, including a remote or mobile
+session. The code binds the answer to that notification and expires with it; a wrong or expired code is refused. It
+adds proof of intent, not authority: the answer is still typed input recorded by the prompt hook. Nothing hosts a web
+endpoint that accepts answers.
+
+### Spending cap
+
+`live.budget_usd` (USD per workflow; only a colour before 1.9) is enforced under autopilot. The engine reads the live
+view's `usage.json`:
+
+- at 80 %: a `budget` notification, and the band shows `$ 8.1 / 10`;
+- at 100 %: `tasks dispatch` returns nothing with the reason `budget reached`, running agents finish, and an inbox
+  item of kind `budget` waits: `/ai-eos:decide D-NNN raise 20` (new cap in USD) or `/ai-eos:decide D-NNN stop`.
+
+`plan check` warns when the cost estimate (token history per complexity, like the time estimate) exceeds the budget.
+`usage.json` exists only while Claude Code runs the live view module, so without usage data the cap only warns.
+
+### One inbox across worktrees
+
+`aieos inbox --all-features` reads the worktree registry and lists every feature's open items, marked
+`[auth] D-002 …`. `/ai-eos:status` in the main checkout shows them, and the band counts them (`🛎 3 (2 in auth)`).
+Answers stay per worktree: each item says which session answers it, and its reply code names the worktree.
+
 ## Parallel execution (1.6)
 
 These config keys in `engineering/ai-eos.config.json` decide how much runs at once and how long it may take:
@@ -168,7 +222,7 @@ These config keys in `engineering/ai-eos.config.json` decide how much runs at on
 | Key | Default | Effect |
 |---|---|---|
 | `max_parallel_agents` | `7` | Agent slots, including background reviewers (code and security, one each) |
-| `scheduling` | `"rolling"` | `rolling`: `tasks ready`/`dispatch` take ready tasks from **any** wave, highest critical-path rank first, skipping one whose `files_owned` overlap a running or already-picked task (listed in `blocked_by_overlap`). `waves`: only the first wave with a ready task, as in 1.5 |
+| `scheduling` | `"rolling"` | `rolling`: `tasks ready`/`dispatch` take ready tasks from **any** wave, highest critical-path rank first, skipping one whose `files_owned` overlap a running or already-picked task (listed in `blocked_by_overlap`). `waves`: only the first wave with a ready task, as in 1.5. `speculative` (1.9, opt-in): like `rolling`, and a task whose dependencies are all REPORTED (not yet VERIFIED) may start; if a dependency then fails verification, the dependent is stopped, its owned files restored and it is re-queued. Marked `⚡` in the live view; `report timing` shows time saved and lost |
 | `verification` | `"rolling"` | `rolling`: each task is verified as it reports, while others still run. `wave`: verify only when no lock is held, as in 1.5 |
 | `parallel_checks` | `"auto"` | Checks `check run-many` runs at once: `auto` = max(2, min(8, cpus − 1)); a number wins |
 | `estimates` | `{XS:5,S:10,M:20,L:35,XL:60}` | Minutes per complexity until 3 past samples exist; `verify_minutes` (default 2) is added per task |
@@ -386,6 +440,12 @@ The engine runs without Claude Code:
 node path/to/ai-eos/scripts/aieos.mjs check run CHK-NODE-UNIT --json
 node path/to/ai-eos/scripts/aieos.mjs gate --json      # exit 1 if any gate is unmet
 ```
+
+**Live proof (this repository, 1.9).** `.github/workflows/live-proof.yml` runs live scenario Q nightly and on
+`workflow_dispatch`, capped with `--max-budget-usd` (input, default `3`). Add the `ANTHROPIC_API_KEY` repository
+secret to enable it; without it the job is skipped with a notice. It uploads `results.md` and `Q-report.json`, opens
+an issue labelled `live-proof` when an assertion fails and comments on it again after the next pass. It costs money
+and depends on the model, so it never gates pull requests.
 
 ## The live view module
 

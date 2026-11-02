@@ -4,6 +4,54 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.9.0] - 2026-11-02
+
+Unattended runs need no one at the keyboard: decisions reach you outside the terminal and can be answered from any
+session, spending stops at a cap, one inbox covers every worktree, and a nightly live run in CI finds the next prompt.
+Plan: `engineering/v1.9-plan.md`.
+
+### Added
+- **Notifications** (`ai-eos.config.json → notify`): `channels` of type `command` (payload as JSON on stdin; pipe to
+  `ntfy`, `mail`, a chat CLI), `webhook` (POSTs JSON; the URL is read from the environment variable `url_env` names,
+  never from the file) or `desktop`; `on` selects `decision`, `blocked`, `completed`, `overdue`, `budget`. Sent by the
+  engine when an inbox item opens and when the workflow reaches BLOCKED or COMPLETED; rate-limited, de-duplicated per
+  item, and a failing channel is logged, never blocking.
+- **Remote answers:** a notification carries a one-time reply code (`D-003 · reply code 7F2K`). Typing
+  `/ai-eos:decide D-003 allow 7F2K` in any session attached to the repository (a remote or mobile Claude Code session
+  too) records it like a typed answer. The code binds the answer to that notification and expires with it; a wrong or
+  expired code is refused. No web endpoint accepts answers.
+- **Spending cap:** `live.budget_usd` is enforced under autopilot from the live view's `usage.json`. At 80 % a `budget`
+  notification and `$ 8.1 / 10` in the band; at 100 % `tasks dispatch` returns nothing (`budget reached`), running
+  agents finish, and an inbox item of kind `budget` offers `raise <usd>` or `stop`. `plan check` warns when the cost
+  estimate (token history per complexity) exceeds the budget. Without usage data the cap only warns.
+- `aieos inbox --all-features`: the open items of every registered worktree, marked `[auth] D-002 …`.
+  `/ai-eos:status` in the main checkout shows them; the band counts them (`🛎 3 (2 in auth)`). Each item says which
+  session answers it.
+- `aieos guard explain` shows the autopilot step after the base decision: inside the envelope (allow), never-list
+  (ask), one-shot or feature grant (`G-NNN`), or would park (the item it would open). `--json` adds
+  `autopilot: { valid, step, category, grant, would_park }`.
+- `scheduling: "speculative"` (opt-in): a task whose dependencies are all REPORTED may start before they are
+  VERIFIED. If one then fails verification, the dependent is stopped, its owned files are restored and it is
+  re-queued (`lock release --reason speculative`). The live view marks such tasks `⚡`; `report timing` shows the time
+  saved and lost. New fixture `tests/fixtures/node-chain` (8 tasks, 4-deep chain).
+- `.github/workflows/live-proof.yml`: scenario Q nightly and on `workflow_dispatch`, capped with `--max-budget-usd`
+  (default $3). Needs the `ANTHROPIC_API_KEY` repository secret (skipped with a notice without it). Uploads
+  `results.md` and `Q-report.json`; opens an issue labelled `live-proof` on a failed assertion. It does not gate pull
+  requests.
+- `.claude-plugin/icon.png` (512 × 512); the validator no longer warns `ICON_MISSING`.
+
+### Changed
+- One ask produces one prompt row: the Notification hook skips a prompt a guard line already logged for the same
+  tool and command within 10 s (guard lines are `source: 'guard'`), and `report prompts` de-duplicates old logs.
+- `lib/policy.mjs` is split into `lib/policy/paths.mjs`, `commands.mjs`, `git.mjs`, `aieos.mjs` (the aieos subcommand
+  tables) and `args.mjs`; `policy.mjs` re-exports the same names. A pure move: `tests/unit/policy-split.test.mjs`
+  replays 11,160 decisions against a snapshot taken before the split.
+
+### Removed
+- The 1.7 typed verbs (`/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept …`,
+  `/ai-eos:verify reopen …`, `/ai-eos:verify unblock …`): the prompt hook records nothing and prints the replacement
+  `/ai-eos:decide …` line.
+
 ## [1.8.1] - 2026-11-02
 
 Fixes and follow-ups from the first live autopilot proof run (`engineering/validation/evidence/live/run-7-1.8.0-Q-autopilot.md`).

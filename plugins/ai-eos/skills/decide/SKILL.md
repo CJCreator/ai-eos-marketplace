@@ -1,7 +1,7 @@
 ---
 name: decide
 description: AI-EOS human decisions in one command. Answers an inbox item (`D-NNN <option>`), approves the autopilot envelope, a plan or a release, accepts a finding's risk, reopens a recovery item or unblocks the workflow. The hook records each decision from the developer's typed command; this command only reports the result.
-argument-hint: "D-NNN <option> | approve autopilot|plan|release | accept F-NNN <reason> | reopen REC-NNN <reason> | unblock <STATE> <reason>"
+argument-hint: "D-NNN <option> [CODE] | approve autopilot|plan|release | accept F-NNN <reason> | reopen REC-NNN <reason> | unblock <STATE> <reason>"
 disable-model-invocation: true
 ---
 
@@ -21,6 +21,8 @@ there is no CLI path to one, and writing approval, inbox or recovery records is 
 | Typed | Records |
 |---|---|
 | `/ai-eos:decide D-NNN <option> [D-NNN <option> …]` | the answer to inbox item `D-NNN` (`allow`/`deny` for a parked call, `approve`/`reject` for a plan, `reopen`/`leave`, `unblock`/`leave`, free text for a question); it releases the parked work (a plan approval, a one-shot allow for the exact command or path, a question answer in `requirements.md`, a reopen or an unblock) |
+| `/ai-eos:decide D-NNN <option> <CODE>` | the same answer with the one-time reply code from a notification (`D-003 · reply code 7F2K`), typed in any session attached to the repository (remote and mobile too). A wrong or expired code is refused |
+| `/ai-eos:decide D-NNN raise <usd>` / `stop` | a `budget` item: raise the cap to `<usd>` and dispatch again, or stop the run (running agents have finished) |
 | `/ai-eos:decide D-NNN allow-similar` | offered on a parked call only when the item has a `similar` descriptor; a **feature-scoped grant** (`G-NNN` in `inbox.json → grants[]`) that also allows later calls of the same kind in this workflow, see below |
 | `/ai-eos:decide approve autopilot` | the autopilot policy approval, bound to the hash of the `autopilot` block in `engineering/ai-eos.config.json` |
 | `/ai-eos:decide approve plan` | the plan approval, bound to the plan's SHA-256 |
@@ -48,8 +50,11 @@ scope** for the rest of this feature:
   it: there is no CLI path.
 
 The 1.7 typed verbs (`/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept …`,
-`/ai-eos:verify reopen …`, `/ai-eos:verify unblock …`) are deprecated aliases for one release: the hook records them
-the same way.
+`/ai-eos:verify reopen …`, `/ai-eos:verify unblock …`) are retired since 1.9: the hook records nothing and prints the
+`/ai-eos:decide …` line that replaces them.
+
+An item from another worktree (listed by `AIEOS inbox --all-features`) is answered in a session of that worktree:
+the item says which one.
 
 ## Steps
 
@@ -62,7 +67,8 @@ the same way.
    - `reopen REC-NNN` or `unblock <STATE>` → `AIEOS state get` and `AIEOS recovery list`.
    - Anything else (no argument, an unknown verb) → `AIEOS inbox` and `AIEOS autopilot status`, then show the grammar
      above. Nothing was recorded.
-2. If it was refused, say why (from the output) and what would make it valid, for example a plan that changed after
+2. If it was refused, say why (from the output) and what would make it valid, for example a reply code that is wrong
+   or expired (use the latest notification's code, or answer without one in this session), a plan that changed after
    it was parked (`/ai-eos:go` re-submits it), an envelope edited after the proposal (`/ai-eos:setup --checks-only`
    re-proposes it), or an option that is not one of the item's `options[]`.
 3. Next step, one line:

@@ -17,8 +17,8 @@ Arguments: `$ARGUMENTS`
 ## Approvals
 
 The developer approves a plan by typing `/ai-eos:decide approve plan` (or answers a parked plan's inbox item,
-`/ai-eos:decide D-NNN <option>`). The prompt hook records it; `/ai-eos:decide` reports it. The 1.7 typed `/ai-eos:plan approve` is a deprecated
-alias the hook still records the same way; if you see it, run `AIEOS approval status plan`, report it verbatim and
+`/ai-eos:decide D-NNN <option>`). The prompt hook records it; `/ai-eos:decide` reports it. The 1.7 typed `/ai-eos:plan approve` is retired
+since 1.9: the hook records nothing and prints `/ai-eos:decide approve plan`; if you see it, run `AIEOS approval status plan`, report it verbatim and
 stop. Never try to record, repeat, simulate or work around an approval yourself.
 
 ## If the first argument is `status`

@@ -45,6 +45,18 @@ test('manifests: plugin and marketplace agree on name and version', () => {
   assert.match(changelog, new RegExp(`## \\[?${plugin.version.replace(/\./g, '\\.')}`), 'CHANGELOG has an entry for the current version');
 });
 
+test('icon: .claude-plugin/icon.png is a square PNG of 512-2048 px under 2 MB (validator ICON_MISSING)', () => {
+  const file = path.join(PLUGIN, '.claude-plugin', 'icon.png');
+  const png = fs.readFileSync(file);
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'PNG signature');
+  assert.equal(png.subarray(12, 16).toString('ascii'), 'IHDR');
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  assert.equal(width, height, 'square');
+  assert.ok(width >= 512 && width <= 2048, `512-2048 px (got ${width})`);
+  assert.ok(png.length < 2 * 1024 * 1024, 'under 2 MB');
+});
+
 test('hooks module: hooks.json names register.tsx, types are self-contained, contract exists', () => {
   const hooks = JSON.parse(readText(PLUGIN, 'hooks', 'hooks.json'));
   assert.deepEqual(hooks.modules, ['./register.tsx'], 'hooks.json names the live view module next to the command hooks');
@@ -145,7 +157,7 @@ test('skills: 12 procedures with all required sections, 6 internal stages, 5 hum
   }
 });
 
-test('prompt hook: /ai-eos:decide and the deprecated typed verbs reach UserPromptExpansion, nothing else', () => {
+test('prompt hook: /ai-eos:decide and the retired typed verbs (answered with their replacement) reach UserPromptExpansion, nothing else', () => {
   const hooks = JSON.parse(readText(PLUGIN, 'hooks', 'hooks.json'));
   const entries = hooks.hooks.UserPromptExpansion;
   assert.equal(entries.length, 1);

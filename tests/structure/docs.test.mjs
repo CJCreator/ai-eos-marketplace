@@ -69,6 +69,25 @@ test('CHANGELOG top entry is the plugin version and the live view is documented'
   }
 });
 
+test('1.9 unattended operation is documented: notify, reply codes, budget, all-features inbox, speculative, live proof', () => {
+  const read = (...p) => fs.readFileSync(path.join(PLUGIN, ...p), 'utf8');
+  const guide = read('docs', 'developer-guide.md');
+  assert.match(guide, /^## Unattended operation \(1\.9\)/m);
+  for (const s of ['url_env', '"on": ["decision", "blocked", "completed", "overdue", "budget"]', '/ai-eos:decide D-003 allow 7F2K', 'budget reached', 'raise 20', 'inbox --all-features', '`speculative`', 'ANTHROPIC_API_KEY']) {
+    assert.ok(guide.includes(s), `developer guide documents ${s}`);
+  }
+  const governance = read('docs', 'governance.md');
+  assert.match(governance, /^## Notifications and remote answers \(1\.9\)/m);
+  assert.match(governance, /^## Budget \(1\.9\)/m);
+  assert.match(read('skills', 'decide', 'SKILL.md'), /<option> <CODE>/);
+  assert.match(read('skills', 'decide', 'SKILL.md'), /raise <usd>/);
+  assert.match(read('skills', 'status', 'SKILL.md'), /inbox --all-features/);
+  assert.match(read('skills', 'go', 'SKILL.md'), /budget reached/);
+  for (const name of ['decide', 'plan', 'release', 'review', 'verify']) {
+    assert.ok(!/deprecated alias/.test(read('skills', name, 'SKILL.md')), `${name}: the 1.7 verbs are retired, not aliases`);
+  }
+});
+
 test('documented CLI commands exist in the engine', () => {
   const help = fs.readFileSync(path.join(PLUGIN, 'scripts', 'lib', 'cli.mjs'), 'utf8');
   const guide = fs.readFileSync(path.join(PLUGIN, 'docs', 'developer-guide.md'), 'utf8');

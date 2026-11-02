@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
-import { siblingWorktreeOf } from '../../plugins/ai-eos/scripts/lib/worktree.mjs';
+import { realAbs, siblingWorktreeOf } from '../../plugins/ai-eos/scripts/lib/worktree.mjs';
 import { aieos, cleanup, decisionOf, hook, tempDir } from '../helpers/env.mjs';
 
 const dirs = [];
@@ -82,7 +82,7 @@ test('WT-1: new creates the checkout, a fresh workflow and the registry entry; l
   const wt = r.json.path;
   assert.equal(r.json.branch, 'ai-eos/auth');
   assert.equal(path.basename(wt), 'my repo-aieos-auth');
-  assert.equal(path.dirname(wt), path.dirname(root).replace(/\\/g, '/'));
+  assert.equal(realAbs(path.dirname(wt)), realAbs(path.dirname(root)));
   assert.match(r.json.workflow_id, /^WF-\d{8}-auth-[a-z0-9]+$/);
   assert.match(r.json.start, /my repo-aieos-auth/);
   assert.equal(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD').out, 'ai-eos/auth');
@@ -92,7 +92,7 @@ test('WT-1: new creates the checkout, a fresh workflow and the registry entry; l
   // The registry and the pointer stay out of git.
   assert.equal(git(root, 'status', '--porcelain', '--', 'engineering/.ai-eos/worktrees.json').out, '');
   assert.equal(git(wt, 'check-ignore', 'engineering/.ai-eos/worktree.json').ok, true);
-  assert.equal(readJson(path.join(wt, 'engineering', '.ai-eos', 'worktree.json')).main_root, root.replace(/\\/g, '/'));
+  assert.equal(realAbs(readJson(path.join(wt, 'engineering', '.ai-eos', 'worktree.json')).main_root), realAbs(root));
 
   const again = aieos(root, ['worktree', 'new', 'auth']);
   assert.equal(again.code, 1);
@@ -235,10 +235,12 @@ test('WT-2: a base without a committed workspace: the archived branch leaves no 
 test('WT-3: siblingWorktreeOf names the registered sibling checkout holding a path, never the own one', () => {
   const root = repo();
   const wt = aieos(root, ['worktree', 'new', 'auth', '--json']).json.path;
-  assert.deepEqual(siblingWorktreeOf(root, `${wt}/src/x.js`), { name: 'auth', path: wt });
+  assert.equal(siblingWorktreeOf(root, `${wt}/src/x.js`)?.name, 'auth');
+  assert.equal(realAbs(siblingWorktreeOf(root, `${wt}/src/x.js`).path), realAbs(wt));
   assert.equal(siblingWorktreeOf(root, `${root}/src/x.js`), null);
   assert.equal(siblingWorktreeOf(root, path.join(path.dirname(root), 'elsewhere', 'x.js')), null);
-  assert.deepEqual(siblingWorktreeOf(wt, `${root}/README.md`), { name: 'main', path: root.replace(/\\/g, '/') });
+  assert.equal(siblingWorktreeOf(wt, `${root}/README.md`)?.name, 'main');
+  assert.equal(realAbs(siblingWorktreeOf(wt, `${root}/README.md`).path), realAbs(root));
   assert.equal(siblingWorktreeOf(wt, `${wt}/README.md`), null);
 });
 

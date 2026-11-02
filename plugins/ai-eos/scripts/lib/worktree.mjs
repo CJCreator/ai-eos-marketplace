@@ -367,13 +367,36 @@ export function restoreBaseWorkspace(root) {
  */
 export function siblingWorktreeOf(root, absPath) {
   if (relToRoot(absPath, root) !== null) return null;
+  // Compare real paths: git records resolved paths (macOS /var is /private/var), while a tool call or the
+  // session's cwd may name the same directory through a symlink.
+  const realRoot = realAbs(root);
+  const realTarget = realAbs(absPath);
+  if (relToRoot(realTarget, realRoot) !== null) return null;
   const pointer = readPointer(root);
   const mainRoot = pointer ? normalizeAbs(pointer.main_root) : normalizeAbs(root);
   const candidates = loadRegistry(mainRoot).worktrees.map((w) => ({ name: w.name, path: w.path }));
   if (pointer) candidates.push({ name: 'main', path: mainRoot });
   for (const c of candidates) {
-    if (samePath(c.path, root)) continue;
-    if (relToRoot(absPath, c.path) !== null) return c;
+    const real = realAbs(c.path);
+    if (samePath(c.path, root) || samePath(real, realRoot)) continue;
+    if (relToRoot(absPath, c.path) !== null || relToRoot(realTarget, real) !== null) return c;
   }
   return null;
+}
+
+/** The real path of `p`, resolving symlinks through its nearest existing ancestor (the file itself may not exist yet). */
+export function realAbs(p) {
+  let cur = normalizeAbs(p);
+  const rest = [];
+  for (;;) {
+    try {
+      const real = normalizeAbs(fs.realpathSync.native(cur));
+      return rest.length ? `${real}/${rest.reverse().join('/')}` : real;
+    } catch {
+      const parent = normalizeAbs(path.dirname(cur));
+      if (parent === cur) return normalizeAbs(p);
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
 }

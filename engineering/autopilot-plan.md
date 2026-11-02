@@ -1,167 +1,137 @@
-# AI-EOS 1.8.0: autopilot, one approval up front and the rest runs unattended
+# AI-EOS 1.8.0: five commands, setup learns the repository, and autopilot runs the rest
 
-Status: PLANNED (not implemented). Built on 1.7.0.
+Status: IN PROGRESS. Built on 1.7.0.
 
 ## Goal
 
-For a typical feature, the developer does three things: types `/ai-eos:go <request>`, approves once, and reads the
-result. Everything inside a pre-approved envelope runs without prompts. A decision that is genuinely the
-developer's goes to a **decision inbox**: it parks only the work that depends on it, and everything else carries
-on.
+Fewer commands, fewer approvals.
 
-Target per feature:
+- The first step, `/ai-eos:setup`, analyses the whole repository once. From that analysis it derives the checks
+  (with `paths`/`scoped_command`) and the **autopilot envelope**: which areas a plan may touch, which are off
+  limits, the dependency ecosystems, and plan size and time limits. The developer approves that envelope once.
+- From then on, every feature is `/ai-eos:go <request>`. A plan inside the envelope is approved automatically, and
+  the run never stops for prompts.
+- What genuinely needs the developer waits in one inbox, answered with `/ai-eos:decide`. Unrelated work keeps
+  running meanwhile.
 
-| | Today (1.7.0) | Autopilot |
-|---|---|---|
-| Commands typed | `/ai-eos:analyze`, `/ai-eos:plan`, `/ai-eos:plan approve`, `/ai-eos:ship` (4) | `/ai-eos:go <request>` (1) |
-| Approvals | plan approval every feature, plus each `ask` prompt | 0 inside the envelope (one-time policy approval per repository); 1 plan approval only when a plan leaves the envelope |
-| Questions | up to 4 per round during analysis | none; defaults are recorded and answered later in the inbox |
-| Interruptions mid-run | every prompt stops the session | none; parked decisions arrive in one batch |
-| Release / deploy | human | **human (unchanged)** |
+## The command surface: 8 commands + 5 typed verbs → 5 commands
 
-## Inventory: every point where a human is needed today
+| 1.7.0 | 1.8.0 |
+|---|---|
+| `/ai-eos:analyze`, `/ai-eos:plan`, `/ai-eos:run`, `/ai-eos:review`, `/ai-eos:verify`, `/ai-eos:ship` | **`/ai-eos:go <request>`** (also resumes the current feature when called bare; `--worktree <name>` runs the feature in its own worktree) |
+| (none, first analyze did it implicitly) | **`/ai-eos:setup`** (deep repository analysis, checks, envelope; re-run to refresh after big changes) |
+| `/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept F-NNN`, `/ai-eos:verify reopen REC-NNN`, `/ai-eos:verify unblock STATE` | **`/ai-eos:decide …`**: every human decision: `D-NNN <option>` (inbox), `approve autopilot|plan|release`, `accept F-NNN <reason>`, `reopen REC-NNN <reason>`, `unblock <STATE> <reason>` |
+| `/ai-eos:status` | **`/ai-eos:status`** (adds the inbox and the envelope) |
+| `/ai-eos:release` | **`/ai-eos:release [version] \| deploy \| verify-deploy`** (its approval moves to `/ai-eos:decide approve release`) |
 
-| # | Touchpoint | Where | Autopilot treatment |
-|---|---|---|---|
-| H1 | `/ai-eos:plan approve` | prompt-expansion hook (typed, hash-bound) | engine auto-approves a plan **inside the envelope** under the signed policy; outside it, a human approval is still required |
-| H2 | Analysis questions (≤ 4 per round, AskUserQuestion) | analyze skill | recommended defaults recorded; "blocking" categories go to the inbox, the rest are never asked |
-| H3 | Re-analysis / re-plan confirmation mid-run | analyze, plan skills | inside the envelope: automatic; otherwise inbox |
-| H4 | Guard `ask` prompts (64 sites in policy.mjs) | guard hooks | by **tag**: allowed categories pass under the policy; never-list asks stay; the rest go to the inbox (the call is denied with "parked as D-NNN", and the agent continues with other work) |
-| H5 | Claude Code's own permission prompts (tools the guard does not decide) | Claude Code | `install-settings --auto` plus a prompt audit (`aieos report prompts`) that proposes allow rules from `prompts.jsonl` |
-| H6 | Recovery BLOCKED after 3 attempts → `/ai-eos:verify reopen` | recovery engine | the policy pre-authorizes N automatic reopens with a stronger model, or one automatic re-plan that splits the task; after that, inbox |
-| H7 | `/ai-eos:verify unblock` | prompt hook | inbox only (never automatic) |
-| H8 | Confirmed blocker finding that is a false positive → `/ai-eos:review accept` | review | **never automatic**; inbox |
-| H9 | Agent reports `blocked`, overdue twice, needs files outside every task | run/ship | inside the envelope: automatic re-plan; otherwise inbox |
-| H10 | Commit at the end | `commit_on_ship` | on under autopilot (local commit on the feature branch or worktree branch; never push) |
-| H11 | `/ai-eos:release approve`, deploy confirmation | release | **unchanged; human** |
+- The six stage skills stay as **internal procedures**: `user-invocable: false`, loadable by the model, so `go`
+  runs them. They keep their content.
+- The old typed verbs (`/ai-eos:plan approve` …) keep working for one release as deprecated aliases, recorded the
+  same way. They are no longer advertised.
 
-## Design
+## Setup: learn the repository once (`/ai-eos:setup`)
 
-### A1 The autopilot policy (one human approval per repository, hash-bound)
+1. Run `aieos init`, then `aieos detect`, then `aieos analyze shards`. The repository analysts, one per shard, and
+   the architecture analyst all go out in one message, each with its ID reserved. Then `analyze merge`.
+2. Register the checks from detection and the survey with `check add … --paths … --scoped-command …`, then run the
+   baselines once. Pre-existing failures are recorded, not hidden.
+3. **`aieos autopilot propose [--json]`** derives the envelope from the analysis and writes it to
+   `ai-eos.config.json → autopilot`, under `proposed_from: <analysis sha>`:
+   - `allowed_paths`: the source and test modules the survey and shards found, such as `src/**` or `tests/**`.
+   - `forbidden_paths`: CI and infra (`.github/**`, `infra/**`, `deploy/**`, `terraform/**`, `k8s/**`,
+     `Dockerfile*`), migrations, lockfiles that are only edited through the package manager, vendored code and
+     generated code.
+   - `p2`: `dependency_add` allowed only for the detected ecosystems, with a `dependency_allowlist` of name
+     patterns that starts empty. Anything else is parked.
+   - `max_tasks` and `max_estimate_minutes`, scaled to repository size from the shard file counts; for example
+     12 tasks and 180 minutes for a small repository, 25 tasks and 360 minutes for a large one.
+   - `recovery: { auto_reopen: 1, auto_replan: 1 }`, `commit: true`, `questions.ask: ["security", "data_loss",
+     "scope_conflict"]`.
+   - `summary`: one line per rule, saying why it is there and citing the evidence (the file or survey section).
+4. Show the developer the envelope summary and stop with:
+   > Review the autopilot envelope in `engineering/ai-eos.config.json` (summary above). To approve it, type
+   > **`/ai-eos:decide approve autopilot`**.
+5. `setup` is idempotent. Re-running it refreshes the survey (refresh mode), re-proposes the envelope and shows the
+   diff. Any change to the `autopilot` block voids its approval.
 
-`engineering/ai-eos.config.json` gains an `autopilot` block. The developer approves it once by typing
-`/ai-eos:autopilot approve`, which the hook records like the plan approval, bound to the policy's sha256. Editing the
-block invalidates that approval, so the model cannot widen its own envelope.
+## Autopilot engine
 
-```json
-"autopilot": {
-  "enabled": true,
-  "plan": {
-    "max_tasks": 20,
-    "max_estimate_minutes": 240,
-    "allowed_paths": ["src/**", "tests/**", "docs/**"],
-    "forbidden_paths": ["infra/**", "migrations/**"],
-    "allow_p2": ["dependency_add"],
-    "allow_deletions": "owned"
-  },
-  "permissions": { "allow_tags": ["off_plan_within_allowed_paths", "removal_owned", "p2_dependency_add"],
-                   "dependency_allowlist": ["^@types/", "^eslint-"] },
-  "questions": { "ask": ["security", "data_loss", "scope_conflict"] },
-  "recovery": { "auto_reopen": 1, "auto_replan": 1 },
-  "commit": true,
-  "notify": true
-}
-```
+- **The policy approval** is hash-bound to the canonical JSON of `config.autopilot` (excluding `proposed_from` and
+  `summary`). It is recorded only by the prompt hook on a typed `/ai-eos:decide approve autopilot`. Status:
+  `aieos autopilot status`, which reports valid, invalid with the reason, or absent.
+- **Envelope check** (`lib/autopilot.mjs → evaluatePlan(plan, config, estimate)`) returns `{ inside, reasons[] }`.
+  A plan is inside when all of these hold:
+  - its task count and rolling estimate are within the limits;
+  - every `files_owned` glob is inside `allowed_paths` and none overlaps `forbidden_paths`;
+  - its P2 kinds are allowed, its deletions are only of owned files, and it touches no governance files;
+  - it has no open blocking-category questions.
+- **Auto-approval:** `plan check --submit`, with a valid policy and a plan inside the envelope, records a plan
+  approval with source `autopilot` (hash-bound to the plan like a human one) and moves to READY. Outside the
+  envelope it parks inbox item `D-NNN` (kind `plan`) with the reasons.
+- **Guard asks by category:** every `ask` in `policy.mjs` carries a tag. Under a valid policy:
+  - tags inside the envelope (`off_plan` inside `allowed_paths`, `removal` of owned files,
+    `p2:dependency_add` matching the allowlist and an allowed ecosystem) become **allow**;
+  - **never-list** tags keep today's behaviour;
+  - any other tag becomes **park**: the call is denied with "parked as D-NNN: <reason>", the item goes to the
+    inbox, and a subagent reports `blocked` with that ID.
+- **The never-list** is hard-coded: secrets, engine records and policy files, governance files, git push, history
+  rewrites, deploy, release approval, risk acceptance, unblock, writes outside the project or into sibling
+  worktrees, and unresolvable targets.
+- **Recovery:** at the attempt limit, the engine gives `auto_reopen` new budgets, using the strongest model and
+  recorded as `autopilot`. Then `auto_replan`, where the orchestrator re-plans only that task: split or narrow it,
+  then re-submit through the envelope. After that the item is BLOCKED and parked.
+- **Inbox:** `engineering/.ai-eos/inbox.json`, `aieos inbox [--json]`. Each item is
+  `{ id, kind, summary, detail, options[], recommended, blocks[], created_at, status, answer }`.
+  - The scheduler (`selectDispatchable`) skips tasks blocked by open items. Other tasks run.
+  - An answered item releases its work: a plan approval, a one-shot allow for the exact command or path, a
+    question answer written to `requirements.md`, a reopen, or an unblock.
+- **Disabled or absent policy:** behaviour is exactly 1.7.0. The prompt asks stay, and the human approves the plan
+  with `/ai-eos:decide approve plan`.
 
-**The never-list** is hard-coded and cannot be configured: secrets, engine records and policy files, git push,
-history rewrites, production deploy, release approval, risk acceptance of blockers, `unblock`, governance-file
-changes, writes outside the project or into sibling worktrees, and anything the guard cannot resolve.
+## `/ai-eos:go <request>`
 
-### A2 Plan auto-approval inside the envelope (engine)
+1. No workspace, or no autopilot policy:
+   - If there is no workspace, run setup first.
+   - If the policy is not approved, still run the feature, but every approval goes to the inbox. The run reports
+     the single `/ai-eos:decide approve autopilot` that would make future runs unattended.
+2. Analyze the request with `--no-questions`. Blocking-category questions are parked, and defaults are recorded.
+3. Plan. Large plans fan out to task-planners. Then `plan check --submit`, which auto-approves inside the envelope.
+4. Ship: run, incremental review, verify, gate, then commit (`autopilot.commit`), never push.
+5. End with one report: what is done (evidence), what is parked (`D-NNN` with recommended options), and the exact
+   `/ai-eos:decide …` line that unblocks it. A bare `/ai-eos:go` resumes.
 
-- `plan check --submit` with a valid autopilot approval evaluates the envelope:
-  - task count, rolling estimate, and every task's `files_owned` inside `allowed_paths` and outside
-    `forbidden_paths`;
-  - P2 kinds only from `allow_p2`, deletions only as allowed, no governance files;
-  - no unresolved `requirements.md` open questions in a blocking category.
-- Inside the envelope, the engine records an approval with source `autopilot AP-NNN` (hash-bound to the plan, the
-  same as a human approval) and moves to READY.
-- Outside it, the workflow stays in AWAITING_APPROVAL with the **reasons** listed. The run does not stop silently:
-  the plan becomes inbox item D-NNN.
-- `approval status plan` shows which kind of approval it was. Audit trail: approvals.jsonl, events and the live
-  view.
+## Prompts that still happen
 
-### A3 Guard asks by category (engine)
+`aieos report prompts` groups `prompts.jsonl` by tool, command and tag, and suggests Claude Code allow rules for the
+read-only ones. `aieos config install-settings --auto --apply-suggested` writes them, and only when the developer
+runs it.
 
-- Every `ask` in policy.mjs gets a stable tag. Some exist today (`off_plan`, `p2`, `governance`, `replan`,
-  `removal`), and the untagged ones get tags such as `git_history`, `git_push`, `modified_script`, `unresolved`,
-  `symlink`, `network_path`, `permissions`, `deploy`, `secret_file`.
-- Under a valid autopilot approval:
-  - an ask whose tag and detail fall inside `permissions.allow_tags` becomes **allow**;
-  - a never-list tag stays **ask** for the main session and **deny** for subagents;
-  - any other ask becomes a **parked decision**: the hook denies the call with "parked as D-NNN: <reason>", writes
-    the item to the inbox, and the agent continues with other work. A subagent that cannot proceed without it
-    reports `blocked` with that ID.
+## Live view
 
-### A4 Decision inbox (engine + hook + skill)
+The band shows `🛎 2 decisions` while inbox items are open. The pane lists the items with their recommended option,
+and the status line shows `autopilot ✓` (policy valid) or `autopilot ✗` (approval needed).
 
-- `engineering/.ai-eos/inbox.json` holds items
-  `{ id: 'D-NNN', kind: 'plan'|'permission'|'question'|'finding'|'recovery'|'replan', summary, detail, options,
-  recommended, blocks: [task_ids], created_at, status }`.
-- `aieos inbox [--json]` lists them. The developer answers with `/ai-eos:decide D-001 <option> [D-002 <option> …]`:
-  typed, recorded by the prompt hook, never by the model.
-- An answered item releases what it parked:
-  - for a plan item, the approval is recorded;
-  - for a permission item, a **one-shot** allow for that exact command or path;
-  - for a question, the answer is written to `requirements.md`;
-  - for recovery, a reopen.
-- The scheduler skips tasks blocked by open inbox items and keeps everything else running.
-- Notification: a desktop or push notification and the live view band (`🛎 2 decisions waiting`) fire when an item
-  opens. The live view lists items with their recommended option.
-
-### A5 `/ai-eos:go <request>` (skill)
-
-1. Run analyze with `--no-questions` under autopilot, so blocking-category questions go to the inbox.
-2. Plan, then `plan check --submit`, which auto-approves inside the envelope.
-3. Ship: run, review, verify, then commit.
-4. Report.
-
-At every stage it continues past parked items. It ends with one summary: what is done, what is parked (D-NNN with
-recommended options), and the single `/ai-eos:decide …` line that would unblock it all. Typed again after
-decisions, `/ai-eos:go` resumes where it stopped.
-
-### A6 Fewer native prompts (tooling)
-
-- `aieos report prompts` reads `prompts.jsonl` and groups the prompts that still occurred by tool, command and
-  tag. It proposes `allow` rules for the read-only ones, the same way the existing `install-settings` template
-  does. Nothing is applied automatically; `install-settings --auto --apply-suggested` writes them after the
-  developer confirms.
-- The live run report prints the prompt count per stage, so a regression is visible.
-
-### A7 Recovery without stopping (engine)
-
-- `recovery.auto_reopen: N`: when an item hits its attempt limit, the engine reopens it once with a fresh budget
-  and the strongest model, recorded as `autopilot`, instead of BLOCKED.
-- `recovery.auto_replan: 1`: still failing, the orchestrator may re-plan only that task, by splitting or
-  narrowing it inside the envelope. The plan is re-approved by A2, or parked when it leaves the envelope.
-- After that the item is BLOCKED and parked in the inbox. Other tasks keep running.
-
-## Safety invariants (tests must prove each)
-
-- The model can never record, widen or simulate an approval. The autopilot approval, `/ai-eos:decide` and plan
-  approvals outside the envelope are typed by the human and recorded by the prompt hook. The policy is
-  hash-bound, and editing it voids it.
-- Never-list operations are never auto-allowed, whatever the config says.
-- Every automatic decision is recorded with source `autopilot`, in approvals, events and the completion report.
-- `autopilot.enabled: false`, or no valid approval, gives exactly the 1.7.0 behaviour.
-
-## Work split (when implemented)
+## Work split
 
 | Agent | Owns |
 |---|---|
-| R policy + auto-approval | `lib/autopilot.mjs` (new: envelope evaluation, never-list), `lib/preconditions.mjs`/`approvals.mjs` (autopilot approval source), `cmd/plan.mjs` (`--submit` path), config defaults and schema, prompt hook (`/ai-eos:autopilot approve`), tests |
-| S guard categories + inbox | `lib/policy.mjs` (tag every ask, apply the policy), `lib/inbox.mjs` + `cmd/inbox.mjs` (new), guard hooks (park and deny), prompt hook (`/ai-eos:decide`), scheduler skip of parked tasks (`lib/schedule.mjs`), tests |
-| T recovery + prompts report | `lib/recovery.mjs` (auto reopen), `lib/timing.mjs`/`cmd/report.mjs` (`report prompts`), `cmd/config.mjs` (`install-settings --apply-suggested`), tests |
-| U skills, docs, live view | new `skills/go/SKILL.md`, analyze/plan/run/ship/verify/review/status under autopilot, the inbox in the live view (band + pane), docs (governance.md: the envelope and the never-list), CHANGELOG 1.8.0 |
+| R autopilot engine | `lib/autopilot.mjs` (new: canonical hash, propose, evaluatePlan, never-list, auto reopen/replan helpers), `cmd/autopilot.mjs` (new: `propose`, `status`), `lib/approvals.mjs`, `lib/preconditions.mjs`, `cmd/plan.mjs` (`--submit` auto-approval), `lib/recovery.mjs` (auto reopen), `lib/config.mjs`, `schemas/config.schema.json`, `schemas/approval.schema.json`, `templates/ai-eos.config.json`, `tests/unit/autopilot.test.mjs` |
+| S guards, inbox, decide | `lib/policy.mjs` (tag every ask; apply allow/park), `lib/guardctx.mjs`, `lib/inbox.mjs` + `cmd/inbox.mjs` (new), `hooks/scripts/guard-*.mjs` (park and deny), `hooks/scripts/prompt-expansion.mjs` (`/ai-eos:decide` with every verb, plus deprecated aliases), `hooks/hooks.json` (matcher), `lib/schedule.mjs` (skip parked), `lib/cli.mjs` (register `autopilot` and `inbox`), `tests/unit/inbox.test.mjs` |
+| U commands and docs | `skills/**` (new `setup`, `go`, `decide`; stage skills turned internal; status and release updated), `agents/**`, `docs/**`, READMEs, `CHANGELOG.md` 1.8.0, versions and the template pin, `tests/structure/**` |
+| V live view and prompts report | `hooks/live/**`, `types/index.d.ts`, `hooks/register.tsx`, `lib/timing.mjs` (`report prompts`), `cmd/report.mjs`, `cmd/config.mjs` (`--apply-suggested`), `tests/unit/prompts-report.test.mjs` |
 
 ## Acceptance
 
-- AP-1: a plan inside the envelope is approved automatically, and one outside it parks D-NNN with reasons.
-- AP-2: editing the autopilot block voids its approval.
-- AP-3: allowed-tag asks pass; never-list asks never do; other asks park and deny.
-- AP-4: `/ai-eos:decide` releases parked work.
-- AP-5: the scheduler keeps unblocked tasks running.
-- AP-6: auto reopen and auto re-plan stop after their budget and park.
-- AP-7: a scripted `/ai-eos:go` on fixture P completes with zero prompts and one approval (the policy) in a live
-  run.
-- AP-8: autopilot disabled gives 1.7.0 behaviour (the full existing suite passes unchanged).
+- AP-1: `autopilot propose` derives `allowed_paths` and `forbidden_paths`, the limits and the summary from a
+  fixture repository's analysis. It is idempotent and shows a diff.
+- AP-2: `/ai-eos:decide approve autopilot` records a hash-bound approval, and editing the block voids it. The
+  model cannot record one: there is no CLI path to it, and the prompt hook only acts on typed input.
+- AP-3: a plan inside the envelope is auto-approved with source `autopilot`. Outside it, `D-NNN` is parked with
+  reasons. Without a valid policy, behaviour is 1.7.0.
+- AP-4: asks inside the envelope are allowed, never-list asks are unchanged, and other asks park and deny.
+- AP-5: `/ai-eos:decide D-NNN <option>` releases parked work, and the scheduler keeps unblocked tasks running.
+- AP-6: auto reopen and auto re-plan stop at their budgets and then park.
+- AP-7: the slash menu shows exactly setup, go, decide, status and release, and the old typed verbs still work as
+  aliases.
+- AP-8: the full suite passes, tsc is clean, strict validation passes, `claude plugin test` passes, and CI is green
+  on all platforms.

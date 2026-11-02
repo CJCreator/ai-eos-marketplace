@@ -8,7 +8,7 @@
 | 2 | Answer questions | Updates `requirements.md`; state → `PLANNING` |
 | 3 | `/ai-eos:plan` | Writes `tasks.json` + `plan.md`, registers project-wide checks, runs baselines, validates with `aieos plan check`; state → `AWAITING_APPROVAL` |
 | 4 | Read `engineering/plan.md`, then type `/ai-eos:plan approve` | Hook records approval bound to the plan hash; state → `READY` |
-| 5 | `/ai-eos:run` | Dispatches independent tasks in parallel, reviews diffs, runs task checks, verifies tasks; state → `VERIFYING` |
+| 5 | `/ai-eos:run` | Dispatches ready tasks in parallel, critical path first; verifies each as it reports and refills the free slot; reviews verified tasks in the background; state → `VERIFYING` |
 | 6 | `/ai-eos:verify` | Runs every mandatory check, recovers failures (≤ 3 attempts), evaluates the gate → `COMPLETED` |
 | 7 | `/ai-eos:review` | Code, security (and architecture) review of the diff; findings in `review-report.md` |
 | 8 | `/ai-eos:release 1.4.0` | Release notes, checklist, rollback plan; release → `AWAITING_APPROVAL` |
@@ -49,6 +49,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
+| Added in 1.6 | `review [pending] [--json]` · `review mark <TASK...> [--reviewer REVIEW-NNN]` (orchestrator only) · `review status`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`; `plan check` reports parallelism |
 | Added in 1.1–1.5 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing [--tokens]`, `archive`, `guard explain`, `lock release --stale`, `plan amend`, `events [tail\|list]` |
 | Workspace | `init` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
 | Analysis | `detect` · `trace` · `scan secrets [--fail-on-findings]` |
@@ -62,10 +63,53 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 Built-in checks can be written as `aieos <args>` in shared config (for example `aieos scan secrets --fail-on-findings`).
 They resolve to each developer's installed copy at run time.
 
+## Parallel execution (1.6)
+
+Three config keys in `engineering/ai-eos.config.json` decide how much runs at once:
+
+| Key | Default | Effect |
+|---|---|---|
+| `max_parallel_agents` | `7` | Agent slots, including a background reviewer |
+| `scheduling` | `"rolling"` | `rolling`: `tasks ready`/`dispatch` take ready tasks from **any** wave, highest critical-path rank first, skipping one whose `files_owned` overlap a running or already-picked task (listed in `blocked_by_overlap`). `waves`: only the first wave with a ready task, as in 1.5 |
+| `verification` | `"rolling"` | `rolling`: each task is verified as it reports, while others still run. `wave`: verify only when no lock is held, as in 1.5 |
+
+**Critical path.** A task's rank is its complexity weight (XS 1, S 2, M 3, L 5, XL 8) plus the heaviest chain of
+tasks that depend on it. `tasks dispatch --json` returns `rank` and `critical` per dispatch; the `dispatch` event
+carries both and `scheduling`. `plan check` prints one parallelism line (tasks, waves, max width, critical path
+length, speedup = total weight / critical length; `parallelism` in `--json`) and warns about each pair of tasks
+serialized by an ownership overlap, naming the globs.
+
+**Rolling verification.** A check run records `concurrent_tasks`, the tasks holding a lock when it started. When
+there are any, the evidence also stores `scoped_fingerprint`, the tree fingerprint with their `files_owned` left
+out (`excluded_owned`); `tree_fingerprint` stays the full one. `task done` accepts a PASS when the full fingerprint
+matches, or when the scoped one matches the current tree with the same files excluded; the output then names the
+evidence `concurrent`. The "predates the agent's report" rule is unchanged. A FAIL with concurrent tasks may be
+caused by their half-finished work: it is marked `concurrent: true`, prints `FAIL (concurrent)` in `check run-many`,
+opens no recovery item and counts no attempt ("FAIL while T1, T2 were running: re-run after they report"). It still
+counts as not ok. `--if-stale` reuse and `gate --complete` stay strict (full fingerprint), and integration runs every
+mandatory check with no lock held, so a regression between tasks cannot slip through.
+
+**Incremental review.** `aieos review pending` (the default subcommand) lists VERIFIED tasks whose touched files
+(the merge-base diff plus untracked files, matched against ownership and the report's `files_created`/
+`files_modified`) were never reviewed or changed since their last review, and changed files no task owns:
+`{ pending: [{ task_id, agent, files, reason: "never reviewed" | "changed since review" }], unowned: [path] }`.
+`review status` prints `{ verified, reviewed, pending, unowned, pending_tasks }`. During `/ai-eos:run` and `/ai-eos:ship`, after about three VERIFIED
+tasks the orchestrator dispatches `code-reviewer` (`REVIEW-NNN`) in the background on that list, then
+`aieos review mark <TASK...> --reviewer REVIEW-NNN` records `engineering/.ai-eos/review.json`
+(`{ tasks: { T: { fingerprint, reviewed_at, reviewer } } }`, committed) and emits a `review` event. `mark` accepts
+only VERIFIED tasks and is all-or-nothing: one ineligible task refuses the whole call. The final review stage covers only what is still
+pending; the security engineer always reviews the whole diff. `review pending` and `review status` are read-only and open to
+subagents; `review mark` is denied to them. `archive` keeps `review.json` in the archive and resets it.
+
+**Recovery in parallel.** Failures owned by different tasks with disjoint ownership are corrected at once (one
+recovery item each, one dispatch message); several failures of one task share one correction dispatch.
+
 ## Writing good requirements and plans
 
 - Requirement headings must be `## REQ-NNN — Title` with the field table. The engine parses them.
 - Keep tasks small (S/M). Give each a precise `files_owned`. Shared files belong to one task; dependents wait.
+- Plan for width: never give two tasks `src/**`, split XL tasks on the critical path, depend only on real needs, and
+  fix every pair `plan check` reports as serialized.
 - Validation commands must be the project's real commands; the same `check_id` must mean the same command everywhere.
 
 ## CI usage
@@ -111,15 +155,16 @@ written by `scripts/lib/events.mjs` under the workspace lock, never throws, rota
 |---|---|
 | `state` | `from, to, actor, reason` |
 | `task` | `task_id, from, to, actor, reason` |
-| `dispatch` | `task_id, agent, subagent_type, model, wave, description` |
+| `dispatch` | `task_id, agent, subagent_type, model, wave, description, rank, critical, scheduling` |
 | `report` | `task_id, agent_id, agent_type, status, valid, transition, superseded` |
 | `lock` | `task_id, action: acquired \| bound \| released \| stale, agent_id` |
-| `check` | `check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt` |
+| `check` | `check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt, concurrent` |
 | `recovery` | `id, check_id, action: opened \| attempt \| resolved \| blocked \| reopened \| note, attempts, max_attempts` |
 | `prompt` | `tool, summary, agent_type, agent_id` (a permission prompt the person must answer) |
 | `tool` | `tool, agent_type, agent_id, task_id, summary` (a file written or command run; redacted) |
 | `progress` | `percent, phase` |
 | `archive` | `workflow_id, archive_dir, final_state` |
+| `review` | `task_ids, reviewer` (an incremental review recorded by `review mark`) |
 | `usage` | `scope: workflow \| agent \| task \| phase, id, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd, model` |
 
 `aieos events tail` prints the last events; `aieos events list --type check --json` filters. The same log feeds

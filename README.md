@@ -16,6 +16,14 @@ claude plugin install ai-eos@ai-eos-marketplace --scope user
 | `tests/` | Self-tests: unit, hook contracts, structure, integration (two stacks), installation, live scenarios |
 | `engineering/` | This plugin's own build plan, progress, decisions and validation reports |
 
+## Parallel execution
+
+Since 1.6.0 a run has no wave barrier. Every free agent slot is refilled as soon as a task is verified, critical path
+first; each task is verified as it reports, while other agents still edit; a background code reviewer reviews
+verified tasks during the run; and independent failures are corrected in parallel. `scheduling: "waves"` and
+`verification: "wave"` in `engineering/ai-eos.config.json` restore the 1.5 behaviour. Details:
+[plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#parallel-execution-16).
+
 ## Live view
 
 While a workflow runs, the plugin draws a pane beside the transcript and a band above the prompt inside Claude Code,

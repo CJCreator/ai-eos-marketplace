@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.5.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.6.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -26,7 +26,7 @@ fabricated or bypassed: check verdicts, approvals, task verification, retry limi
 | `/ai-eos:plan approve` | **You** approve. The approval is recorded by a hook and bound to the plan's SHA-256 |
 | `/ai-eos:ship` | **One command after approval:** run → review → verify, stopping only for your decisions |
 | `/ai-eos:status` | Where everything stands, stale agents, the next command to type |
-| `/ai-eos:run` | Specialized agents implement tasks in parallel waves, each confined to its own files |
+| `/ai-eos:run` | Specialized agents implement tasks in parallel, critical path first, each confined to its own files and verified as it reports |
 | `/ai-eos:verify` | Real commands run; evidence (exit code, log, hash) recorded; failures recovered in ≤ 3 attempts |
 | `/ai-eos:review` | Code, security and architecture review of the actual diff, with findings |
 | `/ai-eos:release` → `/ai-eos:release approve` → `/ai-eos:release deploy` | Release notes, checklist, rollback plan; deployment only after your approval and confirmation |
@@ -38,7 +38,7 @@ end-to-end traceability: **Requirement → Task → Agent → Implementation →
 
 ```
 Developer ── /ai-eos:<command> ──► Main session = orchestrator (command + procedure skills)
-                                     │ Agent tool (parallel waves)        │ node aieos.mjs <cmd>
+                                     │ Agent tool (rolling, parallel)     │ node aieos.mjs <cmd>
                                      ▼                                    ▼
                                9 specialized agents ──report──► aieos engine (state machine, plan check,
                                      │                                    locks, check runner, recovery,
@@ -59,6 +59,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   write-protected; stale evidence (code changed afterwards) is rejected.
 - **Safe parallelism:** non-overlapping file ownership per task, locks, agent-instance binding (`claim`), and a hook
   that blocks every edit outside the claimed task's files.
+- **Parallel everywhere:** a rolling scheduler refills each free agent slot as soon as a task is verified, critical
+  path first, from any wave; each task is verified as it reports (a check run alongside other agents is scoped to
+  leave out their files); a background code reviewer reviews verified tasks during the run; independent failures
+  are corrected in parallel. `plan check` reports the plan's critical path and speedup.
 - **Controlled recovery:** failures are recorded with diagnostics; unchanged retries are refused; the third failed
   attempt blocks the workflow until a developer intervenes.
 - **Right model per task:** reviewers and architecture/security analysis run on opus (sonnet for small, non-sensitive
@@ -128,8 +132,9 @@ above the prompt that stays even when the pane is closed:
  ◐ AI-EOS  IN_PROGRESS  ▰▰▰▰▰▰▱▱▱▱ 62 %  ●BE-002 ●FE-002 ○BE-003 ✔3   ⏱ 04:12   ⬡ 41.2k tok · $0.38   ctx 31 %
 ```
 
-State, completion bar, one glyph per task of the current wave (○ ready, ● running, ◐ reported, ✔ verified,
-✖ failed), elapsed, tokens and cost of the workflow, and the context-window fill of your conversation. Milestones
+State, completion bar, agent slots in use (`▶ 5/7 slots`; `wave a–b` when running tasks span several waves), one
+glyph per task (○ ready, ● running, ◐ reported, ✔ verified, ✖ failed, `✖~` a concurrent FAIL to re-run; the pane
+marks critical-path tasks `◆`), elapsed, tokens and cost of the workflow, and the context-window fill of your conversation. Milestones
 (dispatch, verified, failed, blocked, completed) leave a one-row card in the transcript. Tokens and cost are written
 to `engineering/.ai-eos/usage.json` and shown by `aieos report timing --tokens`. The view reads and draws only; it
 cannot allow or deny a tool call. `/ai-eos-live open|close|toggle`; settings under `live` in the config.
@@ -169,7 +174,9 @@ Every transition is validated by the engine and appended to `engineering/.ai-eos
 |---|---|---|
 | `require_plan_approval` | `true` | Plans need `/ai-eos:plan approve` before implementation |
 | `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
-| `max_parallel_agents` | `7` | Agents dispatched at once (max 10) |
+| `max_parallel_agents` | `7` | Agents dispatched at once (max 10), a background reviewer included |
+| `scheduling` | `rolling` | `rolling`: dispatch ready tasks from any wave, critical path first. `waves`: one wave at a time (1.5 behaviour) |
+| `verification` | `rolling` | `rolling`: verify each task as it reports, while others run. `wave`: verify only when no agent runs (1.5 behaviour) |
 | `parallel_checks` | `4` | Checks `check run-many` runs at once (1 = serial); a check with `"serial": true` always runs alone |
 | `stale_lock_minutes` | `45` | A task lock with no agent activity for this long is flagged stale (`aieos lock release --stale`) |
 | `commit_on_ship` | `false` | `/ai-eos:ship` commits the result after a passing gate |
@@ -203,7 +210,7 @@ to switch your user settings to auto mode. See [docs/security.md](docs/security.
 /ai-eos:run               # or step by step
 /ai-eos:verify
 /ai-eos:review --security
-/ai-eos:release 1.5.0
+/ai-eos:release 1.6.0
 /ai-eos:release approve
 /ai-eos:release deploy
 ```
@@ -235,6 +242,8 @@ Full list: [docs/security.md](docs/security.md#known-limitations).
 | "plan is not approved" | Review `engineering/plan.md`, then type `/ai-eos:plan approve` yourself |
 | "outside … file ownership" | The plan's ownership is wrong for the change. Re-plan rather than editing around it |
 | Gate says evidence is "stale" | Code changed after the check ran. Re-run the check |
+| `FAIL (concurrent)` | The check ran while other agents were editing. Not a failure yet: re-run it after they report |
+| Agent slots idle | Ready tasks overlap a running task's files (`aieos tasks ready --json` → `blocked_by_overlap`); narrow ownership at the next plan |
 | Workflow `BLOCKED` | Investigate `engineering/recovery-log.md`, then type `/ai-eos:verify reopen REC-NNN <reason>` |
 | A prompt you did not expect | `node <plugin>/scripts/aieos.mjs guard explain <command>` (or `--write <path>`) prints the guard's decision and why |
 | An agent never reported | `/ai-eos:status` flags its lock `STALE`; `aieos lock release --stale`, then re-dispatch |

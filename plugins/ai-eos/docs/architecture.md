@@ -47,7 +47,7 @@ engineering/
     locks.json                  running tasks: ownership + agent binding
     reports/<TASK>.json         captured agent reports (+ history/)
     evidence/EV-NNNN.json       evidence records (protected) and logs/EV-NNNN.log
-    recovery.json findings.json touched.json
+    recovery.json findings.json touched.json review.json
     checkpoints/                PreCompact snapshots (git-ignored)
 ```
 
@@ -56,8 +56,10 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
 
 ## Execution model
 
-1. `/ai-eos:run` asks the engine for dispatchable tasks (dependencies verified, ownership disjoint within the wave,
-   ≤ `max_parallel_agents`, default 7).
+1. `/ai-eos:run` asks the engine for dispatchable tasks (`scripts/lib/schedule.mjs`): ready tasks from any wave
+   (dependencies VERIFIED), highest critical-path rank first, ownership disjoint from running and already-picked
+   tasks, ≤ `max_parallel_agents` (default 7) minus running locks. `scheduling: "waves"` restricts it to the first
+   wave with a ready task.
 2. For each, the orchestrator acquires a lock and renders a **task packet** (task, ownership, acceptance criteria,
    validation commands, report contract, claim command).
 3. Agents are launched together. Each agent's first action is `aieos claim <TASK>`. The PreToolUse hook sees the
@@ -65,7 +67,13 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
    instance is checked against the task's globs.
 4. When an agent stops, the SubagentStop hook extracts the JSON report, validates it (sending the agent back once if
    invalid), stores it, moves the task to `REPORTED`, and releases the lock.
-5. The orchestrator reviews the diff, runs the task's checks, and `aieos task done` verifies it with fresh evidence.
+5. The orchestrator reviews the diff, runs the task's checks at once, and `aieos task done` verifies it with fresh
+   evidence, then dispatches again to refill the slot. Evidence taken while other tasks hold locks records them
+   (`concurrent_tasks`) with a fingerprint that excludes their ownership: such a PASS verifies the task while only
+   their files change, and such a FAIL opens no recovery item (re-run after they report). Integration then runs
+   every mandatory check on a quiet tree. `verification: "wave"` restores the 1.5 wave barrier.
+6. Every few verified tasks a background code reviewer reviews `aieos review pending`; `aieos review mark` records
+   the reviewed fingerprint in `review.json`, so the final review covers only what changed since.
 
 ## Traceability
 

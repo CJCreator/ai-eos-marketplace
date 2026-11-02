@@ -4,6 +4,47 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.6.0] - 2026-11-02
+
+Parallel development everywhere. A 1.5.0 run waited at four barriers: dispatch took whole waves, verification
+waited until no agent was editing, review started only after everything was verified, and recovery fixed one
+failure at a time. 1.6.0 removes all four, so agent slots stay busy and the critical path sets the wall time.
+
+### Added
+- **Rolling scheduler** (`scripts/lib/schedule.mjs`): `tasks ready` and `tasks dispatch` take ready tasks from any
+  wave, highest critical-path rank first (complexity weight plus the heaviest chain of dependents), skipping a task
+  whose `files_owned` overlap a running or already-picked task. JSON gains `scheduling`, `critical_path` and
+  `blocked_by_overlap`; each dispatch gains `rank` and `critical`, and so does the `dispatch` event.
+- **Rolling verification:** a check run records `concurrent_tasks` (tasks holding a lock when it starts) and a
+  `scoped_fingerprint` that leaves their owned files out. `task done` accepts such a PASS (named `concurrent`) while
+  nothing outside their ownership has changed.
+- **Concurrent FAIL:** a FAIL taken while other tasks ran is marked `concurrent`, printed `FAIL (concurrent)` by
+  `check run-many`, opens no recovery item and counts no attempt: re-run it after the listed tasks report.
+- **Incremental review:** `aieos review pending|mark|status` and `engineering/.ai-eos/review.json`. During `/ai-eos:run`
+  and `/ai-eos:ship` a background `code-reviewer` (`REVIEW-NNN`, one slot) reviews verified tasks every few
+  completions; the final review covers only what is still pending, plus security over the whole diff. New `review`
+  event.
+- **Plan parallelism:** `plan check` prints the critical path, max width and speedup (total weight / critical
+  length; `parallelism` in `--json`) and warns about each pair of tasks serialized by an ownership overlap.
+- Config keys `scheduling` (`rolling` | `waves`) and `verification` (`rolling` | `wave`), both `rolling` by default.
+
+### Changed
+- `run`, `ship`, `multi-agent-execution` and its dispatch protocol: a rolling loop with no wave barrier. On each
+  completion: review the report and diff, `check run-many <its CHKs> --if-stale`, `task done`, `tasks dispatch` again
+  to refill the free slots. Integration still runs every mandatory check on a quiet tree.
+- `failure-recovery`: failures owned by different tasks with disjoint ownership are corrected in parallel (one
+  dispatch message, re-run together with `check run-many`); several failures of one task share one correction.
+- `engineering-planning` and `/ai-eos:plan`: plan for width (narrow ownership, split XL tasks on the critical path,
+  real dependencies only) and fix the pairs `plan check` reports as serialized.
+- Live view: the band shows slots in use (`▶ 5/7 slots`); the pane marks critical-path tasks `◆` and a concurrent
+  FAIL `✖~`.
+- Settings template pins `v1.6.0`.
+
+### Notes
+- `scheduling: "waves"` with `verification: "wave"` reproduces 1.5.0 exactly.
+- `--if-stale` reuse and `gate --complete` still need a full-tree fingerprint match, so a regression between tasks
+  cannot slip through. Evidence recorded by 1.5.0 stays valid: with nothing excluded the fingerprint is unchanged.
+
 ## [1.5.0] - 2026-11-02
 
 A live view inside Claude Code: while a workflow runs, a pane beside the transcript and a band above the prompt

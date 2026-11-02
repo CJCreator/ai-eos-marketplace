@@ -23,7 +23,8 @@ command, exit code, output log and hash.
 ## Execution workflow
 
 1. `aieos check list` → each check's latest verdict.
-2. Run every mandatory check and every task check that is not freshly PASS: `aieos check run <CHK>`. The runner
+2. Run every mandatory check and every task check that is not freshly PASS, on a quiet tree (no locks), in one call:
+   `aieos check run-many <CHK>... --if-stale` (or `aieos check run <CHK>`). The runner
    executes the real command (CI=1, sanitized environment), records PASS/FAIL from the exit code, redacts secrets in
    the log and regenerates `engineering/checks.md`. Do not run post-deployment checks here.
 3. **Categories without a registered check.** For a mandatory *category* that genuinely does not apply and has no
@@ -32,7 +33,7 @@ command, exit code, output log and hash.
    A *registered* mandatory check can never be NOT APPLICABLE (the engine refuses). Remove it by re-planning instead.
    A check that should run but cannot (missing tool, no network) is recorded `BLOCKED` with the reason; it still
    blocks completion. See [references/check-catalog-by-stack.md](references/check-catalog-by-stack.md).
-4. Any FAIL → `failure-recovery` skill. With `--no-recover`, still `aieos recovery open` each failure (so it is
+4. Any FAIL → `failure-recovery` skill (independent failures of disjoint tasks are corrected in parallel). With `--no-recover`, still `aieos recovery open` each failure (so it is
    recorded) but make no correction attempts.
 5. After any code change, re-run **all** mandatory checks. Evidence older than the code is stale and the gate rejects it.
 6. `aieos gate --complete`. Only this sets `COMPLETED`. If it fails, report every unmet item verbatim.

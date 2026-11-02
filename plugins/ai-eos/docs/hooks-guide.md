@@ -45,7 +45,7 @@ the band above the prompt, the step cards, the status line and the notifications
 | Hook | Used for |
 |---|---|
 | `ui.render` on `Pane` | The AI-EOS pane (whole board on the main transcript, one agent's card with an agent transcript in view) |
-| `ui.render` on `AbovePrompt` | The band: spinner, state, bar, wave glyphs, elapsed, tokens, cost, context fill |
+| `ui.render` on `AbovePrompt` | The band: spinner, state, bar, slots in use (`▶ 5/7 slots`), task glyphs, elapsed, tokens, cost, context fill |
 | `ui.render` on `Placed` | Step cards left in the transcript (`$.ui.place`) |
 | `classic.PostToolUse`, `classic.SubagentStart`, `classic.SubagentStop`, `classic.Stop`, `classic.Notification` | Re-read the event log and `$.agent.list()`; mark a waiting prompt; stop timers when the last agent finishes |
 | `turn.complete` | Per-agent tokens and cost (`usage`, `agentId`) |

@@ -31,7 +31,7 @@ with the exact error. Edits outside your ownership are blocked by a hook.
 3. Database migrations, dependency changes and authentication/security code are **P2**. The hook asks the developer.
    Make them only if the task says so, keep migrations reversible, and describe the rollback in `handoff`.
 4. Add or update tests within your ownership: unit tests for logic, integration tests for API contracts.
-5. Run only your own tests (other agents edit in parallel; the orchestrator runs the full validation after the wave)
+5. Run only your own tests (other agents edit in parallel; the orchestrator runs your validation checks when you report)
    and record the real results in `tests_executed`. Never claim a test you did not run.
 6. Anything outside your ownership or scope is a blocker, not a workaround.
 

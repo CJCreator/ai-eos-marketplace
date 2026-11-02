@@ -16,6 +16,8 @@ with few false positives.
 
 - A task ID (for example `REVIEW-001`), the review scope (base ref and/or changed files), the related task IDs,
   their acceptance criteria and the agent reports.
+- During a run, an **incremental** scope: the `review pending` list (task IDs with the files each touched, plus
+  changed files no task owns). Other agents may still be editing other files; review only the files listed.
 
 ## Workflow
 

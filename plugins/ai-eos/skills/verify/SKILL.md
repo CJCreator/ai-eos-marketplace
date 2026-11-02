@@ -33,7 +33,9 @@ result verbatim, and stop. You cannot perform these actions yourself.
      `AIEOS check record CHK-<CATEGORY> --verdict "NOT APPLICABLE" --category <category> --reason "<specific reason>"`.
      Checks that cannot run: `--verdict BLOCKED` with the reason.
 3. For each FAIL, follow the **failure-recovery** skill (`ai-eos:failure-recovery`): open, analyze, delegate, re-run.
-   The engine enforces the 3-attempt limit and escalates to BLOCKED.
+   Failures owned by different tasks with disjoint ownership are corrected in parallel; several failures of one task
+   go in one correction. The engine enforces the 3-attempt limit and escalates to BLOCKED. A `FAIL (concurrent)` (run
+   while a task held a lock) is not a failure yet: re-run it once no lock is held.
    With `--no-recover`: still `AIEOS recovery open --check <CHK> --category <c>` for each FAIL (it must be recorded)
    but make no correction attempts.
 4. After any correction, re-run all mandatory checks (`check run-many … --if-stale` re-runs exactly the stale ones).

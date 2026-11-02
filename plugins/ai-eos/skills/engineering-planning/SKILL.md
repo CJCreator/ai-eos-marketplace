@@ -32,12 +32,15 @@ parallel without touching the same files, each with objective validation.
    Shared files (routers, registries, `package.json`) belong to one task; others depend on it.
    If the task removes files (replaced modules, obsolete tests), list exact paths in `files_deleted` (inside
    `files_owned`). Planned deletions run without a prompt after approval; unplanned ones stop the agent for the
-   developer, which stalls its whole wave.
-4. **Dependencies.** `depends_on` only for real ordering needs (interfaces, shared files, data).
-5. **Validation.** Each task lists checks that prove its acceptance criteria: `{ check_id, name, command, category }`.
-   Mark a check that writes shared outputs (a build into `dist/`, code generation) with `"serial": true` so
-   `check run-many` never runs it alongside the others.
-   with real project commands. Prefer **task-scoped commands** (e.g. `node --test test/api-health.test.js`) with
+   developer, which stalls the task.
+   **Plan for width:** keep ownership narrow (never give two tasks `src/**` or another broad glob); a task that owns
+   more than it changes serializes every task that overlaps it.
+4. **Dependencies.** `depends_on` only for real ordering needs (interfaces, shared files, data), never ordering
+   preferences: the scheduler starts a task as soon as its dependencies are VERIFIED, critical path first. Split XL
+   (and long L) tasks on the critical path so their dependents can start sooner.
+5. **Validation.** Each task lists checks that prove its acceptance criteria, `{ check_id, name, command, category }`,
+   with real project commands. Mark a check that writes shared outputs (a build into `dist/`, code generation) with
+   `"serial": true` so `check run-many` never runs it alongside the others. Prefer **task-scoped commands** (e.g. `node --test test/api-health.test.js`) with
    distinct check IDs, so one task's check does not run another task's half-finished work. The same `check_id`
    must use the same command everywhere. Acceptance criteria that cannot be automated go in
    `validation_waiver` (≥ 10 characters describing the manual verification), never into `validation`.
@@ -56,7 +59,9 @@ parallel without touching the same files, each with objective validation.
 9. **P2 work.** Mark tasks touching migrations, dependencies, auth/security or CI with `"permission_level": "P2"`.
 10. **Write** `engineering/.ai-eos/tasks.json` (schema `task.schema.json`, every task `status: "PENDING"`) and the
     narrative sections of `engineering/plan.md` (Scope, Approach, Test strategy, Risks). Never edit generated sections.
-11. **Validate.** `aieos plan check`. Fix every error; review warnings about serialized tasks.
+11. **Validate.** `aieos plan check`. Fix every error. Read its parallelism line (max width, critical path length,
+    speedup = total weight / critical path) and fix each warned pair serialized by an ownership overlap (narrow the
+    globs, or make the dependency explicit if it is real) before presenting the plan.
 
 ## Rules and constraints
 
@@ -75,6 +80,7 @@ parallel without touching the same files, each with objective validation.
 
 - `aieos plan check` exits 0: dependencies exist and are acyclic, requirements exist and are covered, ownership is
   present and non-overlapping within waves, and every task has validation or a waiver.
+- No ownership-overlap warning is left unexplained; the critical path has no XL task.
 
 ## Failure handling
 

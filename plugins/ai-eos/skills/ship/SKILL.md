@@ -31,22 +31,31 @@ Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and fo
    `dispatches[]` with `subagent_type`, `description`, `model` and `packet`. Launch them all **in one message** (Agent
    tool, `model` unless `inherit`, prompt = the packet verbatim). If the Agent tool reports an error or abort for a
    task, `AIEOS lock release <TASK>` at once and re-dispatch it once.
-2. When no agent of the wave is running: review reports and diffs, then
-   `AIEOS check run-many <the wave's CHK IDs> --if-stale` and `AIEOS task done <TASK>` per task. Failures follow
-   **failure-recovery** (`ai-eos:failure-recovery`).
-3. Integrate: `AIEOS integrate check` (investigate every finding), `state set INTEGRATING`, mandatory checks with
-   `AIEOS check run-many <CHK>... --if-stale`, `state set VERIFYING`.
+2. **Rolling, no wave barrier.** As **each** agent finishes: review its report and diff,
+   `AIEOS check run-many <its CHK IDs> --if-stale`, `AIEOS task done <TASK>`, then `AIEOS tasks dispatch --json`
+   again and launch the new dispatches in one message to refill the free slots. `FAIL (concurrent)` opens no
+   recovery: re-run it after the listed tasks report. Real failures follow **failure-recovery**
+   (`ai-eos:failure-recovery`). With `verification: "wave"` or `scheduling: "waves"` in the config, verify only when
+   `AIEOS lock list` is empty (the 1.5.0 barrier).
+   Every ~3 VERIFIED tasks, unless `--no-review`: background `ai-eos:code-reviewer` (`REVIEW-NNN`, `model` from
+   `AIEOS config models --review --json`) on `AIEOS review pending --json`. It takes one agent slot: while it runs, dispatch one
+   task fewer (`--max`). Handle its findings as in section 2 step 3, then `AIEOS review mark <TASK>... --reviewer REVIEW-NNN`.
+3. Integrate: `AIEOS integrate check` (investigate every finding), `state set INTEGRATING`, then on a quiet tree
+   (no locks) every mandatory check with `AIEOS check run-many <CHK>... --if-stale`, `state set VERIFYING`.
 
 ## 2. Review (as /ai-eos:review), unless `--no-review`
 
-1. Scope = the merge-base diff plus uncommitted changes. `AIEOS config models --review --json` → `review_models`.
-2. In one message: `ai-eos:code-reviewer` (`REVIEW-NNN`) and `ai-eos:security-engineer` (`SEC-NNN`); add
+1. Scope: `ai-eos:code-reviewer` gets `AIEOS review pending --json` (tasks not yet reviewed incrementally, plus
+   unowned changed files); `ai-eos:security-engineer` always gets the whole merge-base diff plus uncommitted changes.
+   `AIEOS config models --review --json` → `review_models`.
+2. In one message: `ai-eos:code-reviewer` (`REVIEW-NNN`, skipped when `review pending` is empty) and
+   `ai-eos:security-engineer` (`SEC-NNN`); add
    `ai-eos:architecture-analyst` (`ARCHREV-NNN`) when the change adds modules, public APIs, schemas or cross-module
    dependencies. Pass each its `review_models` entry as `model`.
 3. `AIEOS finding list`; confirm every blocker/major against the code. Resolve non-blocker false positives with
    evidence. Correct confirmed findings inside a task's ownership by re-dispatching that task's agent with a
    **Correction** section (`model` from `AIEOS task packet <TASK> --json`), then `check run-many` its checks,
-   `task done`, and `finding resolve … --evidence EV-NNNN`.
+   `task done`, and `finding resolve … --evidence EV-NNNN`. Then `AIEOS review mark <TASK>... --reviewer REVIEW-NNN`.
 
 ## 3. Verify (as /ai-eos:verify)
 

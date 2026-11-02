@@ -1,6 +1,6 @@
 ---
 name: run
-description: AI-EOS Stage 3. Execute the approved plan with specialized agents in parallel dependency waves under file-ownership locks, verify each task with real evidence, and integrate the results.
+description: AI-EOS Stage 3. Execute the approved plan with specialized agents in parallel, critical path first, under file-ownership locks, verify each task with real evidence, and integrate the results.
 argument-hint: "[TASK-IDs] [--wave N] [--max-parallel N] [--dry-run]"
 disable-model-invocation: true
 ---
@@ -26,36 +26,56 @@ Arguments: `$ARGUMENTS`
 Load the **multi-agent-execution** skill (Skill tool: `ai-eos:multi-agent-execution`) and follow its dispatch
 protocol exactly:
 
-1. `AIEOS tasks ready --json` → `dispatchable` (already limited by dependencies, ownership overlap and the free
-   parallel slots). Restrict to the task IDs / `--wave` in the arguments, and to `--max-parallel`, if given. With
-   `--dry-run`, show the waves, the dispatchable tasks and their ownership, then stop without locking anything.
+1. `AIEOS tasks ready --json` → `dispatchable` (ready tasks from any wave, critical path first, already limited by
+   dependencies, ownership overlap and the free parallel slots; `blocked_by_overlap` names tasks held back by a
+   running task's ownership). Restrict to the task IDs / `--wave` in the arguments, and to `--max-parallel`, if given.
+   With `--dry-run`, show the critical path, the dispatchable tasks and their ownership, then stop without locking anything.
 2. `AIEOS tasks dispatch --json` (add `--max N` for `--max-parallel`) locks every dispatchable task in one call and
-   returns `dispatches[]`: `subagent_type`, `description`, `model` and the `packet`. (`lock acquire` + `task packet`
-   per task is the manual equivalent.)
+   returns `dispatches[]`: `subagent_type`, `description`, `model`, `rank`, `critical` and the `packet`.
+   (`lock acquire` + `task packet` per task is the manual equivalent.)
 3. Launch all dispatches **in one message**: Agent tool with the given `subagent_type`, `description`, `model` (omit
    it when `inherit`) and the packet as the prompt, verbatim. The engine routes small tasks to fast models and large,
    sensitive or previously failed tasks to the strongest one; do not override it. An Agent tool error counts as a
    completion: `AIEOS lock release <TASK>` and re-dispatch once.
-4. As each agent finishes, review its report and diff. Once **every agent of the wave has finished**
-   (`AIEOS lock list` shows no locks), run the union of the reported tasks' validation checks in **one** call,
-   `AIEOS check run-many <CHK>... --if-stale` (parallel; each check once even if several tasks share it), then
-   `AIEOS task done <TASK>` for each. Running checks while other agents are still editing produces stale or misleading evidence.
-   Failures follow the **failure-recovery** skill. Blocked agents: resolve their blockers with the developer or re-plan.
-5. Loop until every task is `VERIFIED` or explicitly blocked. A lock that `AIEOS lock list` marks `STALE` belongs to an
+4. **Rolling loop, no wave barrier.** As **each** agent finishes: review its report and diff, then at once
+   `AIEOS check run-many <its CHKs> --if-stale` and `AIEOS task done <TASK>`, then `AIEOS tasks dispatch --json` again
+   and launch the new dispatches in one message to refill the free slots. Other agents may still be running: the
+   evidence records them and `task done` accepts a PASS whose tree is unchanged outside their ownership.
+   - `FAIL (concurrent)`: the run overlapped the listed tasks and may reflect their half-finished work. No recovery
+     item is opened and no attempt is counted. Re-run that check after the listed tasks report; only a FAIL on a
+     run without concurrent tasks goes to **failure-recovery**.
+   - Real failures follow the **failure-recovery** skill. Blocked agents: resolve their blockers with the developer or re-plan.
+5. **Incremental review.** Once about three tasks are VERIFIED since the last review, dispatch a background reviewer
+   (see below). It takes one agent slot: while it runs, dispatch one task fewer (`--max`).
+6. Loop until every task is `VERIFIED` or explicitly blocked. A lock that `AIEOS lock list` marks `STALE` belongs to an
    agent that ended without a report: `AIEOS lock release --stale`, re-dispatch once, then treat a repeat as blocked.
+
+With `verification: "wave"` (or `scheduling: "waves"`) in `engineering/ai-eos.config.json`, keep the 1.5.0 barrier:
+run the checks and `task done` only when `AIEOS lock list` is empty, and every FAIL is a real failure.
+
+### Incremental review
+
+`AIEOS review pending --json` → `pending[]` (VERIFIED tasks never reviewed or changed since, with their files) and
+`unowned[]` (changed files no task owns). Dispatch `ai-eos:code-reviewer` in the background with task ID `REVIEW-NNN`, `model` from
+`AIEOS config models --review --json`, and that list as its scope. When it reports, handle its findings as
+`/ai-eos:review` does (confirm, correct inside the owning task, `task done`, `finding resolve`), then
+`AIEOS review mark <TASK>... --reviewer REVIEW-NNN`. Skip it when both lists are empty. `review mark`
+takes only VERIFIED tasks and refuses the whole call if one is not.
 
 ## Integrate
 
 1. `AIEOS integrate check`. Investigate every ownership violation, concurrent edit, orchestrator edit and unreported change.
 2. `AIEOS state set INTEGRATING --reason "all tasks reported"`.
-3. Run every mandatory check once in one call (`AIEOS check list`, then `AIEOS check run-many <CHK>... --if-stale`) to
-   catch cross-task regressions. `--if-stale` reuses a PASS only when the code has not changed since it ran.
+3. On a quiet tree (`AIEOS lock list` empty), run every mandatory check once in one call (`AIEOS check list`, then
+   `AIEOS check run-many <CHK>... --if-stale`) to catch cross-task regressions. `--if-stale` reuses a PASS only when
+   the whole tree is unchanged since it ran; a PASS taken while other tasks ran is not reused.
 4. `AIEOS state set VERIFYING --reason "integration complete"`, then `AIEOS trace`.
 
 ## Report
 
 Tasks and their states, evidence IDs per task, integration results, open problems.
-Next steps, in this order: `/ai-eos:review`, then `/ai-eos:verify` (or `/ai-eos:ship` next time to do all three).
+Next steps, in this order: `/ai-eos:review` (code review of `review pending`, security over the whole diff), then
+`/ai-eos:verify` (or `/ai-eos:ship` next time to do all three).
 
 ## Never
 

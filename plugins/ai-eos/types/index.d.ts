@@ -55,6 +55,8 @@ export type TaskRow = {
   reviewed?: boolean
   /** Marked by a `review` event of kind `security` since its latest dispatch. */
   security_reviewed?: boolean
+  /** Started speculatively (a dependency only REPORTED, not yet VERIFIED); drawn as ⚡ until confirmed or cancelled. */
+  speculative?: boolean
   /** The engine's estimate of the latest dispatch (ms); null when the dispatch carried none. */
   estimate_ms?: number | null
   /** Live status of the subagent from $.agent.list(), when it is known. */

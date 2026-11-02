@@ -4,7 +4,7 @@
 import { atom, read } from 'claude-code'
 import type { On } from 'claude-code'
 
-import { CRITICAL_GLYPH, OVERDUE_GLYPH, STATE_GLYPH } from './contract'
+import { CRITICAL_GLYPH, OVERDUE_GLYPH, SPECULATIVE_GLYPH, STATE_GLYPH } from './contract'
 import type { Board, TaskRow } from './contract'
 import { fmtCost, fmtElapsed, fmtEta, fmtTokens, truncate } from './format'
 import { decisionsText, isOverdue, runningCount, waveSpan, waveSpanText } from './model'
@@ -59,7 +59,7 @@ export function slotsText(b: Board, maxFallback: number): string {
 
 /** "●◆BE-002⌛": state glyph, critical mark, id, and ⌛ while the task runs past its overdue limit. */
 export function bandTaskText(t: TaskRow, now: number, overdueFactor: number): string {
-  return `${STATE_GLYPH[t.state]}${t.critical ? CRITICAL_GLYPH : ''}${t.task_id}${isOverdue(t, now, overdueFactor) ? OVERDUE_GLYPH : ''}`
+  return `${STATE_GLYPH[t.state]}${t.critical ? CRITICAL_GLYPH : ''}${t.task_id}${t.speculative ? SPECULATIVE_GLYPH : ''}${isOverdue(t, now, overdueFactor) ? OVERDUE_GLYPH : ''}`
 }
 
 /** The head of the band: glyph, state, bar, percent, and the ETA (`~38m left`, `done`) when known. */

@@ -185,9 +185,11 @@ function onLock(b: Board, e: LogEvent, now: number): void {
   const row = ensureTask(b, id, now)
   const action = str(e, 'action')
   const agentId = str(e, 'agent_id')
+  if (action === 'acquired') row.speculative = e.speculative === true
+  else if (action === 'confirmed' || action === 'speculative') row.speculative = false
   if (action === 'bound' && agentId) row.agent_id = agentId
   else if (action === 'acquired' && agentId) row.agent_id = row.agent_id ?? agentId
-  else if (action === 'released' || action === 'stale') row.live = null
+  else if (action === 'released' || action === 'stale' || action === 'speculative') row.live = null
 }
 
 function onReport(b: Board, e: LogEvent, t: number, now: number): void {

@@ -51,7 +51,8 @@ const TASK_TRANSITIONS = {
   PENDING: ['READY', 'IN_PROGRESS', 'BLOCKED'],
   READY: ['IN_PROGRESS', 'BLOCKED', 'PENDING'],
   IN_PROGRESS: ['REPORTED', 'BLOCKED', 'FAILED', 'READY'],
-  REPORTED: ['VERIFIED', 'IN_PROGRESS', 'BLOCKED', 'FAILED'],
+  // REPORTED -> READY: a speculative start cancelled after its report because a dependency failed (lib/speculative.mjs).
+  REPORTED: ['VERIFIED', 'IN_PROGRESS', 'BLOCKED', 'FAILED', 'READY'],
   VERIFIED: ['IN_PROGRESS', 'BLOCKED'],
   BLOCKED: ['READY', 'IN_PROGRESS'],
   FAILED: ['READY', 'IN_PROGRESS'],

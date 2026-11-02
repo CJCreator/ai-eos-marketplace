@@ -205,6 +205,9 @@ export function simulate({ plan, minutes, slots = 1, scheduling = 'rolling', sta
     return { makespan_ms: Math.max(barrier, ...Object.values(by).map((b) => b.end_ms), 0), by_task: by };
   }
 
+  // speculative (1.9.0, X3): its own function below, so this one stays the rolling/waves/serial model.
+  if (scheduling === 'speculative') return simulatePhased({ plan, minutes, slots, state, locks, now, verify_minutes, speculative: true });
+
   // rolling
   const byId = new Map(tasks.map((t) => [t.task_id, t]));
   let running = inflight.map((f) => ({ ...f }));
@@ -227,6 +230,96 @@ export function simulate({ plan, minutes, slots = 1, scheduling = 'rolling', sta
     running = running.filter((r) => r.end > t);
   }
   return { makespan_ms: Math.max(0, ...Object.values(by).map((b) => b.end_ms)), by_task: by };
+}
+
+/**
+ * Two-phase list scheduling (1.9.0): each task holds an agent slot for its work, is REPORTED, then holds the
+ * slot for `verify_minutes` more and is VERIFIED (the same total as rolling). With `speculative`, the scheduler
+ * is selectDispatchable under `scheduling: 'speculative'`, so a dependent may start while its dependencies are
+ * only REPORTED; a speculative task is VERIFIED only once its dependencies are (it waits without a slot).
+ * `fail`: task IDs whose first verification fails. Such a task is re-queued and re-done in full; every
+ * speculative dependent that started on its report is cancelled at that moment (time lost = time it ran) and
+ * re-queued. Without `speculative` and `fail` the result equals the rolling simulation.
+ * Returns { makespan_ms, by_task: { id: { start_ms, end_ms, speculative? } }, cancelled: [{ task_id, dep,
+ * at_ms, lost_ms }], speculative_starts }.
+ */
+export function simulatePhased({ plan, minutes, slots = 1, state = null, locks = null, now = Date.now(), verify_minutes, speculative = false, fail = [] } = {}) {
+  const tasks = normalize(plan);
+  const m = minutes?.minutes || minutes || ESTIMATE_DEFAULTS;
+  const verifyMs = Math.round(Number(verify_minutes ?? minutes?.verify_minutes ?? m.verify_minutes ?? ESTIMATE_DEFAULTS.verify_minutes) * MINUTE);
+  const width = Math.max(1, Number(slots) || 1);
+  const { work, done, inflight } = initialWork({ tasks, minutes: m, verifyMs, state, locks, now });
+  const byId = new Map(tasks.map((t) => [t.task_id, t]));
+  const failing = new Set(fail);
+  const by = {};
+  const cancelled = [];
+  const failed = new Set(); // failed verification once: back in the queue
+  // running: { id, start, rep (work end), end (verification end), slot, spec: [deps it guessed on] }
+  let running = inflight.map((f) => ({ id: f.id, start: 0, rep: f.slot ? Math.max(0, f.end - verifyMs) : 0, end: f.end, slot: f.slot, spec: [] }));
+  for (const f of inflight) by[f.id] = { start_ms: 0, end_ms: f.end };
+  let waiting = []; // speculative tasks whose own verification passed while a dependency was not yet VERIFIED
+  let starts = 0;
+  const config = { max_parallel_agents: width, scheduling: speculative ? 'speculative' : 'rolling' };
+  let t = 0;
+  for (let guard = 0; guard < tasks.length * 12 + 16; guard++) {
+    const simState = { state: 'IN_PROGRESS', tasks: {} };
+    for (const id of failed) simState.tasks[id] = { state: 'FAILED' };
+    for (const id of done) simState.tasks[id] = { state: 'VERIFIED' };
+    for (const w of waiting) simState.tasks[w.id] = { state: 'REPORTED' };
+    for (const r of running) simState.tasks[r.id] = { state: r.rep <= t ? 'REPORTED' : 'IN_PROGRESS' };
+    const simLocks = { locks: running.filter((r) => r.slot).map((r) => ({ task_id: r.id, files_owned: byId.get(r.id)?.files_owned || [] })) };
+    const sel = selectDispatchable({ plan: { tasks }, state: simState, locks: simLocks, config });
+    for (const id of sel.dispatchable) {
+      const isSpec = sel.speculative.includes(id);
+      const spec = isSpec ? byId.get(id).depends_on.filter((d) => !done.has(d)) : [];
+      failed.delete(id);
+      const full = work.get(id);
+      running.push({ id, start: t, rep: t + full - verifyMs, end: t + full, slot: true, spec });
+      by[id] = { start_ms: t, end_ms: t + full, ...(isSpec ? { speculative: true } : {}) };
+      if (isSpec) starts++;
+    }
+    if (!running.length && !waiting.length) break;
+    const next = Math.min(...running.flatMap((r) => (r.rep > t ? [r.rep, r.end] : [r.end])), Infinity);
+    if (!Number.isFinite(next)) break; // only waiting tasks left whose dependencies never verify
+    t = next;
+    // Verifications ending now: pass (VERIFIED, or waiting for its dependencies) or fail (re-queue, cancel guesses).
+    for (const r of running.filter((x) => x.end <= t)) {
+      if (failing.has(r.id)) {
+        failing.delete(r.id);
+        failed.add(r.id);
+        delete by[r.id];
+        const victims = new Set([r.id]);
+        for (const list of [running, waiting]) {
+          for (const v of list) {
+            if (v.spec.some((d) => victims.has(d))) {
+              victims.add(v.id);
+              cancelled.push({ task_id: v.id, dep: r.id, at_ms: t, lost_ms: t - v.start });
+              delete by[v.id];
+            }
+          }
+        }
+        running = running.filter((x) => !victims.has(x.id));
+        waiting = waiting.filter((x) => !victims.has(x.id));
+        continue;
+      }
+      running = running.filter((x) => x !== r);
+      if (r.spec.every((d) => done.has(d))) done.add(r.id);
+      else waiting.push(r);
+    }
+    // Waiting speculative tasks whose dependencies are all VERIFIED now.
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const w of [...waiting]) {
+        if (w.spec.every((d) => done.has(d))) {
+          done.add(w.id);
+          by[w.id].end_ms = Math.max(by[w.id].end_ms, t);
+          waiting = waiting.filter((x) => x !== w);
+          changed = true;
+        }
+      }
+    }
+  }
+  return { makespan_ms: Math.max(0, ...Object.values(by).map((b) => b.end_ms)), by_task: by, cancelled, speculative_starts: starts };
 }
 
 /**

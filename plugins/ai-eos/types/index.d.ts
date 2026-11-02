@@ -81,6 +81,8 @@ export type Board = {
   updated_at: number
   /** Milestones not yet turned into transcript cards (drained by cards.tsx). */
   pending_cards: Milestone[]
+  /** Latest verdict per check_id (what `checks` totals are computed from); absent on an unfolded board. */
+  check_verdicts?: Record<string, string>
 }
 
 export type Milestone = {

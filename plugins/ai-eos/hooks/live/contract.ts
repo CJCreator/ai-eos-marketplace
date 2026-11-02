@@ -39,3 +39,28 @@ export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', 
 
 /** Task weight by complexity, mirrored from scripts/lib/progress.mjs. */
 export const COMPLEXITY_WEIGHT = { XS: 1, S: 2, M: 3, L: 5, XL: 8 } as const
+
+/** The engine's state file: its presence is what "has a workspace" means; `progress` in it seeds a cold start. */
+export const STATE_FILE = `${WORKSPACE_DIR}/state.json`
+
+/** Motion timings (ms), the same in the pane, the band and the tests. */
+export const BAR_TWEEN_MS = 600
+export const SHIMMER_MS = 900
+export const FLASH_MS = 2000
+export const COUNTER_TWEEN_MS = 400
+export const PROMPT_BLINK_MS = 10_000
+export const MOTION_TICK_MS = 125
+
+/** Raster colours (0x00RRGGBB; 0x01000000 is the terminal's default). */
+export const COLOR_FILL = 0x4cc27a
+export const COLOR_FILL_HEAD = 0x9af0b8
+export const COLOR_AMBER = 0xe0a020
+export const COLOR_AMBER_HEAD = 0xffd060
+export const COLOR_SHIMMER = 0xffffff
+export const COLOR_DEFAULT = 0x01000000
+export const COLOR_TRACK_FG = 0x3a3a3a
+
+/** How far a task counts by state (mirrored from scripts/lib/progress.mjs). */
+export const TASK_PROGRESS: Record<TaskState, number> = {
+  PENDING: 0, READY: 0.05, IN_PROGRESS: 0.35, REPORTED: 0.7, VERIFIED: 1, BLOCKED: 0, FAILED: 0,
+}

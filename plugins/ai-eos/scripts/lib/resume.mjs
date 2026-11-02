@@ -5,7 +5,7 @@
 // the `stale_lock_minutes` inactivity rule.
 //
 // engineering/.ai-eos/session.json (local runtime file, not committed):
-//   { session_id, started_at, previous: [ { session_id, started_at, ended_at } ] }
+//   { session_id, started_at, process: [session ids of this process], process_started_at, previous: [ { session_id, started_at, ended_at } ] }
 //
 // An agent's session is the session_id on its SubagentStart `agent` event (same agent_id).
 // Orphan rules (locks and reservations alike):
@@ -44,7 +44,12 @@ export function loadSession(root) {
  * the same session) changes nothing; a new id moves the old one to `previous` with ended_at = now.
  * Returns { session, changed, previous_session_id }.
  */
-export function recordSessionStart(root, sessionId, { now = nowIso() } = {}) {
+// `source` is the SessionStart source. After `clear` or `compact` Claude Code keeps the same process, so background
+// subagents started under the earlier session id are still alive: those sessions form one `process` and their agents
+// are never orphans. `startup` and `resume` (a new `claude` process) start a new process.
+const SAME_PROCESS = new Set(['clear', 'compact']);
+
+export function recordSessionStart(root, sessionId, { now = nowIso(), source = null } = {}) {
   if (!sessionId) return { session: loadSession(root), changed: false, previous_session_id: null };
   let prevId = null;
   let changed = false;
@@ -52,6 +57,9 @@ export function recordSessionStart(root, sessionId, { now = nowIso() } = {}) {
     const cur = data && data.session_id ? { ...data } : null;
     if (cur?.session_id === sessionId) return cur;
     changed = true;
+    const continued = Boolean(cur) && SAME_PROCESS.has(source);
+    const process = continued ? [...(Array.isArray(cur.process) ? cur.process : [cur.session_id]), sessionId].slice(-MAX_PREVIOUS) : [sessionId];
+    const processStartedAt = continued ? (cur.process_started_at ?? cur.started_at ?? now) : now;
     const previous = Array.isArray(cur?.previous) ? cur.previous : [];
     if (cur) {
       prevId = cur.session_id;
@@ -59,7 +67,7 @@ export function recordSessionStart(root, sessionId, { now = nowIso() } = {}) {
     }
     // updateJson writes back the object it passed in: replace its contents in place.
     for (const k of Object.keys(data)) delete data[k];
-    Object.assign(data, { session_id: sessionId, started_at: now, previous: previous.slice(-MAX_PREVIOUS) });
+    Object.assign(data, { session_id: sessionId, started_at: now, process, process_started_at: processStartedAt, previous: previous.slice(-MAX_PREVIOUS) });
     return { ...data };
   });
   return { session, changed, previous_session_id: prevId };
@@ -92,10 +100,12 @@ function runningAgents(root) {
 export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config = null } = {}) {
   const session = loadSession(root);
   const current = session?.session_id ?? null;
-  const startedAt = session ? Date.parse(session.started_at) : NaN;
+  // Sessions of the current process (joined by /clear or compaction) all count as current.
+  const currentSet = new Set(session ? (Array.isArray(session.process) && session.process.length ? session.process : [session.session_id]) : []);
+  const startedAt = session ? Date.parse(session.process_started_at ?? session.started_at) : NaN;
   const sessions = agentSessions(root);
   const running = runningAgents(root);
-  const prior = (sid) => current && sid && sid !== current;
+  const prior = (sid) => current && sid && !currentSet.has(sid);
 
   let annotated = [];
   try {
@@ -114,7 +124,7 @@ export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config
     if (!current) { staleOr(l, 'no session recorded'); continue; }
     if (l.agent_id) {
       const sid = sessions.has(l.agent_id) ? sessions.get(l.agent_id) : undefined;
-      if (sid === current) kept.push({ task_id: l.task_id, agent_id: l.agent_id, reason: 'agent started in the current session' });
+      if (currentSet.has(sid)) kept.push({ task_id: l.task_id, agent_id: l.agent_id, reason: sid === current ? 'agent started in the current session' : `agent started in ${sid}, the same process (/clear or compaction)` });
       else if (prior(sid)) orphans.push({ task_id: l.task_id, agent_id: l.agent_id, reason: `agent started in previous session ${sid}` });
       else staleOr(l, sid === undefined ? 'agent has no start event' : 'agent start event has no session');
       continue;

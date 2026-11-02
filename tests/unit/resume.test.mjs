@@ -179,3 +179,25 @@ test('RES-6: policy: plain resume is read-only for everyone; --apply is orchestr
   // session.json is an engine record.
   assert.equal(evaluateCommand(`echo x > engineering/.ai-eos/session.json`, { ...ctx(engineer), relToRoot: () => 'engineering/.ai-eos/session.json' }).decision, 'deny');
 });
+
+test('RES-7: /clear and compaction keep the process: agents of the earlier session id are never orphaned', () => {
+  const dir = project();
+  sessionStart(dir, 'sess-a', 'startup');
+  start(dir, 'agent-a', 'sess-a');
+  // `/clear` gives a new session id in the same process: background agents are still alive.
+  sessionStart(dir, 'sess-b', 'clear');
+  start(dir, 'agent-b', 'sess-b');
+  sessionStart(dir, 'sess-c', 'compact');
+  const s = readJson(dir, SESSION);
+  assert.deepEqual(s.process, ['sess-a', 'sess-b', 'sess-c']);
+  write(dir, LOCKS, { locks: [lock('BE-001', 'agent-a', 1), lock('BE-002', 'agent-b', 1), { ...lock('BE-003', null, 1), acquired_at: s.started_at }] });
+  setTasks(dir, { 'BE-001': 'IN_PROGRESS', 'BE-002': 'IN_PROGRESS', 'BE-003': 'IN_PROGRESS' });
+  const r = aieos(dir, ['resume', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.json.orphans, [], JSON.stringify(r.json.orphans));
+  assert.ok(r.json.kept.some((k) => k.task_id === 'BE-001' && /same process/.test(k.reason)), JSON.stringify(r.json.kept));
+  // A real restart (startup or `claude --resume`) starts a new process: now they are orphans.
+  sessionStart(dir, 'sess-d', 'resume');
+  const after = aieos(dir, ['resume', '--json']);
+  assert.deepEqual(after.json.orphans.map((o) => o.task_id).sort(), ['BE-001', 'BE-002', 'BE-003']);
+});

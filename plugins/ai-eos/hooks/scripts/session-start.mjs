@@ -13,7 +13,7 @@ runHook('session-start', async (input) => {
   const parts = ['## AI-EOS workflow context (engineering/)'];
   let orphanNote = null;
   try {
-    if (typeof input.session_id === 'string' && input.session_id) recordSessionStart(root, input.session_id);
+    if (typeof input.session_id === 'string' && input.session_id) recordSessionStart(root, input.session_id, { source: typeof input.source === 'string' ? input.source : null });
     let config = null;
     try { config = loadConfig(root).config; } catch { config = null; }
     const r = resumeReport(root, { staleMinutes: config?.stale_lock_minutes ?? 45, config });

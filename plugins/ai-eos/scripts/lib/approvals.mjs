@@ -78,7 +78,7 @@ export function recordAttempt(root, type, ok, reason) {
  * Append an approval. Callers must have verified preconditions (see preconditions.mjs).
  * Supersedes any earlier active approval of the same type.
  */
-export function addApproval(root, type, { source, sessionId = null, approver, version = null, note, policyId }) {
+export function addApproval(root, type, { source, sessionId = null, approver, version = null, note, policyId, snapshot }) {
   const hash = artifactHash(root, type);
   if (!hash) throw new Error(`Cannot approve ${type}: artifact missing`);
   return updateJson(workspace(root).approvals, EMPTY, (data) => {
@@ -92,6 +92,8 @@ export function addApproval(root, type, { source, sessionId = null, approver, ve
     };
     if (note) record.note = note;
     if (policyId) record.policy_id = policyId;
+    // autopilot: the approved hashed fields, so a later change can be shown field by field (autopilotStatus).
+    if (snapshot && typeof snapshot === 'object') record.snapshot = snapshot;
     data.approvals.push(record);
     data.last_attempt = { at: record.approved_at, type, ok: true, reason: `Recorded ${id}` };
     return record;

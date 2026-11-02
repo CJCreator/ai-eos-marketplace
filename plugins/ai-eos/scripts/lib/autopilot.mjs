@@ -98,25 +98,48 @@ const LIMITS = [
 // ---------------------------------------------------------------- policy status and approval
 
 /**
- * { present, enabled, approved, valid, reason, approval, hash, policy, errors }.
+ * { present, enabled, approved, valid, reason, message, approval, hash, policy, errors }.
  * valid is true only for an enabled envelope whose active approval matches its current hash.
+ * When an approval exists for an older hash: reason 'changed_since_approval', `changed` (field-level diff
+ * lines from the approval's stored snapshot to the current block; empty with `snapshot_missing` when the
+ * approval predates snapshots) and `approval_id` / `approved_at` of that previous approval.
+ * `message` is always the human-readable sentence.
  */
 export function autopilotStatus(root) {
   const { block, errors } = rawAutopilot(root);
   const approval = activeApproval(root, 'autopilot');
   const base = { present: Boolean(block), enabled: false, approved: Boolean(approval), valid: false, approval, hash: null, policy: block, errors };
+  const done = (o) => ({ ...base, ...o, message: o.message || o.reason });
   if (errors.length) {
-    return { ...base, reason: `ai-eos.config.json is invalid (${errors.slice(0, 3).join('; ')}); autopilot is off` };
+    return done({ reason: `ai-eos.config.json is invalid (${errors.slice(0, 3).join('; ')}); autopilot is off` });
   }
-  if (!block) return { ...base, reason: 'No autopilot envelope (run `aieos autopilot propose` during /ai-eos:setup); 1.7.0 behaviour' };
+  if (!block) return done({ reason: 'No autopilot envelope (run `aieos autopilot propose` during /ai-eos:setup); 1.7.0 behaviour' });
   const hash = autopilotBlockHash(block);
-  if (block.enabled === false) return { ...base, hash, reason: 'autopilot.enabled is false; 1.7.0 behaviour' };
+  if (block.enabled === false) return done({ hash, reason: 'autopilot.enabled is false; 1.7.0 behaviour' });
   const s = approvalStatus(root, 'autopilot');
-  let reason;
-  if (s.valid) reason = `Envelope approved by ${s.approval.approver} at ${s.approval.approved_at} (${s.approval.id})`;
-  else if (s.approval) reason = `The autopilot envelope changed after approval ${s.approval.id}; review it and type /ai-eos:decide approve autopilot`;
-  else reason = 'Envelope not approved: review it and type /ai-eos:decide approve autopilot';
-  return { ...base, enabled: true, approved: Boolean(s.approval), valid: s.valid, hash, reason, approval: s.approval };
+  const on = { enabled: true, approved: Boolean(s.approval), valid: s.valid, hash, approval: s.approval };
+  if (s.valid) return done({ ...on, reason: `Envelope approved by ${s.approval.approver} at ${s.approval.approved_at} (${s.approval.id})` });
+  if (s.approval) {
+    const snapshot = s.approval.snapshot && typeof s.approval.snapshot === 'object' ? s.approval.snapshot : null;
+    return done({
+      ...on,
+      reason: 'changed_since_approval',
+      message: `The autopilot envelope changed after approval ${s.approval.id} (${s.approval.approved_at}); review the changes and type ${DECIDE_LINE}`,
+      changed: snapshot ? diffEnvelope(snapshot, block) : [],
+      snapshot_missing: !snapshot,
+      approval_id: s.approval.id,
+      approved_at: s.approval.approved_at,
+    });
+  }
+  return done({ ...on, reason: `Envelope not approved: review it and type ${DECIDE_LINE}` });
+}
+
+/** The hashed part of an autopilot block (without proposed_from and summary): an approval's snapshot. */
+export function hashedEnvelope(block) {
+  if (!block || typeof block !== 'object') return null;
+  const copy = structuredClone(block);
+  for (const k of AUTOPILOT_UNHASHED) delete copy[k];
+  return copy;
 }
 
 /** Valid policy block or null. */
@@ -145,7 +168,7 @@ export function approveAutopilot(root, { source = 'UserPromptExpansion', session
     return { ok: false, reason: refusal };
   }
   if (s.valid) return { ok: true, reason: `Already approved (${s.approval.id})`, record: s.approval, already: true };
-  const record = addApproval(root, 'autopilot', { source, sessionId, note: `${(s.policy.allowed_paths || []).length} allowed, ${(s.policy.forbidden_paths || []).length} forbidden path(s); max ${s.policy.max_tasks} tasks / ${s.policy.max_estimate_minutes} min` });
+  const record = addApproval(root, 'autopilot', { source, sessionId, snapshot: hashedEnvelope(s.policy), note: `${(s.policy.allowed_paths || []).length} allowed, ${(s.policy.forbidden_paths || []).length} forbidden path(s); max ${s.policy.max_tasks} tasks / ${s.policy.max_estimate_minutes} min` });
   return { ok: true, reason: `Approved (${record.id})`, record };
 }
 
@@ -378,25 +401,41 @@ export function deriveEnvelope(root, { config, previous = null } = {}) {
   return { block, facts: { files: files.length, shards: shards.length, size: limits.size, ecosystems: [...ecosystems.keys()], surveyed } };
 }
 
-/** Human-readable differences between two autopilot blocks (summary and proposed_from ignored). */
+const fmtValue = (v) => (typeof v === 'string' ? v : JSON.stringify(v));
+
+/**
+ * Field-level differences between two autopilot blocks (summary and proposed_from ignored), one line per
+ * change: `+ allowed_paths: lib/**`, `- forbidden_paths: vendor/**`, `~ max_tasks: 12 → 18`. Nested fields
+ * are dotted (`+ p2.ecosystems: npm`); an array whose items only moved reads `~ <field>: reordered`.
+ */
 export function diffEnvelope(prev, next) {
   if (!prev) return ['+ new autopilot envelope'];
+  if (!next) return ['- autopilot envelope removed'];
   const lines = [];
   const keys = [...new Set([...Object.keys(prev), ...Object.keys(next)])].filter((k) => !AUTOPILOT_UNHASHED.includes(k)).sort();
+  const asList = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]);
   for (const k of keys) {
     const a = prev[k];
     const b = next[k];
     if (canonicalJson(a) === canonicalJson(b)) continue;
     if (Array.isArray(a) || Array.isArray(b)) {
-      const A = a || [];
-      const B = b || [];
-      const added = B.filter((x) => !A.includes(x));
-      const removed = A.filter((x) => !B.includes(x));
-      lines.push(`~ ${k}: ${[...added.map((x) => `+${x}`), ...removed.map((x) => `-${x}`)].join(' ') || 'reordered'}`);
+      const A = asList(a);
+      const B = asList(b);
+      const As = A.map(canonicalJson);
+      const Bs = B.map(canonicalJson);
+      const added = B.filter((_, i) => !As.includes(Bs[i]));
+      const removed = A.filter((_, i) => !Bs.includes(As[i]));
+      for (const x of added) lines.push(`+ ${k}: ${fmtValue(x)}`);
+      for (const x of removed) lines.push(`- ${k}: ${fmtValue(x)}`);
+      if (!added.length && !removed.length) lines.push(`~ ${k}: reordered`);
     } else if (a && b && typeof a === 'object' && typeof b === 'object') {
       for (const sub of diffEnvelope(a, b)) lines.push(sub.replace(/^([~+-]) /, `$1 ${k}.`));
+    } else if (a === undefined) {
+      lines.push(`+ ${k}: ${fmtValue(b)}`);
+    } else if (b === undefined) {
+      lines.push(`- ${k}: ${fmtValue(a)}`);
     } else {
-      lines.push(`~ ${k}: ${JSON.stringify(a)} → ${JSON.stringify(b)}`);
+      lines.push(`~ ${k}: ${fmtValue(a)} → ${fmtValue(b)}`);
     }
   }
   return lines;
@@ -404,24 +443,30 @@ export function diffEnvelope(prev, next) {
 
 /**
  * Derive the envelope and write it to ai-eos.config.json → autopilot, keeping the rest of the config.
- * Idempotent. Returns { block, previous, changed, diff, approval_voided, facts }.
+ * Idempotent; with `dryRun` nothing is written. Returns { block, previous, dry_run, written, hash_changed,
+ * changed (diff lines of the hashed fields), approval_voided, voided_approval, facts, hash }. A change to
+ * the hashed fields voids a valid approval (voided_approval names it); a change to summary or
+ * proposed_from only keeps it valid.
  */
-export function proposeAutopilot(root, { config }) {
+export function proposeAutopilot(root, { config, dryRun = false }) {
   const { block: previous } = rawAutopilot(root);
   const { block, facts } = deriveEnvelope(root, { config, previous });
   const errors = validateWith('config', { schema_version: 1, autopilot: block });
   if (errors.length) throw new Error(`Derived envelope is invalid: ${errors.join('; ')}`);
   const before = autopilotStatus(root);
-  const changed = canonicalJson(previous) !== canonicalJson(block);
-  if (changed) {
+  const differs = canonicalJson(previous) !== canonicalJson(block);
+  if (differs && !dryRun) {
     updateJson(workspace(root).config, { schema_version: 1 }, (cfg) => {
       cfg.autopilot = block;
     });
   }
   const hashChanged = autopilotBlockHash(previous) !== autopilotBlockHash(block);
+  const voided = Boolean(before.valid && hashChanged);
   return {
-    block, previous, changed, hash_changed: hashChanged, diff: hashChanged ? diffEnvelope(previous, block) : [],
-    approval_voided: Boolean(before.valid && hashChanged), facts, hash: autopilotBlockHash(block),
+    block, previous, dry_run: Boolean(dryRun), written: Boolean(differs && !dryRun), hash_changed: hashChanged,
+    changed: hashChanged ? diffEnvelope(previous, block) : [],
+    approval_voided: voided, voided_approval: voided ? before.approval.id : null,
+    facts, hash: autopilotBlockHash(block),
   };
 }
 

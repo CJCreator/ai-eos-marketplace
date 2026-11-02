@@ -7,17 +7,22 @@ import { RuleError, UsageError } from '../lib/errors.mjs';
 import { loadPlan } from '../lib/plan.mjs';
 import { recordAutoReplan } from '../lib/recovery.mjs';
 
-const USAGE = 'Usage: aieos autopilot propose [--json] | status [--json] | evaluate [--json] | replan <TASK> --reason <text> [--json]\n'
+const USAGE = 'Usage: aieos autopilot propose [--dry-run] [--json] | status [--json] | evaluate [--json] | replan <TASK> --reason <text> [--json]\n'
   + `(the envelope is approved only by the developer typing ${DECIDE_LINE})`;
 
 function statusLine(s) {
-  if (s.valid) return `autopilot ✓ ${s.reason}`;
-  if (!s.present) return `autopilot — absent: ${s.reason}`;
-  return `autopilot ✗ ${s.reason}`;
+  if (s.valid) return `autopilot ✓ ${s.message}`;
+  if (!s.present) return `autopilot — absent: ${s.message}`;
+  if (s.reason === 'changed_since_approval') return `autopilot ✗ (changed) ${s.message}`;
+  return `autopilot ✗ ${s.message}`;
 }
 
 function publicStatus(s) {
-  return { present: s.present, enabled: s.enabled, approved: s.approved, valid: s.valid, reason: s.reason, approval: s.approval, hash: s.hash, errors: s.errors, policy: s.policy };
+  const out = { present: s.present, enabled: s.enabled, approved: s.approved, valid: s.valid, reason: s.reason, message: s.message, approval: s.approval, hash: s.hash, errors: s.errors, policy: s.policy };
+  if (s.reason === 'changed_since_approval') {
+    Object.assign(out, { changed: s.changed, snapshot_missing: s.snapshot_missing, approval_id: s.approval_id, approved_at: s.approved_at });
+  }
+  return out;
 }
 
 export async function run({ root, args, flags, out }) {
@@ -27,6 +32,11 @@ export async function run({ root, args, flags, out }) {
   if (sub === 'status') {
     const s = autopilotStatus(root);
     const lines = [statusLine(s)];
+    if (s.reason === 'changed_since_approval') {
+      lines.push(`  Changed since ${s.approval_id} (approved ${s.approved_at}):`);
+      if (s.changed.length) lines.push(...s.changed.map((d) => `    ${d}`));
+      else lines.push(`    (${s.snapshot_missing ? `${s.approval_id} predates stored snapshots; no field diff available` : 'no field-level difference found'})`);
+    }
     if (s.policy) {
       lines.push(
         `  allowed:   ${(s.policy.allowed_paths || []).join(', ') || '—'}`,
@@ -41,23 +51,37 @@ export async function run({ root, args, flags, out }) {
 
   if (sub === 'propose') {
     if (errors.length) throw new RuleError(`ai-eos.config.json is invalid; fix it before proposing the envelope`, errors);
-    const r = proposeAutopilot(root, { config });
-    const head = !r.previous
-      ? 'Proposed the autopilot envelope in engineering/ai-eos.config.json → autopilot'
-      : r.hash_changed ? 'Updated the autopilot envelope (changes below)' : 'The autopilot envelope is unchanged';
-    const lines = [
-      head,
-      ...(r.diff.length && r.previous ? ['', 'Diff:', ...r.diff.map((d) => `  ${d}`)] : []),
-      '',
-      'Summary:',
-      ...r.block.summary.map((l) => `  - ${l}`),
-    ];
-    if (r.approval_voided) lines.push('', 'The change voids the earlier approval.');
+    const dryRun = Boolean(flags['dry-run']);
+    const r = proposeAutopilot(root, { config, dryRun });
+    const head = dryRun
+      ? (!r.previous ? 'Dry run: would propose a new autopilot envelope (nothing written)'
+        : r.hash_changed ? 'Dry run: the autopilot envelope would change (nothing written)' : 'Dry run: the autopilot envelope would stay unchanged (nothing written)')
+      : (!r.previous ? 'Proposed the autopilot envelope in engineering/ai-eos.config.json → autopilot'
+        : r.hash_changed ? 'Updated the autopilot envelope (changes below)' : 'The autopilot envelope is unchanged');
+    const lines = [];
+    if (r.approval_voided) {
+      // Prominent: the developer must see that their earlier approval stops counting.
+      lines.push(
+        '!'.repeat(72),
+        `!! ${dryRun ? 'Writing this would void' : 'This voids'} the autopilot approval ${r.voided_approval}.`,
+        '!! Changes:',
+        ...r.changed.map((d) => `!!   ${d}`),
+        `!! Approve again with ${DECIDE_LINE}`,
+        '!'.repeat(72),
+        '',
+      );
+    }
+    lines.push(head);
+    if (r.changed.length && r.previous && !r.approval_voided) lines.push('', 'Changes:', ...r.changed.map((d) => `  ${d}`));
+    lines.push('', 'Summary:', ...r.block.summary.map((l) => `  - ${l}`));
     const s = autopilotStatus(root);
-    if (!s.valid) lines.push('', `Review the autopilot envelope in engineering/ai-eos.config.json (summary above). To approve it, type ${DECIDE_LINE}`);
+    // After a dry run the status is still the pre-change one; report what it would become.
+    const validAfter = dryRun ? s.valid && !r.hash_changed : s.valid;
+    if (!validAfter) lines.push('', `Review the autopilot envelope in engineering/ai-eos.config.json (summary above). To approve it, type ${DECIDE_LINE}`);
     out.print(lines.join('\n'), {
-      ok: true, changed: r.changed, hash_changed: r.hash_changed, diff: r.diff, approval_voided: r.approval_voided,
-      autopilot: r.block, hash: r.hash, facts: r.facts, status: publicStatus(s), next: s.valid ? null : DECIDE_LINE,
+      ok: true, dry_run: r.dry_run, written: r.written, hash_changed: r.hash_changed, changed: r.changed,
+      approval_voided: r.approval_voided, voided_approval: r.voided_approval,
+      autopilot: r.block, hash: r.hash, facts: r.facts, status: publicStatus(s), next: validAfter ? null : DECIDE_LINE,
     });
     return 0;
   }
@@ -68,7 +92,7 @@ export async function run({ root, args, flags, out }) {
     const estimate = plan?.tasks?.length ? planEstimate({ tasks: plan.tasks.filter((t) => t && typeof t.task_id === 'string') }, taskMinutes(root, config), { slots: config.max_parallel_agents }) : null;
     const verdict = s.policy ? evaluatePlan(root, { ...config, autopilot: s.policy }, estimate) : { inside: false, reasons: ['No autopilot envelope'] };
     const lines = [
-      `${verdict.inside ? '✓ The plan is inside the envelope' : '✗ The plan is outside the envelope'}${s.valid ? '' : ` (policy not valid: ${s.reason})`}`,
+      `${verdict.inside ? '✓ The plan is inside the envelope' : '✗ The plan is outside the envelope'}${s.valid ? '' : ` (policy not valid: ${s.message})`}`,
       ...verdict.reasons.map((x) => `  - ${x}`),
     ];
     out.print(lines.join('\n'), { ...verdict, policy_valid: s.valid, reason: s.reason });

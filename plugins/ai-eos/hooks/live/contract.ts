@@ -1,7 +1,7 @@
 // Shared constants of the AI-EOS live view. The types are in types/index.d.ts (the plugin's $.state
 // contract, which must stay self-contained); every file under hooks/live/ imports both from here.
 // Nothing here imports from the engine: the module runs inside Claude Code, with no Node.
-import type { Board, LiveConfig, Usage } from '../../types'
+import type { Board, LiveConfig, TaskState, Usage } from '../../types'
 
 export type {
   AgentUsage, Board, LiveConfig, LogEvent, Milestone, Motion, PromptWaiting, RecoveryRow, TaskRow, TaskState, Usage, WorkflowState,

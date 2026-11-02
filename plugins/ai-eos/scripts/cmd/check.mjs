@@ -3,6 +3,7 @@ import { buildCatalog, concurrentMessage, latestByCheck, listEvidence, recordVer
 import { loadConfig } from '../lib/config.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { aieosScript } from '../lib/paths.mjs';
+import { resolveParallelChecks } from '../lib/parallelism.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
 import { loadState } from '../lib/state.mjs';
 import { CATEGORIES } from '../lib/config.mjs';
@@ -74,7 +75,7 @@ export async function run({ root, args, flags, out }) {
     const unknown = ids.filter((id) => !catalog.has(id));
     if (unknown.length) throw new RuleError(`Unknown check(s): ${unknown.join(', ')}`);
     const { config } = loadConfig(root);
-    const limit = flags.serial ? 1 : Math.max(1, Number(config.parallel_checks) || 1);
+    const limit = flags.serial ? 1 : resolveParallelChecks(config.parallel_checks);
     const t0 = Date.now();
     // Checks marked serial (they write shared outputs such as a build directory) run one at a time
     // after the parallel batch, so they never overlap with anything.
@@ -103,7 +104,7 @@ export async function run({ root, args, flags, out }) {
     });
     const ok = results.filter((r) => !r.skipped).every((r) => r.json?.evidence?.verdict === 'PASS') && !results.some((r) => r.skipped);
     out.print(`${lines.join('\n')}\n${ok ? 'All PASS' : 'NOT ALL PASS'} (${results.length} checks, ${limit > 1 ? `up to ${limit} in parallel` : 'serial'}${serialIds.length ? `, ${serialIds.length} serial` : ''}, ${Math.round((Date.now() - t0) / 100) / 10}s)`, {
-      ok, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), concurrent: Boolean(r.json?.evidence?.concurrent), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
+      ok, parallel: limit, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), concurrent: Boolean(r.json?.evidence?.concurrent), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
     });
     return ok ? 0 : 1;
   }

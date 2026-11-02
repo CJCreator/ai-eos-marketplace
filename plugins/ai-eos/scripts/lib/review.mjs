@@ -1,6 +1,7 @@
-// Incremental code review: which VERIFIED tasks changed since their last review, and which changed
+// Incremental review: which VERIFIED tasks changed since their last review, and which changed
 // files no task owns. review.json records a content fingerprint of each task's touched files at the
 // time it was reviewed; a later edit to any of them changes the fingerprint and re-lists the task.
+// Each review kind (`code`, `security`) keeps its own record per task.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,23 @@ import { loadState, taskState } from './state.mjs';
 import { loadReport } from './trace.mjs';
 
 const EMPTY = { tasks: {} };
+
+/** Review kinds tracked separately per task: `tasks.T.code` and `tasks.T.security`. */
+export const REVIEW_KINDS = ['code', 'security'];
+
+/** A task's record for one kind; a legacy flat record (fingerprint at top level) reads as `code`. */
+export function reviewRecord(entry, kind = 'code') {
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.fingerprint === 'string') return kind === 'code' ? entry : null;
+  const rec = entry[kind];
+  return rec && typeof rec === 'object' ? rec : null;
+}
+
+function normalizeEntry(entry) {
+  if (!entry || typeof entry !== 'object') return {};
+  if (typeof entry.fingerprint === 'string') return { code: entry };
+  return entry;
+}
 
 export function reviewPath(root) {
   return `${workspace(root).dot}/review.json`;
@@ -86,9 +104,10 @@ export function taskFiles(root, task, changed) {
 
 /**
  * Review status of every task. Returns
- * { pending: [{task_id, agent, files, reason}], reviewed: [task_id], unowned: [path], verified: [task_id], git: bool }.
+ * { kind, pending: [{task_id, agent, files, reason}], reviewed: [task_id], unowned: [path], verified: [task_id], git: bool }
+ * for one review kind (`code` by default, or `security`).
  */
-export function reviewStatus(root) {
+export function reviewStatus(root, { kind = 'code' } = {}) {
   const { plan } = loadPlan(root);
   const tasks = plan?.tasks || [];
   const state = loadState(root);
@@ -103,7 +122,7 @@ export function reviewStatus(root) {
     for (const f of files) claimed.add(f);
     if (taskState(state, task.task_id) !== 'VERIFIED') continue;
     verified.push(task.task_id);
-    const prior = review.tasks[task.task_id];
+    const prior = reviewRecord(review.tasks[task.task_id], kind);
     const fingerprint = fingerprintFiles(root, files);
     if (prior && prior.fingerprint === fingerprint) {
       reviewed.push(task.task_id);
@@ -112,14 +131,14 @@ export function reviewStatus(root) {
     pending.push({ task_id: task.task_id, agent: task.agent, files, reason: prior ? 'changed since review' : 'never reviewed' });
   }
   const unowned = (changed || []).filter((f) => !claimed.has(f) && !tasks.some((t) => matchAny(f, t.files_owned || [], { anchored: true })));
-  return { pending, reviewed, unowned, verified, git: changed !== null };
+  return { kind, pending, reviewed, unowned, verified, git: changed !== null };
 }
 
 /**
- * Record a review of VERIFIED tasks. Returns { marked: [{task_id, fingerprint, files}], errors: [text] };
+ * Record a review (of `kind`) of VERIFIED tasks. Returns { kind, marked: [{task_id, fingerprint, files}], errors: [text] };
  * nothing is written when any task is unknown or not VERIFIED.
  */
-export function markReviewed(root, taskIds, { reviewer = null } = {}) {
+export function markReviewed(root, taskIds, { reviewer = null, kind = 'code' } = {}) {
   const { plan } = loadPlan(root);
   const tasks = plan?.tasks || [];
   const state = loadState(root);
@@ -140,7 +159,11 @@ export function markReviewed(root, taskIds, { reviewer = null } = {}) {
   });
   updateJson(reviewPath(root), EMPTY, (data) => {
     if (!data.tasks || typeof data.tasks !== 'object') data.tasks = {};
-    for (const m of marked) data.tasks[m.task_id] = { fingerprint: m.fingerprint, files: m.files, reviewed_at: at, reviewer: reviewer || null };
+    for (const m of marked) {
+      const entry = normalizeEntry(data.tasks[m.task_id]);
+      entry[kind] = { fingerprint: m.fingerprint, files: m.files, reviewed_at: at, reviewer: reviewer || null };
+      data.tasks[m.task_id] = entry;
+    }
   });
-  return { marked, errors: [] };
+  return { kind, marked, errors: [] };
 }

@@ -236,6 +236,18 @@ export function restoreOwned(root, entry, { otherLocks = [] } = {}) {
       }
     }
   }
+  // `git checkout` applies the working-tree filters (core.autocrlf on Windows turns LF into CRLF), so the file
+  // can differ from what was there at dispatch. When it does, the raw blob is the exact bytes in most cases;
+  // keep whichever matches the recorded hash.
+  for (const p of fromBase) {
+    const abs = path.join(root, p);
+    if (fs.existsSync(abs) && sha256(abs) === recorded.get(p).sha256) continue;
+    const blob = git(root, ['cat-file', 'blob', `${entry.base}:${p}`], { encoding: 'buffer' });
+    if (blob.status === 0 && crypto.createHash('sha256').update(blob.stdout).digest('hex') === recorded.get(p).sha256) {
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, blob.stdout);
+    }
+  }
   for (const p of out.restored) {
     const abs = path.join(root, p);
     if (!fs.existsSync(abs) || sha256(abs) !== recorded.get(p).sha256) out.mismatched.push(p);

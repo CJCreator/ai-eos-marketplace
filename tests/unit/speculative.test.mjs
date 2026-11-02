@@ -212,3 +212,17 @@ test('wiring: opening a recovery item for a dependency cancels its speculative d
   assert.equal(loadSpeculative(dir).entries.at(-1).status, 'cancelled');
   assert.ok(!fs.existsSync(path.join(dir, 'src/text/normalize.js')));
 });
+
+test('S-2: restore is byte-exact under core.autocrlf (git checkout would write CRLF; the raw blob is used)', () => {
+  const dir = chainProject();
+  // What Windows runners do by default: checkout converts LF to CRLF in the working tree.
+  spawnSync('git', ['config', 'core.autocrlf', 'true'], { cwd: dir, encoding: 'utf8' });
+  report(dir, 'TXT-001');
+  const base = read(dir, 'test/normalize.test.js');
+  assert.equal(base, '// baseline\n', 'the working copy holds LF bytes');
+  acquireLock(dir, TXT2(), { config: SPEC });
+  write(dir, 'test/normalize.test.js', 'agent rewrite\n');
+  const [r] = cancelSpeculative(dir, 'TXT-001');
+  assert.deepEqual(r.restore.mismatched, []);
+  assert.equal(read(dir, 'test/normalize.test.js'), base, 'byte for byte, no CRLF');
+});

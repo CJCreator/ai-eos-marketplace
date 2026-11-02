@@ -158,3 +158,57 @@ Integration (orchestrator): run the full suite, `tsc`, strict validation and `cl
 - PAR-6: `review pending` and `review mark` record incremental reviews, and a later change re-lists the task.
 - PAR-7: `plan check` reports parallelism and the speedup.
 - PAR-8: The full suite passes on Linux, and CI is green on Windows and macOS before merging.
+
+## Round 2: keep the run time in check
+
+1.6.0 removes the barriers. What remains is that nothing *predicts* or *bounds* run time, a slow or stuck agent
+is only noticed after `stale_lock_minutes` without file activity, security review still runs once at the end,
+and check concurrency is a fixed 4.
+
+### P7 Duration estimate before approval (engine)
+- `scripts/lib/estimate.mjs` (new):
+  - `taskMinutes(root, config)` → minutes per complexity. Uses the median of `started_at → REPORTED`
+    durations from earlier workflows when at least 3 samples exist (state histories in
+    `engineering/archive/*/.ai-eos/state.json` plus the current one), else `config.estimates`
+    (default `{XS:5,S:10,M:20,L:35,XL:60}`).
+  - `simulate({plan, minutes, slots, scheduling, state?, now?})` → `{ makespan_ms, by_task: {id:{start_ms,end_ms}} }`.
+    A list-scheduling simulation of the real scheduler (rolling: critical path first, ownership overlap and
+    slots; waves: barrier per wave). Adds a fixed verification cost per task (`estimates.verify_minutes`,
+    default 2).
+- `plan check` prints `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)`; JSON `estimate`
+  `{ rolling_ms, waves_ms, serial_ms, minutes_per_complexity, source: 'history'|'defaults', samples }`.
+- New config `time_budget_minutes` (default null). When the rolling estimate exceeds it, `plan check` warns and
+  names the critical-path tasks to split (the L/XL ones on the path).
+- Dispatch event and `tasks dispatch` JSON carry `estimate_ms` per task.
+
+### P8 Overdue agents (engine)
+- `annotateLocks` marks a lock `overdue: true` when it has run longer than `overdue_factor` (default 2) × its
+  estimate, even while it still writes files (stale stays as is). `lock list` shows `OVERDUE`, `tasks ready`
+  JSON gains `overdue: [task_id]`.
+- `refreshProgress` also writes `progress.eta_ms` (simulated remaining makespan from now with current states and
+  running locks) into `state.json` and the progress event.
+
+### P9 Faster checks and incremental security review (engine)
+- `parallel_checks: "auto"` (new default) = max(2, min(8, cpus − 1)); a number still wins.
+- `review pending|mark|status --kind code|security` (default `code`): `review.json` keeps one record per kind
+  (`tasks.T.code`, `tasks.T.security`; an old flat record reads as `code`). Security review then runs
+  incrementally during execution as well; the final security review covers only `--kind security` pending.
+
+### P10 Skills, docs, live view
+- run/ship: dispatch `security-engineer` alongside `code-reviewer` on incremental batches (`--kind security`);
+  on an OVERDUE lock, look at the agent (its transcript/output), and if it is looping, stop it, release the lock
+  and re-dispatch with a narrower packet or split the task via re-plan; never wait silently.
+- plan: present the estimate; with `time_budget_minutes` exceeded, split the named tasks before submitting.
+- docs/README/CHANGELOG (1.6.0 entry extended).
+- Live view: ETA in the band (`~38m left`) from `progress.eta_ms`; overdue tasks marked `⌛` in pane and band.
+
+| Agent | Owns |
+|---|---|
+| F estimate | `lib/estimate.mjs` (new), `lib/plan.mjs`, `cmd/plan.mjs`, `cmd/tasks.mjs`, `lib/progress.mjs`, `lib/locks.mjs`, `cmd/lock.mjs`, `lib/status.mjs`, `lib/config.mjs`, `schemas/config.schema.json`, `templates/ai-eos.config.json`, `tests/unit/estimate.test.mjs` |
+| G checks+review | `cmd/check.mjs`, `lib/review.mjs`, `cmd/review.mjs`, `tests/unit/review.test.mjs`, `tests/unit/checks-auto.test.mjs` |
+| H skills/docs | `skills/**`, `agents/**`, `docs/**`, READMEs, CHANGELOG |
+| I live view | `hooks/live/**`, `types/index.d.ts`, `hooks/register.tsx` |
+
+Acceptance: PAR-9 the estimate matches a hand-computed schedule on a fixture; PAR-10 an over-budget plan warns
+and names the tasks; PAR-11 a lock past 2× estimate is OVERDUE; PAR-12 `auto` resolves within [2,8];
+PAR-13 code and security reviews are tracked separately and old review.json still reads.

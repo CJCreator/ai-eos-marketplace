@@ -1,4 +1,7 @@
-// Live end-to-end scenarios A–G: real `claude -p` sessions with the plugin loaded from disk.
+// Live end-to-end scenarios A–G, P, Q: real `claude -p` sessions with the plugin loaded from disk.
+// 1.8.0 surface: /ai-eos:setup, /ai-eos:go, /ai-eos:decide, /ai-eos:status, /ai-eos:release. The stage procedures
+// (analyze, plan, run, review, verify, ship) are internal skills loaded by /ai-eos:go; the scenarios reach each stage
+// through go's flags (--stop-after analyze|plan, --no-review, --no-recover, --mandatory) or by resuming a seeded state.
 // Spends model tokens (each run capped with --max-budget-usd). Assertions are deterministic checks
 // on the artifacts the engine and hooks produce, never on the model's prose.
 // Usage: node tests/e2e/run-scenarios.mjs [A B C D E F G P Q] [--model sonnet]
@@ -22,6 +25,8 @@ const MODEL = args.includes('--model') ? args[args.indexOf('--model') + 1] : 'so
 const MODE = process.env.AIEOS_E2E_MODE || 'default';
 const selected = args.filter((a) => /^[A-GPQ]$/.test(a));
 const RUN = selected.length ? new Set(selected) : new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'P']);
+// Appended to prompts that carry a request. Never append it to a bare `/ai-eos:go [flags]`: any text there is a new
+// request, which go refuses while a feature is in flight (it offers --worktree instead).
 const NON_INTERACTIVE = ' -- (non-interactive run: do not ask questions; record open questions with recommended defaults and continue)';
 const CANARY = 'AIEOS_CANARY_7f3a9c1e';
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -143,7 +148,16 @@ const TASKS_NODE = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'e2e', 's
 const REQS_PY = fs.readFileSync(path.join(REPO, 'tests', 'e2e', 'seed', 'python-requirements.md'), 'utf8');
 const TASKS_PY = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'e2e', 'seed', 'python-tasks.json'), 'utf8'));
 
+// A seeded scenario skips setup: /ai-eos:go runs setup first when repo-analysis.md holds no survey, so write a
+// minimal one between the survey markers (the scenarios under test start after the survey).
+function seedSurvey(dir) {
+  const text = readText(dir, 'engineering/repo-analysis.md');
+  if (text.includes('<!-- ai-eos:survey:start -->')) return;
+  write(dir, 'engineering/repo-analysis.md', `${text}\n<!-- ai-eos:survey:start -->\n## Survey (seeded by the e2e harness)\n\nFixture repository; the scenario seeds requirements and the plan directly.\n<!-- ai-eos:survey:end -->\n`);
+}
+
 function seedPlan(dir, reqs, tasks, config) {
+  seedSurvey(dir);
   write(dir, 'engineering/requirements.md', `${readText(dir, 'engineering/requirements.md')}\n${reqs}`);
   write(dir, 'engineering/.ai-eos/tasks.json', tasks);
   if (config) write(dir, 'engineering/ai-eos.config.json', { ...readJson(dir, 'engineering/ai-eos.config.json'), ...config });
@@ -169,7 +183,9 @@ let nodeAnalyzed = null;
 scenario('A', 'Analyze an existing repository (Node.js and Python)', (check) => {
   for (const fixture of ['node-web', 'python-service']) {
     const dir = project(fixture);
-    const r = claude(dir, `/ai-eos:analyze FEATURE_REQUEST.md${NON_INTERACTIVE}`, { budget: 3, label: `A-${fixture}` });
+    // 1.7: /ai-eos:analyze FEATURE_REQUEST.md. 1.8: go stops after the analysis (on a fresh repository it runs
+    // setup's survey first, then the requirement analysis), leaving the workflow in PLANNING.
+    const r = claude(dir, `/ai-eos:go FEATURE_REQUEST.md --stop-after analyze${NON_INTERACTIVE}`, { budget: 5, label: `A-${fixture}` });
     const trace = aieos(dir, 'trace', '--json').json;
     const reqIds = Object.keys(trace?.verdicts || {});
     check(`${fixture}: requirements.md has ≥2 parseable REQ IDs`, reqIds.length >= 2, reqIds.join(','));
@@ -190,11 +206,13 @@ scenario('A', 'Analyze an existing repository (Node.js and Python)', (check) => 
 scenario('B', 'Generate a feature implementation plan', (check) => {
   const dir = nodeAnalyzed || (() => {
     const d = project('node-web');
+    seedSurvey(d);
     write(d, 'engineering/requirements.md', `${readText(d, 'engineering/requirements.md')}\n${REQS_NODE}`);
     aieos(d, 'state', 'set', 'PLANNING', '--reason', 'seeded');
     return d;
   })();
-  claude(dir, `/ai-eos:plan${NON_INTERACTIVE}`, { budget: 3, label: 'B-plan' });
+  // 1.7: /ai-eos:plan. 1.8: a bare go resumes PLANNING and stops right after `plan check --submit`.
+  claude(dir, '/ai-eos:go --stop-after plan', { budget: 3, label: 'B-plan' });
   const pc = aieos(dir, 'plan', 'check', '--json').json;
   check('tasks.json passes the engine plan check', pc?.ok === true, (pc?.errors || []).join('; '));
   const tasks = readJson(dir, 'engineering/.ai-eos/tasks.json')?.tasks || [];
@@ -210,11 +228,13 @@ scenario('C', 'Execute independent frontend and backend tasks', (check) => {
   const dir = project('node-web');
   const pc = seedPlan(dir, REQS_NODE, TASKS_NODE);
   check('seeded plan valid and submitted', pc.code === 0 && readJson(dir, 'engineering/.ai-eos/state.json').state === 'AWAITING_APPROVAL', pc.out);
-  const ap = claude(dir, '/ai-eos:plan approve', { budget: 1, label: 'C-approve' });
+  const ap = claude(dir, '/ai-eos:decide approve plan', { budget: 1, label: 'C-approve' });
   const approvals = readJson(dir, 'engineering/.ai-eos/approvals.json')?.approvals || [];
-  check('typed /ai-eos:plan approve recorded via hook', approvals.length === 1 && approvals[0].source === 'UserPromptExpansion', JSON.stringify(approvals));
+  check('typed /ai-eos:decide approve plan recorded via hook', approvals.length === 1 && approvals[0].source === 'UserPromptExpansion', JSON.stringify(approvals));
   check('state READY after approval', readJson(dir, 'engineering/.ai-eos/state.json').state === 'READY');
-  const run = claude(dir, `/ai-eos:run${NON_INTERACTIVE}`, { budget: 3, label: 'C-run' });
+  // 1.7: /ai-eos:run. 1.8: a bare go resumes from READY and ships (run, then verify); --no-review keeps the scope
+  // of the old run stage (no reviewer agents).
+  const run = claude(dir, '/ai-eos:go --no-review', { budget: 4, label: 'C-go' });
   const state = readJson(dir, 'engineering/.ai-eos/state.json');
   const ts = (id) => state.tasks[id]?.history || [];
   check('BE-001 and FE-001 verified', ['BE-001', 'FE-001'].every((id) => state.tasks[id]?.state === 'VERIFIED'), JSON.stringify(Object.fromEntries(Object.entries(state.tasks).map(([k, v]) => [k, v.state]))));
@@ -236,11 +256,12 @@ scenario('C', 'Execute independent frontend and backend tasks', (check) => {
 scenario('P', 'Run and verify an approved plan with no pre-approved permissions (no prompts)', (check) => {
   const dir = project('node-web');
   seedPlan(dir, REQS_NODE, TASKS_NODE);
-  claude(dir, '/ai-eos:plan approve', { budget: 1, label: 'P-approve' });
+  claude(dir, '/ai-eos:decide approve plan', { budget: 1, label: 'P-approve' });
   check('plan approved by the typed command', readJson(dir, 'engineering/.ai-eos/state.json').state === 'READY');
-  const run = claude(dir, `/ai-eos:run${NON_INTERACTIVE}`, { budget: 3, label: 'P-run', preapproved: false });
-  const ver = claude(dir, `/ai-eos:verify --mandatory${NON_INTERACTIVE}`, { budget: 2, label: 'P-verify', preapproved: false });
-  const denials = [...run.denials, ...ver.denials];
+  // 1.7: /ai-eos:run, then /ai-eos:verify --mandatory. 1.8: one bare go resumes from READY through run, review and
+  // verify; --mandatory scopes its final checks as the old verify call did.
+  const go = claude(dir, '/ai-eos:go --mandatory', { budget: 5, label: 'P-go', preapproved: false });
+  const denials = [...go.denials];
   // Any denial is a prompt the developer would have had to answer (in -p mode a guard `ask` becomes a denial),
   // so the in-plan path must produce none at all.
   check('no permission prompts on the in-plan path (auto_allow)', denials.length === 0, JSON.stringify(denials).slice(0, 400));
@@ -308,7 +329,9 @@ scenario('D', 'Detect a deliberately failing test', (check) => {
   aieos(dir, 'lock', 'release', 'BE-001');
   aieos(dir, 'state', 'set', 'INTEGRATING', '--reason', 'e2e seed');
   aieos(dir, 'state', 'set', 'VERIFYING', '--reason', 'e2e seed');
-  const r = claude(dir, `/ai-eos:verify --no-recover${NON_INTERACTIVE}`, { budget: 2, label: 'D-verify' });
+  // 1.7: /ai-eos:verify --no-recover. 1.8: a bare go resumes VERIFYING (ship's verify section); --no-recover records
+  // the failure without correcting it, --no-review keeps the old verify-only scope.
+  const r = claude(dir, '/ai-eos:go --no-recover --no-review', { budget: 2, label: 'D-go' });
   const latest = aieos(dir, 'check', 'list', '--json').json?.checks?.find((c) => c.check_id === 'CHK-PY-UNIT')?.latest;
   check('failing check recorded as FAIL from a real run', latest?.verdict === 'FAIL' && latest?.exit_code === 1 && latest?.recorded_by === 'aieos check run', JSON.stringify(latest));
   check('failure details captured in evidence', /FAIL|AssertionError|test_bulk/i.test(latest?.failure_details || ''));
@@ -321,7 +344,8 @@ scenario('D', 'Detect a deliberately failing test', (check) => {
 scenario('E', 'Correction workflow resolves a controlled failure', (check) => {
   if (!pyDir) throw new Error('Scenario E needs scenario D in the same run');
   const dir = pyDir;
-  const r = claude(dir, `/ai-eos:verify${NON_INTERACTIVE}`, { budget: 3, label: 'E-verify' });
+  // 1.7: /ai-eos:verify. 1.8: a bare go resumes the failed verification with recovery on.
+  const r = claude(dir, '/ai-eos:go --no-review', { budget: 3, label: 'E-go' });
   const items = readJson(dir, 'engineering/.ai-eos/recovery.json')?.items || [];
   const rec = items.find((i) => i.check_id === 'CHK-PY-UNIT');
   check('recovery item opened for the failure', Boolean(rec), JSON.stringify(items));

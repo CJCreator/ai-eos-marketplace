@@ -46,10 +46,13 @@ Run `AIEOS approval status` and `AIEOS state get`; report; stop.
 5. Write `engineering/.ai-eos/tasks.json` and the narrative sections of `engineering/plan.md`.
 6. `AIEOS plan check`. Fix all errors and re-run until it passes. Fix each pair it warns is serialized by an
    ownership overlap (narrow the globs) and check its parallelism line: speedup near 1 means the plan is serial.
+   If `time_budget_minutes` is set and the estimate exceeds it, split the critical-path tasks it names (narrowing
+   their ownership) and re-check before submitting.
 7. `AIEOS plan check --submit`. With approval required (default), the workflow moves to `AWAITING_APPROVAL`; if the
    config disables approval, to `READY`.
-8. Present the plan: tasks (ID, title, agent, depends on, ownership), waves, the critical path and speedup, P2 tasks, checks per
-   requirement, waivers, pre-existing failures and risks.
+8. Present the plan: tasks (ID, title, agent, depends on, ownership), waves, the critical path and speedup, the
+   estimate line as printed (`estimate: ~1h10m with 7 slots …`; it calibrates from past workflows, so say when it
+   still uses the defaults), P2 tasks, checks per requirement, waivers, pre-existing failures and risks.
 9. If awaiting approval, tell the developer exactly:
    > Review `engineering/plan.md`. To approve, type **`/ai-eos:plan approve`**. Any later edit to the plan requires approval again.
 

@@ -49,7 +49,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
-| Added in 1.6 | `review [pending] [--json]` · `review mark <TASK...> [--reviewer REVIEW-NNN]` (orchestrator only) · `review status`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`; `plan check` reports parallelism |
+| Added in 1.6 | `review [pending] [--kind code\|security] [--json]` · `review mark <TASK...> [--kind code\|security] [--reviewer REVIEW-NNN]` (orchestrator only) · `review status [--kind …]`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`, `overdue`, `estimate_ms`; `plan check` reports parallelism and the estimate; `lock list` marks `OVERDUE` |
 | Added in 1.1–1.5 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing [--tokens]`, `archive`, `guard explain`, `lock release --stale`, `plan amend`, `events [tail\|list]` |
 | Workspace | `init` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
 | Analysis | `detect` · `trace` · `scan secrets [--fail-on-findings]` |
@@ -65,19 +65,37 @@ They resolve to each developer's installed copy at run time.
 
 ## Parallel execution (1.6)
 
-Three config keys in `engineering/ai-eos.config.json` decide how much runs at once:
+These config keys in `engineering/ai-eos.config.json` decide how much runs at once and how long it may take:
 
 | Key | Default | Effect |
 |---|---|---|
-| `max_parallel_agents` | `7` | Agent slots, including a background reviewer |
+| `max_parallel_agents` | `7` | Agent slots, including background reviewers (code and security, one each) |
 | `scheduling` | `"rolling"` | `rolling`: `tasks ready`/`dispatch` take ready tasks from **any** wave, highest critical-path rank first, skipping one whose `files_owned` overlap a running or already-picked task (listed in `blocked_by_overlap`). `waves`: only the first wave with a ready task, as in 1.5 |
 | `verification` | `"rolling"` | `rolling`: each task is verified as it reports, while others still run. `wave`: verify only when no lock is held, as in 1.5 |
+| `parallel_checks` | `"auto"` | Checks `check run-many` runs at once: `auto` = max(2, min(8, cpus − 1)); a number wins |
+| `estimates` | `{XS:5,S:10,M:20,L:35,XL:60}` | Minutes per complexity until 3 past samples exist; `verify_minutes` (default 2) is added per task |
+| `time_budget_minutes` | `null` | When the estimate exceeds it, `plan check` warns and names the critical-path tasks to split |
+| `overdue_factor` | `2` | A lock running longer than this × its task's estimate is `OVERDUE` |
 
 **Critical path.** A task's rank is its complexity weight (XS 1, S 2, M 3, L 5, XL 8) plus the heaviest chain of
 tasks that depend on it. `tasks dispatch --json` returns `rank` and `critical` per dispatch; the `dispatch` event
 carries both and `scheduling`. `plan check` prints one parallelism line (tasks, waves, max width, critical path
 length, speedup = total weight / critical length; `parallelism` in `--json`) and warns about each pair of tasks
 serialized by an ownership overlap, naming the globs.
+
+**Estimate.** `plan check` simulates the scheduler (critical path first, ownership overlap, slots; a barrier per
+wave in waves mode) and prints `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)`; `--json` has
+`estimate: { rolling_ms, waves_ms, serial_ms, minutes_per_complexity, source: "history" | "defaults", samples }`.
+Minutes per complexity are the median `started_at → REPORTED` of earlier workflows (the archive plus the current one)
+once there are 3 samples, so estimates calibrate as you use AI-EOS. `tasks dispatch --json` and the `dispatch` event
+carry `estimate_ms` per task. While a run is on, `progress.eta_ms` in `state.json` (and the `progress` event) is the
+simulated time left from the current states and running locks.
+
+**Overdue agents.** A lock past `overdue_factor` × its estimate is `overdue` even while the agent still writes files
+(`STALE` is unchanged: no file activity for `stale_lock_minutes`). `lock list` prints `OVERDUE`, `tasks ready --json`
+lists `overdue: [task_id]`. The orchestrator then reads the agent's output and recent `tool` events; a stuck or looping
+agent is stopped, its lock released and the task re-dispatched once with a narrower packet; a second overrun blocks
+it or splits it by re-plan.
 
 **Rolling verification.** A check run records `concurrent_tasks`, the tasks holding a lock when it started. When
 there are any, the evidence also stores `scoped_fingerprint`, the tree fingerprint with their `files_owned` left
@@ -89,16 +107,19 @@ opens no recovery item and counts no attempt ("FAIL while T1, T2 were running: r
 counts as not ok. `--if-stale` reuse and `gate --complete` stay strict (full fingerprint), and integration runs every
 mandatory check with no lock held, so a regression between tasks cannot slip through.
 
-**Incremental review.** `aieos review pending` (the default subcommand) lists VERIFIED tasks whose touched files
+**Incremental review.** Two kinds, `--kind code` (default) and `--kind security`, tracked separately.
+`aieos review pending` (the default subcommand) lists VERIFIED tasks whose touched files
 (the merge-base diff plus untracked files, matched against ownership and the report's `files_created`/
-`files_modified`) were never reviewed or changed since their last review, and changed files no task owns:
+`files_modified`) were never reviewed for that kind or changed since their last review, and changed files no task owns:
 `{ pending: [{ task_id, agent, files, reason: "never reviewed" | "changed since review" }], unowned: [path] }`.
 `review status` prints `{ verified, reviewed, pending, unowned, pending_tasks }`. During `/ai-eos:run` and `/ai-eos:ship`, after about three VERIFIED
-tasks the orchestrator dispatches `code-reviewer` (`REVIEW-NNN`) in the background on that list, then
-`aieos review mark <TASK...> --reviewer REVIEW-NNN` records `engineering/.ai-eos/review.json`
-(`{ tasks: { T: { fingerprint, reviewed_at, reviewer } } }`, committed) and emits a `review` event. `mark` accepts
+tasks the orchestrator dispatches `code-reviewer` (`REVIEW-NNN`, `--kind code`) and `security-engineer` (`SEC-NNN`,
+`--kind security`) in the background on their lists, one slot each, then
+`aieos review mark <TASK...> --kind code|security --reviewer …` records `engineering/.ai-eos/review.json`
+(`{ tasks: { T: { code: { fingerprint, reviewed_at, reviewer }, security: { … } } } }`, committed; an old flat record
+reads as `code`) and emits a `review` event. `mark` accepts
 only VERIFIED tasks and is all-or-nothing: one ineligible task refuses the whole call. The final review stage covers only what is still
-pending; the security engineer always reviews the whole diff. `review pending` and `review status` are read-only and open to
+pending, each reviewer on its own kind, and a reviewer with nothing pending is skipped. `review pending` and `review status` are read-only and open to
 subagents; `review mark` is denied to them. `archive` keeps `review.json` in the archive and resets it.
 
 **Recovery in parallel.** Failures owned by different tasks with disjoint ownership are corrected at once (one
@@ -155,16 +176,16 @@ written by `scripts/lib/events.mjs` under the workspace lock, never throws, rota
 |---|---|
 | `state` | `from, to, actor, reason` |
 | `task` | `task_id, from, to, actor, reason` |
-| `dispatch` | `task_id, agent, subagent_type, model, wave, description, rank, critical, scheduling` |
+| `dispatch` | `task_id, agent, subagent_type, model, wave, description, rank, critical, scheduling, estimate_ms` |
 | `report` | `task_id, agent_id, agent_type, status, valid, transition, superseded` |
 | `lock` | `task_id, action: acquired \| bound \| released \| stale, agent_id` |
 | `check` | `check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt, concurrent` |
 | `recovery` | `id, check_id, action: opened \| attempt \| resolved \| blocked \| reopened \| note, attempts, max_attempts` |
 | `prompt` | `tool, summary, agent_type, agent_id` (a permission prompt the person must answer) |
 | `tool` | `tool, agent_type, agent_id, task_id, summary` (a file written or command run; redacted) |
-| `progress` | `percent, phase` |
+| `progress` | `percent, phase, eta_ms` |
 | `archive` | `workflow_id, archive_dir, final_state` |
-| `review` | `task_ids, reviewer` (an incremental review recorded by `review mark`) |
+| `review` | `task_ids, reviewer, kind` (an incremental review recorded by `review mark`) |
 | `usage` | `scope: workflow \| agent \| task \| phase, id, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd, model` |
 
 `aieos events tail` prints the last events; `aieos events list --type check --json` filters. The same log feeds

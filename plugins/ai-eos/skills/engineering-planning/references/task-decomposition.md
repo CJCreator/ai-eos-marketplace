@@ -45,6 +45,9 @@ not by the number of tasks, so:
 - **Read `plan check`.** Its parallelism line reports `max_width`, the critical path and the speedup (total weight /
   critical length; near 1 means the plan is effectively serial). Each "serialized by ownership overlap" warning names
   the two tasks and the globs; narrow them before submitting.
+- **Read the estimate.** `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)` simulates the scheduler with
+  minutes per complexity (the median of past workflows once there are 3 samples, else `estimates` in the config).
+  Over `time_budget_minutes`, `plan check` names the L/XL tasks on the critical path: split those first.
 
 ## Example tasks.json
 

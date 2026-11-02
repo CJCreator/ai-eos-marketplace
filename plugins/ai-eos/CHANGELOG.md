@@ -8,7 +8,8 @@ versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **
 
 Parallel development everywhere. A 1.5.0 run waited at four barriers: dispatch took whole waves, verification
 waited until no agent was editing, review started only after everything was verified, and recovery fixed one
-failure at a time. 1.6.0 removes all four, so agent slots stay busy and the critical path sets the wall time.
+failure at a time. 1.6.0 removes all four, so agent slots stay busy and the critical path sets the wall time,
+and keeps the run time in check: estimated before approval, bounded per agent, with security reviewed as it goes.
 
 ### Added
 - **Rolling scheduler** (`scripts/lib/schedule.mjs`): `tasks ready` and `tasks dispatch` take ready tasks from any
@@ -22,11 +23,21 @@ failure at a time. 1.6.0 removes all four, so agent slots stay busy and the crit
   `check run-many`, opens no recovery item and counts no attempt: re-run it after the listed tasks report.
 - **Incremental review:** `aieos review pending|mark|status` and `engineering/.ai-eos/review.json`. During `/ai-eos:run`
   and `/ai-eos:ship` a background `code-reviewer` (`REVIEW-NNN`, one slot) reviews verified tasks every few
-  completions; the final review covers only what is still pending, plus security over the whole diff. New `review`
-  event.
+  completions; the final review covers only what is still pending. New `review` event.
 - **Plan parallelism:** `plan check` prints the critical path, max width and speedup (total weight / critical
   length; `parallelism` in `--json`) and warns about each pair of tasks serialized by an ownership overlap.
 - Config keys `scheduling` (`rolling` | `waves`) and `verification` (`rolling` | `wave`), both `rolling` by default.
+- **Duration estimate** (`scripts/lib/estimate.mjs`): `plan check` simulates the scheduler and prints
+  `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)` (`estimate` in `--json`). Minutes per complexity
+  are the median of past workflows once there are 3 samples, else config `estimates` (`{XS:5,S:10,M:20,L:35,XL:60}`,
+  `verify_minutes` 2). New `time_budget_minutes` (default `null`): over it, `plan check` warns and names the
+  critical-path tasks to split. Dispatches and the `dispatch` event carry `estimate_ms`.
+- **Overdue agents:** a lock running past `overdue_factor` (default 2) × its estimate is `OVERDUE` in `lock list`
+  and `overdue[]` in `tasks ready --json`, even while it still writes files. `progress.eta_ms` (state and the
+  `progress` event) holds the estimated time left.
+- **Incremental security review:** `review pending|mark|status --kind code|security` (default `code`); `review.json`
+  keeps one record per kind (an old flat record reads as `code`); the `review` event gains `kind`.
+- `parallel_checks: "auto"` (new default) = max(2, min(8, cpus − 1)); a number still wins.
 
 ### Changed
 - `run`, `ship`, `multi-agent-execution` and its dispatch protocol: a rolling loop with no wave barrier. On each
@@ -35,9 +46,16 @@ failure at a time. 1.6.0 removes all four, so agent slots stay busy and the crit
 - `failure-recovery`: failures owned by different tasks with disjoint ownership are corrected in parallel (one
   dispatch message, re-run together with `check run-many`); several failures of one task share one correction.
 - `engineering-planning` and `/ai-eos:plan`: plan for width (narrow ownership, split XL tasks on the critical path,
-  real dependencies only) and fix the pairs `plan check` reports as serialized.
-- Live view: the band shows slots in use (`▶ 5/7 slots`); the pane marks critical-path tasks `◆` and a concurrent
-  FAIL `✖~`.
+  real dependencies only) and fix the pairs `plan check` reports as serialized; present the estimate, and over
+  `time_budget_minutes` split the named tasks before submitting.
+- `run`, `ship`, `multi-agent-execution`, `review`: `security-engineer` (`SEC-NNN`) runs in the background beside
+  `code-reviewer` on verified batches (`--kind security`, one slot each); the final review gives each reviewer only
+  its own pending scope and skips one with nothing pending. An `OVERDUE` agent is inspected (its output, recent
+  `tool` events): stuck or looping → stopped, lock released, re-dispatched once with a narrower packet; a second
+  overrun blocks it or splits it by re-plan.
+- `/ai-eos:status` shows the ETA and overdue tasks.
+- Live view: the band shows slots in use (`▶ 5/7 slots`) and the time left (`~38m left`); the pane marks
+  critical-path tasks `◆`, a concurrent FAIL `✖~` and overdue tasks `⌛` (band too).
 - Settings template pins `v1.6.0`.
 
 ### Notes

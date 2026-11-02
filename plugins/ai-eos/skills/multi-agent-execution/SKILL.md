@@ -41,11 +41,17 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
 7. `FAIL (concurrent)`: the check ran while the listed tasks were editing. No recovery item, no attempt. Re-run it
    after they report. Any other FAIL: follow the `failure-recovery` skill. Blocked agents: read their blockers;
    resolve them with the developer or re-plan (a plan change requires re-approval).
-8. Every ~3 VERIFIED tasks: background `ai-eos:code-reviewer` (`REVIEW-NNN`) on `aieos review pending --json`, one
-   slot; after its findings are handled, `aieos review mark <TASK>... --reviewer REVIEW-NNN`.
+8. Every ~3 VERIFIED tasks, in one message: background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
+   `aieos review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on `--kind security`, one slot
+   each, skipping one whose lists are empty. After its findings are handled:
+   `aieos review mark <TASK>... --kind code|security --reviewer REVIEW-NNN|SEC-NNN`.
 9. If a completion notification never comes and `aieos lock list` marks the lock `STALE`: `aieos lock release --stale`
    and re-dispatch once.
-10. Repeat until no tasks remain. Then `aieos integrate check`, `aieos state set INTEGRATING`, run every mandatory
+10. A lock marked `OVERDUE` (past `overdue_factor` × its estimate; `overdue[]` in `tasks ready --json`): never wait
+    silently. Read the agent's output and `aieos events list --type tool --last 30`. Stuck or looping → stop it,
+    `aieos lock release <TASK>`, re-dispatch once with a narrower packet; a second overrun → `BLOCKED` or a re-plan
+    that splits the task. Still progressing → say so and keep it.
+11. Repeat until no tasks remain. Then `aieos integrate check`, `aieos state set INTEGRATING`, run every mandatory
     check once on a quiet tree (no locks), and `aieos state set VERIFYING`.
 
 `verification: "wave"` or `scheduling: "waves"` in the config restores the 1.5.0 barrier: dispatch wave by wave and

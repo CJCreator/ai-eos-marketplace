@@ -18,8 +18,14 @@ on each completion (do not wait for the others):
     BLOCKED   -> read blockers; resolve with the developer or re-plan
     FAILED    -> re-dispatch once with its blockers/output (lock release + lock acquire), else BLOCKED
     invalid   -> aieos lock release T; aieos lock acquire T; re-dispatch once with the error; else BLOCKED
-    every ~3 VERIFIED: background code-reviewer on `aieos review pending --json` (one slot);
-                 after its findings are handled: aieos review mark <T...> --reviewer REVIEW-NNN
+    every ~3 VERIFIED: ONE message, background, one slot each, skip a reviewer with an empty list:
+                 code-reviewer     on `aieos review pending --kind code --json`
+                 security-engineer on `aieos review pending --kind security --json`
+                 after its findings are handled: aieos review mark <T...> --kind code|security --reviewer REVIEW-NNN|SEC-NNN
+    lock OVERDUE (lock list / tasks ready overdue[]): read its output + `aieos events list --type tool --last 30`
+                 progressing -> keep it, tell the developer
+                 stuck/looping -> stop it; aieos lock release T; re-dispatch once, narrower packet
+                 second overrun -> BLOCKED, or re-plan to split T
     aieos tasks dispatch --json       # refill free slots; ONE message for the new dispatches
     if nothing dispatchable and no lock held:
         all tasks VERIFIED -> integrate (every mandatory check, quiet tree); else report blocked tasks and stop
@@ -55,6 +61,6 @@ and append a **Correction** section with the failing check, the evidence ID, the
 ## Parallelism
 
 `tasks ready` enforces dependencies, ownership overlap with running and already-picked tasks, and
-`max_parallel_agents` minus running locks. A background reviewer takes a slot too: dispatch one task fewer
-(`--max`) while it runs. Launch each dispatchable set together in one message. Never dispatch a task that is not in
+`max_parallel_agents` minus running locks. Each background reviewer takes a slot too: dispatch one task fewer
+(`--max`) per reviewer while it runs. Launch each dispatchable set together in one message. Never dispatch a task that is not in
 the list, and never edit files a running task owns.

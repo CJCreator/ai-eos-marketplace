@@ -19,8 +19,10 @@ claude plugin install ai-eos@ai-eos-marketplace --scope user
 ## Parallel execution
 
 Since 1.6.0 a run has no wave barrier. Every free agent slot is refilled as soon as a task is verified, critical path
-first; each task is verified as it reports, while other agents still edit; a background code reviewer reviews
-verified tasks during the run; and independent failures are corrected in parallel. `scheduling: "waves"` and
+first; each task is verified as it reports, while other agents still edit; background code and security reviewers
+review verified tasks during the run; and independent failures are corrected in parallel. `plan check` estimates the
+run time before you approve (calibrated from past workflows, optional `time_budget_minutes`), and an agent running
+past twice its estimate is flagged `OVERDUE` and checked rather than waited on. `scheduling: "waves"` and
 `verification: "wave"` in `engineering/ai-eos.config.json` restore the 1.5 behaviour. Details:
 [plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#parallel-execution-16).
 

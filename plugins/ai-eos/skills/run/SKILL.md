@@ -45,21 +45,28 @@ protocol exactly:
      item is opened and no attempt is counted. Re-run that check after the listed tasks report; only a FAIL on a
      run without concurrent tasks goes to **failure-recovery**.
    - Real failures follow the **failure-recovery** skill. Blocked agents: resolve their blockers with the developer or re-plan.
-5. **Incremental review.** Once about three tasks are VERIFIED since the last review, dispatch a background reviewer
-   (see below). It takes one agent slot: while it runs, dispatch one task fewer (`--max`).
+5. **Incremental review.** Once about three tasks are VERIFIED since the last review, dispatch the background
+   reviewers (see below). Each takes one agent slot: while they run, dispatch that many tasks fewer (`--max`).
 6. Loop until every task is `VERIFIED` or explicitly blocked. A lock that `AIEOS lock list` marks `STALE` belongs to an
    agent that ended without a report: `AIEOS lock release --stale`, re-dispatch once, then treat a repeat as blocked.
+7. **Overdue.** A lock marked `OVERDUE` (`AIEOS lock list`; `overdue[]` in `AIEOS tasks ready --json`) has run longer
+   than `overdue_factor` × its estimate. Never wait silently: look at the agent's output and its recent tool events
+   (`AIEOS events list --type tool --last 30`). Still making progress → tell the developer and keep it. Stuck or
+   looping → stop it, `AIEOS lock release <TASK>`, and re-dispatch once with a narrower packet (what is done, what is
+   left, the loop to avoid). A second overrun → `AIEOS task set <TASK> BLOCKED --reason …` or a re-plan that splits it.
 
 With `verification: "wave"` (or `scheduling: "waves"`) in `engineering/ai-eos.config.json`, keep the 1.5.0 barrier:
 run the checks and `task done` only when `AIEOS lock list` is empty, and every FAIL is a real failure.
 
 ### Incremental review
 
-`AIEOS review pending --json` → `pending[]` (VERIFIED tasks never reviewed or changed since, with their files) and
-`unowned[]` (changed files no task owns). Dispatch `ai-eos:code-reviewer` in the background with task ID `REVIEW-NNN`, `model` from
-`AIEOS config models --review --json`, and that list as its scope. When it reports, handle its findings as
-`/ai-eos:review` does (confirm, correct inside the owning task, `task done`, `finding resolve`), then
-`AIEOS review mark <TASK>... --reviewer REVIEW-NNN`. Skip it when both lists are empty. `review mark`
+Two kinds, tracked separately: `AIEOS review pending --kind code --json` and `AIEOS review pending --kind security --json`,
+each → `pending[]` (VERIFIED tasks never reviewed for that kind or changed since, with their files) and `unowned[]`
+(changed files no task owns). In one message, dispatch in the background `ai-eos:code-reviewer` (`REVIEW-NNN`) on the
+code list and `ai-eos:security-engineer` (`SEC-NNN`) on the security list, `model` from
+`AIEOS config models --review --json`; skip a reviewer whose lists are both empty. When one reports, handle its
+findings as `/ai-eos:review` does (confirm, correct inside the owning task, `task done`, `finding resolve`), then
+`AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` (or `--kind security --reviewer SEC-NNN`). `review mark`
 takes only VERIFIED tasks and refuses the whole call if one is not.
 
 ## Integrate
@@ -74,7 +81,7 @@ takes only VERIFIED tasks and refuses the whole call if one is not.
 ## Report
 
 Tasks and their states, evidence IDs per task, integration results, open problems.
-Next steps, in this order: `/ai-eos:review` (code review of `review pending`, security over the whole diff), then
+Next steps, in this order: `/ai-eos:review` (each reviewer on its own `review pending --kind …`), then
 `/ai-eos:verify` (or `/ai-eos:ship` next time to do all three).
 
 ## Never

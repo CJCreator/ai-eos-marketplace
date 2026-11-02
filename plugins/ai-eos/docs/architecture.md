@@ -72,8 +72,12 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
    (`concurrent_tasks`) with a fingerprint that excludes their ownership: such a PASS verifies the task while only
    their files change, and such a FAIL opens no recovery item (re-run after they report). Integration then runs
    every mandatory check on a quiet tree. `verification: "wave"` restores the 1.5 wave barrier.
-6. Every few verified tasks a background code reviewer reviews `aieos review pending`; `aieos review mark` records
-   the reviewed fingerprint in `review.json`, so the final review covers only what changed since.
+6. Every few verified tasks background code and security reviewers review `aieos review pending --kind code` and
+   `--kind security`; `aieos review mark --kind …` records the reviewed fingerprint per kind in `review.json`, so the
+   final review covers only what changed since.
+7. `plan check` estimates the run by simulating this scheduler (`scripts/lib/estimate.mjs`, minutes per complexity
+   calibrated from past workflows); a lock past `overdue_factor` × its estimate is `OVERDUE`, and
+   `progress.eta_ms` holds the time left.
 
 ## Traceability
 

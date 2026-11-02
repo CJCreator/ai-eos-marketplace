@@ -61,7 +61,11 @@ parallel without touching the same files, each with objective validation.
     narrative sections of `engineering/plan.md` (Scope, Approach, Test strategy, Risks). Never edit generated sections.
 11. **Validate.** `aieos plan check`. Fix every error. Read its parallelism line (max width, critical path length,
     speedup = total weight / critical path) and fix each warned pair serialized by an ownership overlap (narrow the
-    globs, or make the dependency explicit if it is real) before presenting the plan.
+    globs, or make the dependency explicit if it is real) before presenting the plan. Read its estimate line
+    (`estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)`; minutes per complexity calibrate from past
+    workflows once there are enough samples, else `estimates` in the config). If `time_budget_minutes` is set and the
+    estimate exceeds it, `plan check` warns and names the critical-path tasks to split: split them (and narrow their
+    ownership) and re-check before submitting.
 
 ## Rules and constraints
 

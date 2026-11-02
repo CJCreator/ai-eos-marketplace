@@ -61,14 +61,18 @@ Details: [docs/architecture.md](docs/architecture.md).
   that blocks every edit outside the claimed task's files.
 - **Parallel everywhere:** a rolling scheduler refills each free agent slot as soon as a task is verified, critical
   path first, from any wave; each task is verified as it reports (a check run alongside other agents is scoped to
-  leave out their files); a background code reviewer reviews verified tasks during the run; independent failures
-  are corrected in parallel. `plan check` reports the plan's critical path and speedup.
+  leave out their files); background code and security reviewers review verified tasks during the run; independent
+  failures are corrected in parallel. `plan check` reports the plan's critical path and speedup.
+- **Run time in check:** `plan check` estimates the run before you approve (`estimate: ~1h10m with 7 slots (waves
+  ~2h05m, one agent ~4h30m)`), calibrated from your past workflows, and warns over `time_budget_minutes`, naming the
+  tasks to split; an agent running past `overdue_factor` × its estimate is flagged `OVERDUE` and checked, never
+  waited on silently; the live view shows the time left.
 - **Controlled recovery:** failures are recorded with diagnostics; unchanged retries are refused; the third failed
   attempt blocks the workflow until a developer intervenes.
 - **Right model per task:** reviewers and architecture/security analysis run on opus (sonnet for small, non-sensitive
   diffs), analysts on sonnet, and implementation tasks by complexity (XS → haiku, S/M → sonnet, L → opus),
   escalating after a failed fix.
-- **Fast verification:** checks run in parallel (`check run-many`), and a PASS is reused while the code it tested is
+- **Fast verification:** checks run in parallel (`check run-many`, one per CPU up to 8 by default), and a PASS is reused while the code it tested is
   unchanged (`--if-stale`). `aieos report timing` shows where the time went.
 - **No prompt fatigue:** with `auto_allow` (default) the guards approve every in-plan call themselves; you are asked only
   for deletions the plan does not list (`files_deleted`), changes outside the approved plan, unplanned P2 changes,
@@ -133,8 +137,9 @@ above the prompt that stays even when the pane is closed:
 ```
 
 State, completion bar, agent slots in use (`▶ 5/7 slots`; `wave a–b` when running tasks span several waves), one
-glyph per task (○ ready, ● running, ◐ reported, ✔ verified, ✖ failed, `✖~` a concurrent FAIL to re-run; the pane
-marks critical-path tasks `◆`), elapsed, tokens and cost of the workflow, and the context-window fill of your conversation. Milestones
+glyph per task (○ ready, ● running, ◐ reported, ✔ verified, ✖ failed, `✖~` a concurrent FAIL to re-run, `⌛` running
+past its estimate; the pane marks critical-path tasks `◆` and overdue ones `⌛`), elapsed, the estimated time left
+(`~38m left`), tokens and cost of the workflow, and the context-window fill of your conversation. Milestones
 (dispatch, verified, failed, blocked, completed) leave a one-row card in the transcript. Tokens and cost are written
 to `engineering/.ai-eos/usage.json` and shown by `aieos report timing --tokens`. The view reads and draws only; it
 cannot allow or deny a tool call. `/ai-eos-live open|close|toggle`; settings under `live` in the config.
@@ -174,11 +179,14 @@ Every transition is validated by the engine and appended to `engineering/.ai-eos
 |---|---|---|
 | `require_plan_approval` | `true` | Plans need `/ai-eos:plan approve` before implementation |
 | `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
-| `max_parallel_agents` | `7` | Agents dispatched at once (max 10), a background reviewer included |
+| `max_parallel_agents` | `7` | Agents dispatched at once (max 10), background reviewers included |
 | `scheduling` | `rolling` | `rolling`: dispatch ready tasks from any wave, critical path first. `waves`: one wave at a time (1.5 behaviour) |
 | `verification` | `rolling` | `rolling`: verify each task as it reports, while others run. `wave`: verify only when no agent runs (1.5 behaviour) |
-| `parallel_checks` | `4` | Checks `check run-many` runs at once (1 = serial); a check with `"serial": true` always runs alone |
+| `parallel_checks` | `auto` | Checks `check run-many` runs at once: `auto` = cpus − 1 within 2–8, or a number (1 = serial); a check with `"serial": true` always runs alone |
 | `stale_lock_minutes` | `45` | A task lock with no agent activity for this long is flagged stale (`aieos lock release --stale`) |
+| `estimates` | `{XS:5,S:10,M:20,L:35,XL:60}` | Minutes per task complexity for `plan check`'s estimate until 3 past samples exist; `verify_minutes` (2) per task |
+| `time_budget_minutes` | `null` | `plan check` warns when the estimate exceeds it and names the critical-path tasks to split |
+| `overdue_factor` | `2` | A task running longer than this × its estimate is flagged `OVERDUE` |
 | `commit_on_ship` | `false` | `/ai-eos:ship` commits the result after a passing gate |
 | `guards.concerns` | `ask` | `classifier`: in auto mode, deletions, unplanned P2 and off-plan edits go to Claude Code's classifier instead of you |
 | `models` | see [agent guide](docs/agent-guide.md#model-routing) | Model per agent and per task complexity; `"enabled": false` uses your session model everywhere |

@@ -37,25 +37,29 @@ Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and fo
    recovery: re-run it after the listed tasks report. Real failures follow **failure-recovery**
    (`ai-eos:failure-recovery`). With `verification: "wave"` or `scheduling: "waves"` in the config, verify only when
    `AIEOS lock list` is empty (the 1.5.0 barrier).
-   Every ~3 VERIFIED tasks, unless `--no-review`: background `ai-eos:code-reviewer` (`REVIEW-NNN`, `model` from
-   `AIEOS config models --review --json`) on `AIEOS review pending --json`. It takes one agent slot: while it runs, dispatch one
-   task fewer (`--max`). Handle its findings as in section 2 step 3, then `AIEOS review mark <TASK>... --reviewer REVIEW-NNN`.
+   Every ~3 VERIFIED tasks, unless `--no-review`: in one message, background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
+   `AIEOS review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on
+   `AIEOS review pending --kind security --json`, `model` from `AIEOS config models --review --json`; skip one whose
+   lists are empty. Each takes one agent slot: dispatch that many tasks fewer (`--max`) while they run. Handle their
+   findings as in section 2 step 3, then `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` (or
+   `--kind security --reviewer SEC-NNN`).
 3. Integrate: `AIEOS integrate check` (investigate every finding), `state set INTEGRATING`, then on a quiet tree
    (no locks) every mandatory check with `AIEOS check run-many <CHK>... --if-stale`, `state set VERIFYING`.
 
 ## 2. Review (as /ai-eos:review), unless `--no-review`
 
-1. Scope: `ai-eos:code-reviewer` gets `AIEOS review pending --json` (tasks not yet reviewed incrementally, plus
-   unowned changed files); `ai-eos:security-engineer` always gets the whole merge-base diff plus uncommitted changes.
+1. Scope: each reviewer gets only its own pending scope plus unowned changed files: `ai-eos:code-reviewer`
+   `AIEOS review pending --kind code --json`, `ai-eos:security-engineer` `AIEOS review pending --kind security --json`.
    `AIEOS config models --review --json` → `review_models`.
-2. In one message: `ai-eos:code-reviewer` (`REVIEW-NNN`, skipped when `review pending` is empty) and
-   `ai-eos:security-engineer` (`SEC-NNN`); add
+2. In one message: `ai-eos:code-reviewer` (`REVIEW-NNN`) and `ai-eos:security-engineer` (`SEC-NNN`), each skipped
+   when its scope is empty; add
    `ai-eos:architecture-analyst` (`ARCHREV-NNN`) when the change adds modules, public APIs, schemas or cross-module
    dependencies. Pass each its `review_models` entry as `model`.
 3. `AIEOS finding list`; confirm every blocker/major against the code. Resolve non-blocker false positives with
    evidence. Correct confirmed findings inside a task's ownership by re-dispatching that task's agent with a
    **Correction** section (`model` from `AIEOS task packet <TASK> --json`), then `check run-many` its checks,
-   `task done`, and `finding resolve … --evidence EV-NNNN`. Then `AIEOS review mark <TASK>... --reviewer REVIEW-NNN`.
+   `task done`, and `finding resolve … --evidence EV-NNNN`. Then `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN`
+   and `AIEOS review mark <TASK>... --kind security --reviewer SEC-NNN`.
 
 ## 3. Verify (as /ai-eos:verify)
 
@@ -83,6 +87,11 @@ Report what is done, what is left and the exact command to continue (`/ai-eos:sh
 An Agent tool error is a completion: `AIEOS lock release <TASK>` and re-dispatch once. If no notification and no error
 ever arrive and `AIEOS lock list` marks the lock `STALE` (no file activity for `stale_lock_minutes`),
 `AIEOS lock release --stale` and re-dispatch once. A second silent death is a blocker for the developer.
+
+A lock marked `OVERDUE` (past `overdue_factor` × its estimate; `overdue[]` in `AIEOS tasks ready --json`) is never
+waited on silently: read the agent's output and `AIEOS events list --type tool --last 30`. Stuck or looping → stop it,
+`AIEOS lock release <TASK>`, re-dispatch once with a narrower packet (done so far, what is left, the loop to avoid).
+A second overrun → `AIEOS task set <TASK> BLOCKED --reason …`, or a re-plan that splits it (re-approval).
 
 ## Report
 

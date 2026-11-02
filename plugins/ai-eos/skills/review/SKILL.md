@@ -23,18 +23,20 @@ acceptance, or refused it. Run `AIEOS finding list`, report the finding's status
 - Default → the merge-base with the default branch (`git merge-base HEAD origin/HEAD`, else `main`/`master`) plus
   uncommitted changes (`git status --porcelain`). In repositories without that history, use the working tree.
 - Map files to plan tasks (ownership) and requirements. Run `AIEOS integrate check`.
-- After a run with incremental review (default scope only): the code reviewer's scope is
-  `AIEOS review pending --json`, the tasks not yet reviewed or changed since, plus changed files no task owns. If it
-  is empty, skip the code reviewer. The security engineer still reviews the whole scope above.
+- After a run with incremental review (default scope only): each reviewer's scope is its own pending list,
+  `AIEOS review pending --kind code --json` for the code reviewer and `--kind security` for the security engineer
+  (tasks not yet reviewed for that kind or changed since, plus changed files no task owns). Skip a reviewer whose
+  list is empty. A base ref, files or `--security` in the arguments mean the full scope above.
 
 ## 2. Dispatch reviewers (read-only, in one message)
 
 Task IDs use reserved prefixes; NNN is the next number not present in `engineering/.ai-eos/reports/`.
 
-- `ai-eos:code-reviewer` (`REVIEW-NNN`): changed files (or the `review pending` list), base, related tasks with
+- `ai-eos:code-reviewer` (`REVIEW-NNN`): changed files (or the `review pending --kind code` list), base, related tasks with
   acceptance criteria and report summaries.
-- `ai-eos:security-engineer` (`SEC-NNN`): same scope, AIEOS path, the `regulated` flag from config.
-  Always included; it is the only reviewer when `--security` is the only flag.
+- `ai-eos:security-engineer` (`SEC-NNN`): changed files (or the `review pending --kind security` list), AIEOS path,
+  the `regulated` flag from config. Included unless its pending list is empty; it is the only reviewer when
+  `--security` is the only flag.
 - `ai-eos:architecture-analyst` (`ARCHREV-NNN`): when `--architecture` is given or the changes add modules, public
   APIs, schemas or cross-module dependencies.
 
@@ -68,8 +70,9 @@ For each confirmed blocker/major inside an existing task's ownership:
 Corrections owned by different tasks with disjoint ownership run in parallel: lock each, dispatch them in one message,
 then `check run-many` their checks together.
 
-Once the code reviewer's findings are handled: `AIEOS review mark <TASK>... --reviewer REVIEW-NNN` for the tasks it
-reviewed. `AIEOS review status` shows what is reviewed.
+Once a reviewer's findings are handled, mark the tasks it reviewed: `AIEOS review mark <TASK>... --kind code
+--reviewer REVIEW-NNN` or `--kind security --reviewer SEC-NNN`. `AIEOS review status --kind code|security` shows what
+is reviewed.
 
 A finding that needs files outside every task's ownership is a re-plan (`/ai-eos:plan`, re-approval required).
 

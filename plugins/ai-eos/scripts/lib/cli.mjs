@@ -3,7 +3,7 @@ import { RuleError, UsageError } from './errors.mjs';
 import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
 
 const BOOLEAN_FLAGS = new Set([
-  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested', 'apply',
+  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested', 'apply', 'all-features',
 ]);
 
 export function parseArgs(argv) {

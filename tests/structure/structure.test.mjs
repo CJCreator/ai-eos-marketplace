@@ -145,7 +145,7 @@ test('skills: 12 procedures with all required sections, 6 internal stages, 5 hum
   }
 });
 
-test('prompt hook: /ai-eos:decide and the deprecated typed verbs reach UserPromptExpansion, nothing else', () => {
+test('prompt hook: /ai-eos:decide and the retired typed verbs (which only print the replacement) reach UserPromptExpansion, nothing else', () => {
   const hooks = JSON.parse(readText(PLUGIN, 'hooks', 'hooks.json'));
   const entries = hooks.hooks.UserPromptExpansion;
   assert.equal(entries.length, 1);

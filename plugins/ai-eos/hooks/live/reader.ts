@@ -72,8 +72,10 @@ export async function hasWorkspace($: Reader): Promise<boolean> {
 export async function readLiveConfig($: Reader): Promise<LiveConfig> {
   try {
     const text = await $.fs.read(CONFIG_FILE)
-    const parsed = JSON.parse(text) as { live?: unknown; max_parallel_agents?: unknown; overdue_factor?: unknown }
+    const parsed = JSON.parse(text) as { live?: unknown; max_parallel_agents?: unknown; overdue_factor?: unknown; budget_usd?: unknown }
     const out = mergeLiveConfig(parsed?.live)
+    // The enforced cap is top-level since 1.9.0; `live.budget_usd` stays as the fallback.
+    if (typeof parsed?.budget_usd === 'number' && Number.isFinite(parsed.budget_usd) && parsed.budget_usd > 0) out.budget_usd = parsed.budget_usd
     out.max_parallel_agents = maxParallelAgents(parsed?.max_parallel_agents)
     out.overdue_factor = overdueFactorOf(parsed?.overdue_factor)
     return out
@@ -160,7 +162,8 @@ async function featureOf($: Reader, name: string, checkout: string, workflowId: 
   const state = typeof s.state === 'string' ? s.state : null
   const p = rec(s.progress)
   const percent = p && typeof p.percent === 'number' && Number.isFinite(p.percent) ? Math.max(0, Math.min(100, p.percent)) : 0
-  return { name, state, percent }
+  const decisions = openInboxItems(await readJsonFile($, `${checkout.replace(/[\\/]+$/, '')}/${INBOX_FILE}`)).length
+  return { name, state, percent, decisions }
 }
 
 /**
@@ -219,6 +222,34 @@ export function openInboxItems(value: unknown): InboxRow[] {
 /** The open decisions of engineering/.ai-eos/inbox.json; a missing or unreadable file is an empty inbox. */
 export async function readInbox($: Reader): Promise<InboxRow[]> {
   return openInboxItems(await readJsonFile($, INBOX_FILE))
+}
+
+/**
+ * The developer's latest budget raise for this workflow (an answered `budget` item whose answer carries
+ * `raise_usd`, recorded by the prompt hook; scripts/lib/budget.mjs), or null. Items of other workflows are left out.
+ */
+export function raisedBudget(value: unknown, workflowId: string | null): number | null {
+  const items = rec(value)?.items
+  if (!Array.isArray(items)) return null
+  let best: { at: string; usd: number } | null = null
+  for (const raw of items) {
+    const it = rec(raw)
+    if (!it || it.kind !== 'budget' || it.status !== 'answered') continue
+    const wf = rec(it.detail)?.workflow_id ?? it.workflow_id ?? null
+    if (workflowId !== null && wf !== workflowId) continue
+    const answer = rec(it.answer)
+    const usd = answer?.raise_usd
+    if (answer?.option !== 'raise' || typeof usd !== 'number' || !Number.isFinite(usd) || usd <= 0) continue
+    const at = typeof answer.at === 'string' ? answer.at : ''
+    if (best === null || at >= best.at) best = { at, usd }
+  }
+  return best?.usd ?? null
+}
+
+/** The open decisions and the budget raise, from one read of inbox.json. */
+export async function readInboxState($: Reader, workflowId: string | null): Promise<{ open: InboxRow[]; raised_usd: number | null }> {
+  const value = await readJsonFile($, INBOX_FILE)
+  return { open: openInboxItems(value), raised_usd: raisedBudget(value, workflowId) }
 }
 
 /** JSON with every object's keys sorted and no whitespace: the form the policy approval hashes. */

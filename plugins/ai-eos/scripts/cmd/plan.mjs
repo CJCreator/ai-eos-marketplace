@@ -1,5 +1,6 @@
 import { loadConfig } from '../lib/config.mjs';
-import { formatDuration, planEstimate, taskMinutes } from '../lib/estimate.mjs';
+import { budgetLimit } from '../lib/budget.mjs';
+import { formatDuration, planCost, planEstimate, taskCosts, taskMinutes } from '../lib/estimate.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { table, writeSection } from '../lib/markers.mjs';
 import { workspace } from '../lib/paths.mjs';
@@ -84,6 +85,14 @@ export function addEstimate(root, config, check) {
       ? `split the L/XL task(s) on the critical path: ${split.map((id) => `${id} (${byId.get(id).complexity})`).join(', ')}`
       : `no L/XL task is on the critical path (${path.join(' → ') || '—'}); shorten the dependency chain or reduce scope`;
     check.warnings.push(`Estimated ${formatDuration(estimate.rolling_ms)} exceeds time_budget_minutes ${budget}: ${what}`);
+  }
+  // Cost (1.9.0): USD per complexity from usage.json history, the same way as the minutes; null without history.
+  estimate.cost = planCost({ tasks }, taskCosts(root));
+  const cap = budgetLimit(root, config).limit;
+  estimate.budget_usd = cap;
+  estimate.over_cost_budget = Boolean(cap && estimate.cost && estimate.cost.usd > cap);
+  if (estimate.over_cost_budget) {
+    check.warnings.push(`Estimated cost $${estimate.cost.usd.toFixed(2)} exceeds budget_usd $${cap.toFixed(2)} (from ${estimate.cost.samples} recorded task cost(s)); under autopilot, dispatch stops at the budget`);
   }
   return estimate;
 }

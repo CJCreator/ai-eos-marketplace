@@ -255,3 +255,79 @@ export function formatDuration(ms) {
   const m = total % 60;
   return h ? `~${h}h${String(m).padStart(2, '0')}m` : `~${m}m`;
 }
+
+// ---------------------------------------------------------------- cost (1.9.0, item 7)
+
+const COST_WEIGHT = { XS: 1, S: 2, M: 3, L: 5, XL: 8 };
+
+/**
+ * Cost samples (USD) of one workflow's tasks: usage.json `by_task[id].cost_usd` (the live view's proportional
+ * split of the session cost) keyed by the task's complexity in that workflow's tasks.json. Pure over (usage, plan).
+ */
+export function costSamples(usage, plan) {
+  const complexity = new Map((plan?.tasks || []).filter((t) => t?.task_id).map((t) => [t.task_id, t.complexity]));
+  const out = [];
+  for (const [id, u] of Object.entries(usage?.by_task || {})) {
+    const c = complexity.get(id);
+    const cost = Number(u?.cost_usd);
+    if (COMPLEXITIES.includes(c) && Number.isFinite(cost) && cost > 0) out.push({ task_id: id, complexity: c, usd: cost });
+  }
+  return out;
+}
+
+/** Usage and plan of the current workflow plus every archived one (the same records as the time history). */
+function usageRecords(root) {
+  const ws = workspace(root);
+  const records = [{ usage: safeJson(`${ws.dot}/usage.json`), plan: safeJson(ws.tasks) }];
+  const archive = path.join(ws.eng, 'archive');
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(archive, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch { /* no archive yet */ }
+  for (const name of dirs.sort()) {
+    const dot = path.join(archive, name, '.ai-eos');
+    records.push({ usage: safeJson(path.join(dot, 'usage.json')), plan: safeJson(path.join(dot, 'tasks.json')) });
+  }
+  return records.filter((r) => r.usage && r.plan);
+}
+
+/**
+ * USD per complexity from cost samples: a complexity with at least 3 samples uses their median; the others scale
+ * the median cost per complexity weight (XS 1 … XL 8) of all samples. null without any sample (no token history,
+ * no cost estimate). Pure.
+ */
+export function usdFromSamples(byC) {
+  const all = COMPLEXITIES.flatMap((c) => (byC?.[c] || []).map((usd) => usd / COST_WEIGHT[c]));
+  if (!all.length) return null;
+  const perWeight = median(all);
+  const usd = {};
+  const by = {};
+  for (const c of COMPLEXITIES) {
+    const list = byC?.[c] || [];
+    if (list.length >= MIN_SAMPLES) {
+      usd[c] = Math.round(median(list) * 10000) / 10000;
+      by[c] = { usd: usd[c], source: 'history', samples: list.length };
+    } else {
+      usd[c] = Math.round(perWeight * COST_WEIGHT[c] * 10000) / 10000;
+      by[c] = { usd: usd[c], source: 'scaled', samples: list.length };
+    }
+  }
+  return { usd, by_complexity: by, samples: all.length };
+}
+
+/** USD per complexity learned from usage.json history (this workflow and the archived ones), or null. */
+export function taskCosts(root) {
+  const byC = Object.fromEntries(COMPLEXITIES.map((c) => [c, []]));
+  try {
+    for (const r of usageRecords(root)) for (const s of costSamples(r.usage, r.plan)) byC[s.complexity].push(s.usd);
+  } catch { /* history is optional */ }
+  return usdFromSamples(byC);
+}
+
+/** Estimated cost of a plan: the sum of its tasks' USD per complexity. { usd, samples, by_complexity } or null. */
+export function planCost(plan, costs) {
+  if (!costs) return null;
+  const tasks = normalize(plan);
+  const usd = tasks.reduce((n, t) => n + (costs.usd[t.complexity] ?? costs.usd.M ?? 0), 0);
+  return { usd: Math.round(usd * 100) / 100, samples: costs.samples, by_complexity: costs.by_complexity };
+}

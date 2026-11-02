@@ -12,10 +12,10 @@ import { placeCards, registerCards } from './live/cards'
 import { PANE_ID, PANE_TITLE, USAGE_FILE } from './live/contract'
 import type { Board, FeatureRow, InboxRow, WorkflowState } from './live/contract'
 import { fmtEta } from './live/format'
-import { applyEvents, attention, autopilotText, mergeAgentStatus, openDecisions, overdueTasks, runningCount, withSlots } from './live/model'
+import { applyEvents, attention, autopilotText, budgetText, decisionsText, mergeAgentStatus, overdueTasks, runningCount, withSlots } from './live/model'
 import { tickMs, wantsTimer } from './live/motion'
 import { registerPane } from './live/pane'
-import { hasWorkspace, readAutopilot, readFeatures, readInbox, readLiveConfig, readNewEvents, readProgressFromState } from './live/reader'
+import { hasWorkspace, readAutopilot, readFeatures, readInboxState, readLiveConfig, readNewEvents, readProgressFromState } from './live/reader'
 import {
   BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, INITIAL_PANE_CLOSED, INITIAL_USAGE, MOTION_SHAPE, PANE_SHAPE, USAGE_SHAPE, getConfig, setConfig,
 } from './live/state'
@@ -71,8 +71,10 @@ export function statusLine(b: Board, now = b.updated_at): string {
   const overdue = overdueTasks(b, now, getConfig().overdue_factor).length
   if (overdue > 0) parts.push(`${overdue} overdue`)
   if (b.prompt) parts.push('1 prompt waiting')
-  const decisions = openDecisions(b)
-  if (decisions > 0) parts.push(`🛎 ${decisions} decision${decisions === 1 ? '' : 's'}`)
+  const decisions = decisionsText(b)
+  if (decisions !== null) parts.push(decisions)
+  const budget = budgetText(b)
+  if (budget !== null) parts.push(budget)
   const pilot = autopilotText(b)
   if (pilot !== null) parts.push(pilot)
   return parts.join(' · ')
@@ -176,7 +178,8 @@ async function refresh($: Dollar): Promise<void> {
     b = withSlots(b, getConfig().max_parallel_agents)
 
     // The inbox is one small file: read on every refresh, so an answered or new decision shows at once.
-    const inbox: InboxRow[] = await readInbox($)
+    const inboxState = await readInboxState($, b.workflow_id)
+    const inbox: InboxRow[] = inboxState.open
     const nextInboxKey = JSON.stringify(inbox)
     const inboxChanged = nextInboxKey !== inboxKey
     inboxKey = nextInboxKey
@@ -191,6 +194,9 @@ async function refresh($: Dollar): Promise<void> {
     if (JSON.stringify(b.features ?? []) !== JSON.stringify(features)) b = { ...b, features }
     if (JSON.stringify(b.inbox ?? []) !== nextInboxKey) b = { ...b, inbox }
     if ((b.autopilot ?? null) !== autopilot) b = { ...b, autopilot }
+    // The spending cap: a developer raise recorded in the inbox (scripts/lib/budget.mjs) wins over the config.
+    const budgetUsd = inboxState.raised_usd ?? getConfig().budget_usd
+    if (b.budget_usd !== budgetUsd) b = { ...b, budget_usd: budgetUsd }
 
     try {
       const usage = await $.session.usage()

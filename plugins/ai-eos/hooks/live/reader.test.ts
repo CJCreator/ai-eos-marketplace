@@ -35,10 +35,16 @@ test('from the main checkout: every registered worktree with a live workflow, mi
     'C:/w/repo-aieos-billing/engineering/.ai-eos/state.json': state('WF-1-billing', 'PLANNING', 20),
     // Archived in a worktree: the live state went back to the base's (another workflow id).
     '/w/repo-aieos-archived/engineering/.ai-eos/state.json': state('WF-main', 'DRAFT', 0),
+    // Each feature's open decisions are counted from its own inbox (answered ones left out).
+    '/w/repo-aieos-auth/engineering/.ai-eos/inbox.json': JSON.stringify({ items: [
+      { id: 'D-001', kind: 'permission', summary: 'npm install x', status: 'open' },
+      { id: 'D-002', kind: 'plan', summary: 'plan', status: 'open' },
+      { id: 'D-003', kind: 'plan', summary: 'old', status: 'answered' },
+    ] }),
   }))
   expect(rows).toEqual([
-    { name: 'auth', state: 'IN_PROGRESS', percent: 64.4 },
-    { name: 'billing', state: 'PLANNING', percent: 20 },
+    { name: 'auth', state: 'IN_PROGRESS', percent: 64.4, decisions: 2 },
+    { name: 'billing', state: 'PLANNING', percent: 20, decisions: 0 },
   ])
 })
 
@@ -51,8 +57,8 @@ test('from a worktree: itself left out, the main checkout\'s running workflow ad
     'C:/w/repo-aieos-billing/engineering/.ai-eos/state.json': state('WF-1-billing', 'PLANNING', 20),
   }
   expect(await readFeatures(fsOf(files))).toEqual([
-    { name: 'main', state: 'VERIFYING', percent: 90 },
-    { name: 'billing', state: 'PLANNING', percent: 20 },
+    { name: 'main', state: 'VERIFYING', percent: 90, decisions: 0 },
+    { name: 'billing', state: 'PLANNING', percent: 20, decisions: 0 },
   ])
   files['/w/repo/engineering/.ai-eos/state.json'] = state('WF-main', 'DRAFT', 0)
   expect((await readFeatures(fsOf(files))).map(r => r.name)).toEqual(['billing'])

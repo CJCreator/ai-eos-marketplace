@@ -212,3 +212,70 @@ and check concurrency is a fixed 4.
 Acceptance: PAR-9 the estimate matches a hand-computed schedule on a fixture; PAR-10 an over-budget plan warns
 and names the tasks; PAR-11 a lock past 2× estimate is OVERDUE; PAR-12 `auto` resolves within [2,8];
 PAR-13 code and security reviews are tracked separately and old review.json still reads.
+
+## Round 3: every stage fans out, and the run proves it
+
+Audit after round 2 (what still runs one agent or the orchestrator alone):
+
+| Stage | Before round 3 | Remaining serial work |
+|---|---|---|
+| analyze | 3 analysts in parallel | one repository analyst surveys the whole repo (the slowest of the three on a big repo); one requirement analyst reads every source document |
+| plan | orchestrator alone | the whole decomposition is written by one session |
+| run | rolling, critical path first | — |
+| review | incremental, code + security | — |
+| verify | checks in parallel, parallel recovery | QA coverage review starts only after the checks |
+| ship | run → review → verify | final reviewers and the mandatory check run wait for each other |
+| release | gate → notes | documentation check waits for the notes |
+| hooks | ~60–110 ms per tool call (measured) | not a bottleneck |
+| measurement | per-task agent time only | no view of how parallel each stage really was |
+
+### P11 Analysis fan-out (engine + skills)
+- `aieos analyze shards [--max N] [--json]` splits the tracked source tree (git ls-files, else a walk; `engineering/`
+  and artifact dirs excluded) into ≤ N shards of similar file counts by top-level directory, splitting a dominant
+  directory one level deeper. Default N = min(max_parallel_agents − 2, ceil(files / 300)), at least 1.
+  JSON `{ files, shards: [{ id: 'S1', globs: [...], files }] }`.
+- One `repository-analyst` per shard (`REPO-NNN` each, consecutive numbers), all in one message with the two other
+  analysts. Each writes `engineering/.ai-eos/analysis/<TASK_ID>.md` (policy: the analysts may write only their own
+  task's fragment there).
+- `aieos analyze merge [--json]` replaces the region between `<!-- ai-eos:survey:start -->` and
+  `<!-- ai-eos:survey:end -->` in `engineering/repo-analysis.md` with the fragments in shard order (markers
+  appended when missing). Idempotent.
+- Several requirement sources (files) → one `requirement-analyst` per source, fragments merged the same way into
+  `requirements.md` between `<!-- ai-eos:requirements:start/end -->` (`aieos analyze merge --kind requirements`).
+  REQ IDs: each analyst gets a reserved ID range from the orchestrator (`REQ-100…199`, `REQ-200…299`).
+
+### P12 Planning fan-out (engine + new agent + skills)
+- New read-only agent `task-planner` (model routing like architecture-analyst). The orchestrator groups the
+  requirements (by module/ownership area from the survey) and dispatches one planner per group in one message
+  (`PLANDR-NNN`), with the group's REQ IDs, the survey and the task-ID range it may use (`BE-100…`).
+- Each planner writes `engineering/.ai-eos/drafts/<TASK_ID>.json` = `{ tasks: [task…] }` (task schema) and
+  reports. `depends_on` may name tasks of other groups.
+- `aieos plan merge [--json]` merges all drafts into `tasks.json` (keeps tasks already there, refuses duplicate IDs
+  with a clear list, checks every `depends_on` resolves), then runs `plan check` and prints its result (errors,
+  overlaps, parallelism, estimate). The orchestrator fixes cross-group seams and overlaps, then submits.
+
+### P13 Overlapping stages (skills)
+- ship: the final code/security reviewers start in the background, and the mandatory `check run-many` runs at the
+  same time (reviewers write no code). Corrections after findings → `--if-stale` re-runs exactly what changed.
+- verify: `qa-engineer` coverage review starts in the background at the start, alongside the checks.
+- release: the documentation check (documentation-management) runs alongside `release-engineer`.
+
+### P14 Concurrency report (engine + hook)
+- New `SubagentStart` command hook (`hooks/scripts/subagent-start.mjs`) appends an `agent` event
+  `{ action: 'start', agent_type, agent_id }`; `subagent-stop` appends `{ action: 'stop', agent_type, agent_id,
+  task_id }`. AI-EOS agents only; never blocks.
+- `aieos report timing` gains a "Concurrency per stage" table: wall time, agent-busy time, average and peak agents
+  running, and **orchestrator-only time** (stage time with no agent running). A stage with agents dispatched but
+  average < 1.5 or orchestrator-only > 50 % is flagged `serial`. JSON `concurrency: { STAGE: { wall_ms,
+  agent_ms, avg, peak, solo_ms, flag } }`.
+
+| Agent | Owns |
+|---|---|
+| J fan-out engine | `scripts/lib/shards.mjs`, `scripts/cmd/analyze.mjs`, `scripts/lib/drafts.mjs`, `scripts/cmd/plan.mjs` (merge subcommand), `scripts/lib/policy.mjs`, `scripts/lib/cli.mjs`, `scripts/lib/models.mjs` (task-planner routing), `scripts/lib/agents.mjs` (if it lists agents), `tests/unit/fanout.test.mjs` |
+| K concurrency | `hooks/scripts/subagent-start.mjs` (new), `hooks/scripts/subagent-stop.mjs`, `hooks/hooks.json`, `scripts/lib/timing.mjs`, `scripts/lib/events.mjs` (comment), `tests/unit/concurrency-report.test.mjs` |
+| L skills/docs | `skills/**`, `agents/**` (new `task-planner.md`), `docs/**`, READMEs, CHANGELOG |
+
+Acceptance: PAR-14 shards are balanced, cover every file once and respect N; PAR-15 merge is idempotent and keeps
+shard order; PAR-16 plan merge assembles drafts, refuses duplicates and unresolved dependencies; PAR-17 the
+concurrency table computes avg/peak/solo on a fixture event log and flags a serial stage; PAR-18 policy lets an
+analyst write only its own fragment and a planner only its own draft.

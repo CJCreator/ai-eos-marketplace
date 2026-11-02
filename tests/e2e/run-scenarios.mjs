@@ -246,6 +246,12 @@ scenario('P', 'Run and verify an approved plan with no pre-approved permissions 
   check('BE-001 and FE-001 verified without any approvals beyond the plan', ['BE-001', 'FE-001'].every((id) => state.tasks[id]?.state === 'VERIFIED'), JSON.stringify(Object.fromEntries(Object.entries(state.tasks).map(([k, v]) => [k, v.state]))));
   const evidence = aieos(dir, 'check', 'list', '--json').json?.checks?.filter((c) => c.latest?.recorded_by === 'aieos check run') || [];
   check('checks ran through the engine (real evidence)', evidence.length > 0, JSON.stringify(evidence.map((c) => c.check_id)));
+  const events = fs.existsSync(path.join(dir, 'engineering/.ai-eos/events.jsonl'))
+    ? readText(dir, 'engineering/.ai-eos/events.jsonl').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean)
+    : [];
+  const eventTypes = [...new Set(events.map((e) => e.type))];
+  check('events.jsonl records dispatch, report and check events', ['dispatch', 'report', 'check'].every((t) => eventTypes.includes(t)), eventTypes.join(','));
+  check('progress reaches 100 at COMPLETED', state.progress?.percent === 100, JSON.stringify({ state: state.state, progress: state.progress }));
 });
 
 let pyDir = null;

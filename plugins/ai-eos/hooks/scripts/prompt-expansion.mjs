@@ -1,7 +1,8 @@
 // UserPromptExpansion: human-only AI-EOS actions, performed when the DEVELOPER types them.
 // Verified (Spike S-1) that this event fires only for typed slash commands, never for
 // model-initiated Skill tool calls, so the model cannot perform these actions itself.
-//   /ai-eos:decide D-NNN <option> [D-NNN <option> …]   answer inbox items (releases parked work)
+//   /ai-eos:decide D-NNN <option> [D-NNN <option> …]   answer inbox items (releases parked work);
+//        D-NNN allow-similar records a feature-scoped grant (same kind of call, this workflow only)
 //   /ai-eos:decide approve autopilot|plan|release       record the approval (hash-bound)
 //   /ai-eos:decide accept F-NNN <reason>                accept a finding as a known risk
 //   /ai-eos:decide reopen REC-NNN <reason>              give a BLOCKED recovery item a new attempt budget
@@ -13,7 +14,7 @@ import { gitUserName } from '../../scripts/lib/approvals.mjs';
 import { approveAutopilot } from '../../scripts/lib/autopilot.mjs';
 import { acceptFinding } from '../../scripts/lib/findings.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
-import { answerItem, getItem, ITEM_ID, openItems } from '../../scripts/lib/inbox.mjs';
+import { answerItem, describeSimilar, getItem, ITEM_ID, openItems, SIMILAR_OPTION } from '../../scripts/lib/inbox.mjs';
 import { nowIso } from '../../scripts/lib/io.mjs';
 import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
 import { approve } from '../../scripts/lib/preconditions.mjs';
@@ -127,10 +128,13 @@ function answerOne(root, id, words, who, sessionId) {
     if (msg.startsWith('⚠️')) return msg;
     released = ` ${msg}`;
   }
-  const answered = answerItem(root, id, chosen || option, { by: who, text: note });
+  const workflowId = opt === SIMILAR_OPTION ? loadState(root)?.workflow_id || null : null;
+  const answered = answerItem(root, id, chosen || option, { by: who, text: note, workflowId });
   if (item.kind === 'question') released = ` Answer recorded in ${recordQuestionAnswer(root, answered, answered.answer.option, who)}.`;
   if (item.kind === 'permission') {
-    released = answered.grant ? ` The exact ${item.detail?.tool || 'call'} is allowed once; ask the session to retry it.` : ' It stays refused.';
+    released = answered.feature_grant
+      ? ` ${answered.feature_grant.id}: calls of the same kind (${describeSimilar(answered.feature_grant)}) are allowed for this feature, until the workflow is archived; each use is logged. Ask the session to retry it.`
+      : answered.grant ? ` The exact ${item.detail?.tool || 'call'} is allowed once; ask the session to retry it.` : ' It stays refused.';
   }
   const freed = item.blocks?.length ? ` Unblocked: ${item.blocks.join(', ')}.` : '';
   return `✅ ${id} answered "${answered.answer.option}" by ${who}.${released}${freed}`;

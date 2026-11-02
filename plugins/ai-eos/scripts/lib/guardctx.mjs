@@ -8,7 +8,7 @@ import { approvalStatus } from './approvals.mjs';
 import { autopilotStatus, NEVER_TAGS } from './autopilot.mjs';
 import { DEFAULTS, loadConfig } from './config.mjs';
 import { matchAny } from './glob.mjs';
-import { consumeGrant, openItem } from './inbox.mjs';
+import { consumeGrant, openItem, SIMILAR_OPTION, similarOf, useFeatureGrants } from './inbox.mjs';
 import { nowIso, readJson } from './io.mjs';
 import { redact } from './secrets.mjs';
 import { siblingWorktreeOf } from './worktree.mjs';
@@ -262,13 +262,15 @@ function safeStatus(root) {
  *   - any never-list category        → unchanged (the prompt stays);
  *   - every concern inside the envelope → allow;
  *   - an unused one-shot grant for this exact command/path (answered inbox item) → allow, once;
- *   - otherwise                       → park: an inbox item opens and the call is denied with "parked as D-NNN".
+ *   - a feature grant (allow-similar) of the current workflow covering every concern outside the envelope → allow;
+ *   - otherwise                       → park: an inbox item opens (with a `similar` descriptor and the option
+ *                                       allow-similar when the concern has one) and the call is denied with "parked as D-NNN".
  * Without a workspace or a valid policy, the result is returned exactly as given (1.7.0 behaviour).
  * @param {string} root
  * @param {object} result
- * @param {{ context: object, actor: object, toolName?: string, key: string, subject: string, rel?: string|null }} p
+ * @param {{ context: object, actor: object, toolName?: string, key: string, subject: string, rel?: string|null, command?: string|null }} p
  */
-export function applyAutopilot(root, result, { context, actor, toolName = 'Bash', key, subject, rel = null }) {
+export function applyAutopilot(root, result, { context, actor, toolName = 'Bash', key, subject, rel = null, command: cmd = null }) {
   if (!result || result.decision !== 'ask' || !context?.ws) return result;
   const status = safeStatus(root);
   if (!status.valid) return result;
@@ -288,17 +290,38 @@ export function applyAutopilot(root, result, { context, actor, toolName = 'Bash'
   }
   const granted = consumeGrant(root, key);
   if (granted) return allow(`allowed once by the developer's answer to ${granted}.`);
+  // Feature-scoped grants (allow-similar): the concerns outside the envelope must each match a grant of the
+  // current workflow (same category; same ecosystem / inside the same directory / same command head).
+  const command = cmd ?? (isCommand && typeof key === 'string' && key.startsWith('command:') ? key.slice('command:'.length) : null);
+  const workflowId = context.state?.workflow_id || null;
+  const outside = concerns.filter((c) => !insideEnvelope(c, ap, { tasks: context.tasks || [] }));
+  const forbidden = list(ap?.forbidden_paths);
+  const inForbidden = (c) => forbidden.length > 0 && (c.paths || []).some((p) => typeof p === 'string' && matchAny(p, forbidden, ANCHORED));
+  if (!outside.some(inForbidden)) {
+    const viaGrants = useFeatureGrants(root, outside, { command, workflowId, nocase: NOCASE, key });
+    if (viaGrants) return allow(`allowed for this feature by the developer's allow-similar (${viaGrants.join(', ')}).`);
+  }
+  // The `similar` descriptor offered with allow-similar: one shared by every concern outside the envelope,
+  // never for a path inside forbidden_paths, and only within a workflow (grants expire with it).
+  let similar = null;
+  if (workflowId && !outside.some(inForbidden)) {
+    const descs = outside.map((c) => similarOf(c, { command, never }));
+    if (descs.length && descs.every(Boolean) && descs.every((d) => JSON.stringify(d) === JSON.stringify(descs[0]))) similar = descs[0];
+  }
+  const options = similar ? ['allow', SIMILAR_OPTION, 'deny'] : ['allow', 'deny'];
   const ownTask = actor?.kind === 'aieos-impl' ? (context.locks || []).find((l) => l.agent_id === actor.agentId)?.task_id : null;
   const item = openItem(root, {
     kind: 'permission',
     summary: `${toolName} ${subject}: ${reasonText}`.slice(0, 400),
     detail: { tool: toolName, subject, reasons: isCommand ? result.reasons : [result.reason], categories: [...new Set(concerns.map((c) => c.category))], actor: actor?.agentType || 'main', task: ownTask || null },
-    options: ['allow', 'deny'],
+    options,
     recommended: 'allow',
     blocks: ownTask ? [ownTask] : [],
     key,
+    similar,
+    workflowId,
   });
-  const message = `parked as ${item.id}: ${reasonText} The developer answers with /ai-eos:decide ${item.id} allow|deny; meanwhile continue with other work${actor?.kind !== 'main' ? ` (report \`blocked\` with ${item.id} if this blocks your task)` : ''}.`;
+  const message = `parked as ${item.id}: ${reasonText} The developer answers with /ai-eos:decide ${item.id} ${(item.options || options).join('|')}; meanwhile continue with other work${actor?.kind !== 'main' ? ` (report \`blocked\` with ${item.id} if this blocks your task)` : ''}.`;
   return isCommand
     ? { ...result, decision: 'deny', reasons: [message], parked: item.id, autopilot: 'park' }
     : { ...result, decision: 'deny', reason: message, parked: item.id, autopilot: 'park' };

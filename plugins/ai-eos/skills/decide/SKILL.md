@@ -21,12 +21,31 @@ there is no CLI path to one, and writing approval, inbox or recovery records is 
 | Typed | Records |
 |---|---|
 | `/ai-eos:decide D-NNN <option> [D-NNN <option> …]` | the answer to inbox item `D-NNN` (`allow`/`deny` for a parked call, `approve`/`reject` for a plan, `reopen`/`leave`, `unblock`/`leave`, free text for a question); it releases the parked work (a plan approval, a one-shot allow for the exact command or path, a question answer in `requirements.md`, a reopen or an unblock) |
+| `/ai-eos:decide D-NNN allow-similar` | offered on a parked call only when the item has a `similar` descriptor; a **feature-scoped grant** (`G-NNN` in `inbox.json → grants[]`) that also allows later calls of the same kind in this workflow, see below |
 | `/ai-eos:decide approve autopilot` | the autopilot policy approval, bound to the hash of the `autopilot` block in `engineering/ai-eos.config.json` |
 | `/ai-eos:decide approve plan` | the plan approval, bound to the plan's SHA-256 |
 | `/ai-eos:decide approve release` | the release approval |
 | `/ai-eos:decide accept F-NNN <reason>` | a risk acceptance for finding `F-NNN` |
 | `/ai-eos:decide reopen REC-NNN <reason>` | new attempts for a blocked recovery item |
 | `/ai-eos:decide unblock <STATE> <reason>` | leaves `BLOCKED` for `RECOVERING`, `PLANNING` or `ANALYZING` |
+
+### `allow-similar`: one answer for the same kind of call
+
+`allow` is one-shot: it allows the exact command or path once, so a second package or another file in the same
+directory parks again. `allow-similar` allows the parked call and every later call of the **same category and
+scope** for the rest of this feature:
+
+| Parked category | Scope of the grant |
+|---|---|
+| `p2:dependency_add` (and other `p2:dependency_*`) | the same ecosystem (`npm`, `pypi`, …): **any package** of that ecosystem, for this feature. The envelope's `dependency_allowlist` is not consulted for it |
+| `off_plan`, `removal` (writes, deletions) | inside the parked path's directory, e.g. `src/server/**` (never a path in `forbidden_paths`) |
+| command categories (`modified_script`, `pipe_exec`, `process_kill`, …) | commands with the same first two words, e.g. `node scripts/gen.js` (any arguments) or `pkill -f` |
+
+- The item lists `allow-similar` among its `options[]` only when such a descriptor exists. Never-list asks are never
+  parked, and plan changes, unclassified asks, migrations and bulk deletions get `allow`/`deny` only.
+- The grant is bound to the current `workflow_id`: archiving the feature or starting a new workflow ends it.
+- Every use is counted on the grant (`uses`) and logged as a `grant_used` event. Only the typed command records
+  it: there is no CLI path.
 
 The 1.7 typed verbs (`/ai-eos:plan approve`, `/ai-eos:release approve`, `/ai-eos:review accept …`,
 `/ai-eos:verify reopen …`, `/ai-eos:verify unblock …`) are deprecated aliases for one release: the hook records them

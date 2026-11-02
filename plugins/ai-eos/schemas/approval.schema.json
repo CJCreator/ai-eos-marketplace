@@ -24,7 +24,8 @@
           "policy_id": { "type": "string", "pattern": "^APR-[0-9]{3,}$" },
           "status": { "enum": ["active", "superseded", "revoked"] },
           "version": { "type": ["string", "null"] },
-          "note": { "type": "string" }
+          "note": { "type": "string" },
+          "snapshot": { "description": "autopilot only: the approved block without proposed_from and summary (the hashed fields), kept to show what changed since the approval.", "type": "object" }
         }
       }
     },

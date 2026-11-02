@@ -19,7 +19,9 @@ Arguments: `$ARGUMENTS`
    `progress.eta_ms` in `--json`) and `AIEOS approval status`. Without a
    workspace, say so and suggest `/ai-eos:setup`.
 2. `AIEOS inbox` (open decisions: `D-NNN`, kind, summary, options with the recommended one, what each blocks) and
-   `AIEOS autopilot status` (valid, invalid with the reason, or absent). When a policy exists, read
+   `AIEOS autopilot status --json` (valid, invalid with the reason, or absent). `reason: changed_since_approval`
+   means the block changed after the approval `approval_id` (`approved_at`); `changed[]` lists the field-level
+   differences (`+ allowed_paths: lib/**`, `- forbidden_paths: …`, `~ max_tasks: 12 → 18`). When a policy exists, read
    `engineering/ai-eos.config.json → autopilot` for the envelope summary: allowed and forbidden paths, `p2` (kinds, ecosystems,
    `dependency_allowlist`), `enabled`, `max_tasks`/`max_estimate_minutes`, recovery budgets, `commit`, `questions.ask`.
 3. `AIEOS tasks ready --json` (ready tasks, free parallel slots, routed models, critical path, `blocked_by_overlap`)
@@ -44,7 +46,8 @@ Arguments: `$ARGUMENTS`
   /ai-eos:decide D-004 allow`), recommended option first, and what it blocks. None → "inbox empty".
 - **Autopilot**: `✓ valid` with a one-line envelope summary (`src/**, tests/** · ≤ 12 tasks · ≤ 180 min · reopen 1,
   replan 1 · commit`), or `✗` with the reason and the fix: approval needed (`/ai-eos:decide approve autopilot`), the
-  block changed since the approval (review it, then approve again), or absent (`/ai-eos:setup`).
+  block changed since the approval (`✗ (changed) since APR-NNN`, then every `changed` line verbatim, then
+  `/ai-eos:decide approve autopilot` on its own line), or absent (`/ai-eos:setup`).
 - Tasks by state; stale locks with the exact command to release them (`AIEOS lock release --stale`); overdue tasks
   (running past `overdue_factor` × estimate) with how long they have run.
 - Latest check verdicts with evidence IDs; failing checks (a `FAIL (concurrent)` is a pending re-run, not a failure)

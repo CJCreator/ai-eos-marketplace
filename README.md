@@ -22,7 +22,10 @@ Since 1.6.0 a run has no wave barrier. Every free agent slot is refilled as soon
 first; each task is verified as it reports, while other agents still edit; background code and security reviewers
 review verified tasks during the run; and independent failures are corrected in parallel. `plan check` estimates the
 run time before you approve (calibrated from past workflows, optional `time_budget_minutes`), and an agent running
-past twice its estimate is flagged `OVERDUE` and checked rather than waited on. `scheduling: "waves"` and
+past twice its estimate is flagged `OVERDUE` and checked rather than waited on. Analysis and planning fan out too:
+one repository analyst per shard of a large repository, one requirement analyst per source document, and parallel
+task planners (merged by `aieos plan merge`) for a large plan; `aieos report timing` shows the concurrency of each
+stage and flags a `serial` one. `scheduling: "waves"` and
 `verification: "wave"` in `engineering/ai-eos.config.json` restore the 1.5 behaviour. Details:
 [plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#parallel-execution-16).
 

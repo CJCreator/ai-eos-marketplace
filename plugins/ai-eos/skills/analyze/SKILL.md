@@ -1,6 +1,6 @@
 ---
 name: analyze
-description: AI-EOS Stages 0–1. Analyze requirements and the existing repository with the requirement, repository and architecture analysts, producing evidence-based requirements.md, repo-analysis.md, architecture.md and risks.md.
+description: AI-EOS Stages 0–1. Analyze requirements and the existing repository with the requirement, repository and architecture analysts (one repository analyst per shard of a large repository, one requirement analyst per source document), producing evidence-based requirements.md, repo-analysis.md, architecture.md and risks.md.
 argument-hint: "[request text | path/to/spec.md] [--repo-only | --requirements-only] [--no-questions]"
 disable-model-invocation: true
 ---
@@ -40,22 +40,37 @@ Arguments: `$ARGUMENTS`
 Ad-hoc task IDs use reserved prefixes; NNN is the next number not present in `engineering/.ai-eos/reports/`.
 
 1. `AIEOS config models --json` → `agents.<name>` is the `model` for each analyst below (omit it when `inherit`).
-   Launch **in one message** (all three run in parallel):
+2. **Fan-out plan** (skip what the flags exclude):
+   - **Shards.** Unless `--requirements-only`: `AIEOS analyze shards --json` → `{ files, shards: [{ id, globs, files }] }`
+     (≤ `max_parallel_agents` − 2 shards of similar size, about 300 files each). One shard → one repository analyst
+     as before. **Refresh** mode (an earlier survey exists and this request touches a few modules): one repository
+     analyst refreshes that survey (changed modules and files, plus the areas this request touches); no shards.
+   - **Sources.** Several requirement source files → one requirement analyst per source, each with a reserved REQ
+     ID range above the highest existing ID (`REQ-100…199`, `REQ-200…299`, …). One source → one analyst.
+3. Launch **in one message** (all run in parallel). Task IDs are consecutive and follow shard and source order
+   (S1 → `REPO-004`, S2 → `REPO-005`, …): the merge orders fragments by task ID.
    - Unless `--repo-only`: `ai-eos:requirement-analyst` (task `REQAN-NNN`) with the source text or path, the
      instruction to preserve existing REQ IDs and to write new requirements with `Status | proposed`, and "write
-     engineering/requirements.md; end with the AI-EOS report".
-   - Unless `--requirements-only`: `ai-eos:repository-analyst` (task `REPO-NNN`): project root, AIEOS path,
-     `AIEOS detect` output and the **request text** (not yet REQ IDs). It surveys the codebase (stack, modules, APIs,
-     data, tests, CI, debt) and maps the request's features to code with evidence. When `repo-analysis.md` already
-     holds a survey from an earlier workflow, tell it to **refresh** that survey (modules and files that changed since,
-     plus the areas this request touches) instead of re-surveying everything.
+     engineering/requirements.md; end with the AI-EOS report". With several sources: one per source, each also
+     given its ID range and "fragment mode: write only engineering/.ai-eos/analysis/<TASK_ID>.md".
+   - Unless `--requirements-only`: `ai-eos:repository-analyst`: project root, AIEOS path, `AIEOS detect` output and
+     the **request text** (not yet REQ IDs). It surveys the codebase (stack, modules, APIs, data, tests, CI, debt)
+     and maps the request's features to code with evidence. Sharded: one per shard (`REPO-NNN` each), given the
+     shard ID, its globs and "shard mode: write only engineering/.ai-eos/analysis/<TASK_ID>.md". Unsharded: one
+     (`REPO-NNN`) writing `repo-analysis.md`, in refresh mode when it applies (above).
    - Unless `--requirements-only`: `ai-eos:architecture-analyst` (task `ARCHAN-NNN`): same inputs. It works from the
      code and the request, and writes `engineering/architecture.md`.
-2. When all have reported and `--repo-only`/`--requirements-only` was not given: map the requirements to the survey
-   yourself. Fill the requirement status table in `repo-analysis.md` (`REQ-NNN` → COMPLETE/PARTIAL/MISSING/UNVERIFIED)
-   from the analyst's feature-to-code evidence; send the repository analyst a short follow-up only for requirements
-   its survey does not cover. This replaces the old sequential start, which kept two analysts idle.
-3. Agents may run in the background. Wait for their completion notifications. The SubagentStop hook validates each
+4. When all have reported: `AIEOS analyze merge` (sharded; `--kind survey` is the default) places the survey fragments between
+   `<!-- ai-eos:survey:start -->` and `<!-- ai-eos:survey:end -->` in `repo-analysis.md`, in shard order;
+   `AIEOS analyze merge --kind requirements` (several sources) places the requirement fragments in `requirements.md`.
+   Both are idempotent and rewrite the region between the markers: correct a **fragment** (never the merged region)
+   and re-run. A requirement stated by two sources: delete it from the later fragment (keep the lower ID, note both
+   sources) and re-merge. Then write the survey's Summary (outside the markers) from the shards' Cross-shard lists.
+5. When `--repo-only`/`--requirements-only` was not given: map the requirements to the survey yourself. Fill the
+   requirement status table in `repo-analysis.md` (`REQ-NNN` → COMPLETE/PARTIAL/MISSING/UNVERIFIED) from the
+   analysts' feature-to-code evidence; send a short follow-up only to the analyst whose shard holds a requirement
+   its survey does not cover.
+6. Agents may run in the background. Wait for their completion notifications. The SubagentStop hook validates each
    report and stores it in `engineering/.ai-eos/reports/`; invalid reports are sent back to the agent automatically.
 
 ## 4. Review the results (do not accept blindly)

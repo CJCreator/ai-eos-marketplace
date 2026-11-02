@@ -13,7 +13,8 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 | PreToolUse | `Read\|Grep` | guard-read | Secret files (`.env`, keys, credentials, tfstate…) deny | deny |
 | PostToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | post-write | Records touched files per agent; optional formatter on that file; JSON/JS/Python syntax check (exit 2 feedback) | feedback |
 | PostToolUse | `Bash\|PowerShell` | post-bash | Records files written through the shell (redirects, heredocs, `sed -i`, `cp`, `tee`) as touched by the acting agent and syntax-checks them | feedback |
-| SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture | once |
+| SubagentStart | all (filters `ai-eos:*`) | subagent-start | Appends an `agent` event `{ action: "start", agent_type, agent_id }` for the concurrency report (since 1.6.0) | never |
+| SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture; appends an `agent` event `{ action: "stop", agent_type, agent_id, task_id }` | once |
 | Stop | all | stop | Blocks once if COMPLETED fails the gate or a mandatory FAIL has no recovery record | once |
 | PreCompact | `manual\|auto` | pre-compact | Writes a checkpoint and refreshes progress.md | never |
 | Notification | `permission_prompt` | notification | Logs each permission prompt to `engineering/.ai-eos/prompts.jsonl` for `aieos report timing` (Claude Code fires it only after a prompt has waited a few seconds, so quickly answered prompts are not counted) | never |

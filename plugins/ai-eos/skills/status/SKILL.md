@@ -23,7 +23,8 @@ Arguments: `$ARGUMENTS`
    `AIEOS review status --kind code` and `--kind security` (tasks reviewed incrementally).
 3. `AIEOS check list`, `AIEOS recovery list`, `AIEOS finding list`.
 4. With `--timing`: `AIEOS report timing --tokens` (time per stage, agent and check; tokens and cost per workflow,
-   agent and task). With `--trace`: `AIEOS trace`.
+   agent and task; the **Concurrency per stage** table: wall time, agent-busy time, average and peak agents running,
+   orchestrator-only time, and a `serial` flag). With `--trace`: `AIEOS trace`.
 5. When something looks stuck or you need what just happened: `AIEOS events tail` (the last events of the run:
    dispatches, reports, checks, prompts, tool activity).
 
@@ -37,4 +38,8 @@ Arguments: `$ARGUMENTS`
   and open recovery items with attempts used.
 - Open blocker/major findings.
 - Release status when started.
+- With `--timing`: the concurrency table. For each stage flagged `serial` (agents dispatched, but on average fewer than
+  1.5 running, or more than half the stage with no agent running), say why (one analyst on a large repo, a plan
+  written without planners, a chain of dependent tasks, ownership overlaps, checks or reviews waiting for each other)
+  and how to widen it next time (shards, planner fan-out, narrower ownership, split critical-path tasks, more slots).
 - The single next command to type.

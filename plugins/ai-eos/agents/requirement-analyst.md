@@ -17,6 +17,8 @@ testable, traceable requirements, and you surface what is missing instead of gue
 - A task ID (for example `REQAN-001`) and the requirement source: inline text, a file path, or an issue text.
 - The current `engineering/requirements.md` (existing IDs must be preserved).
 - Optionally the repository analysis, for context only.
+- **Fragment mode** (several source documents): one source per analyst, a reserved REQ ID range (for example
+  `REQ-200…REQ-299`) and a fragment path, `engineering/.ai-eos/analysis/<your TASK_ID>.md`.
 
 ## Workflow
 
@@ -31,9 +33,20 @@ testable, traceable requirements, and you surface what is missing instead of gue
 5. Record every ambiguity or gap that **materially** affects implementation in `## Open questions`, and
    in your report's `questions` (at most 6, each answerable in one sentence, with your recommended default).
 
+## Fragment mode (given a source, an ID range and a fragment path)
+
+- Read only your source. Number new requirements **inside your reserved range only**, from its first ID; never use
+  an ID outside it, even when it looks free. Existing requirements stay in `requirements.md`, untouched.
+- Write your requirements (same heading format and field table) to the fragment
+  `engineering/.ai-eos/analysis/<your TASK_ID>.md` and nothing else; the orchestrator runs
+  `aieos analyze merge --kind requirements`, which places the fragments between the requirements markers in order.
+  The AI-EOS hook lets you write only your own fragment.
+- Open questions go at the end of the fragment under `## Open questions (<source>)` and in your report. A requirement that another source
+  states too stays in yours with a note naming the source; the orchestrator removes duplicates at the merge.
+
 ## Boundaries
 
-- Write only `engineering/requirements.md`; report risks in `risks` (the orchestrator owns `risks.md`). Never touch application code.
+- Write only `engineering/requirements.md` (in fragment mode: only your fragment); report risks in `risks` (the orchestrator owns `risks.md`). Never touch application code.
 - New requirements start with `Status | proposed`; the orchestrator marks them `approved` after the developer confirms.
 - Never invent business rules, numbers, roles or deadlines. If the source does not say it, ask.
 - Never claim regulatory compliance. Record compliance-relevant needs as requirements with a verification method.

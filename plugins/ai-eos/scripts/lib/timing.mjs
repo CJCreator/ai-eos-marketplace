@@ -2,6 +2,7 @@
 // permission prompts, computed from records the engine and hooks already keep.
 import fs from 'node:fs';
 import { listEvidence } from './checks.mjs';
+import { readEvents } from './events.mjs';
 import { loadConfig } from './config.mjs';
 import { readJson } from './io.mjs';
 import { resolveModel } from './models.mjs';
@@ -42,6 +43,114 @@ export function promptLog(root) {
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => {
     try { return JSON.parse(l); } catch { return null; }
   }).filter(Boolean);
+}
+
+// ---- Concurrency per stage ----------------------------------------------------------------
+// Agent busy intervals come from `agent` events (SubagentStart/SubagentStop hooks). Older
+// workflows have none: then each task's IN_PROGRESS spell (dispatch → next transition) stands in.
+
+const SERIAL_AVG = 1.5;
+const SERIAL_SOLO = 0.5;
+const HUMAN_WAIT = new Set(['AWAITING_APPROVAL']);
+
+/**
+ * Pair `agent` start/stop events into busy intervals [{ key, agent_type, start, end }] (epoch ms).
+ * A start without a stop runs until `now`; a stop without a start is ignored.
+ */
+export function agentIntervals(events, now) {
+  const end = Date.parse(now);
+  const open = new Map();
+  const out = [];
+  const sorted = events.filter((e) => e.type === 'agent').sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || Date.parse(a.ts) - Date.parse(b.ts));
+  for (const e of sorted) {
+    const at = Date.parse(e.ts);
+    if (!Number.isFinite(at)) continue;
+    const key = e.agent_id || `type:${e.agent_type || '?'}`;
+    if (e.action === 'start') {
+      if (!open.has(key)) open.set(key, { key, agent_type: e.agent_type ?? null, start: at });
+    } else if (e.action === 'stop') {
+      const o = open.get(key);
+      if (!o) continue;
+      open.delete(key);
+      out.push({ ...o, end: Math.max(o.start, at) });
+    }
+  }
+  for (const o of open.values()) out.push({ ...o, end: Math.max(o.start, end) });
+  return out;
+}
+
+/** Fallback for workflows without `agent` events: each task's IN_PROGRESS spell from state history. */
+export function taskIntervals(state, now) {
+  const out = [];
+  for (const [taskId, t] of Object.entries(state?.tasks || {})) {
+    const hist = t?.history || [];
+    for (let i = 0; i < hist.length; i++) {
+      if (hist[i].to !== 'IN_PROGRESS') continue;
+      const start = Date.parse(hist[i].at);
+      const stop = hist[i + 1]?.at ?? (t.state === 'IN_PROGRESS' ? now : null);
+      const end = stop ? Date.parse(stop) : NaN;
+      if (Number.isFinite(start) && Number.isFinite(end)) out.push({ key: `${taskId}#${i}`, task_id: taskId, start, end: Math.max(start, end) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Per workflow stage: wall_ms, agent_ms (busy intervals clipped to the stage), avg (agent_ms /
+ * wall_ms), peak (most agents running at once), solo_ms (stage time with no agent running),
+ * agents (intervals that overlapped it) and flag ('serial' or null; human-wait stages never flag).
+ */
+export function stageConcurrency(history, intervals, now, source = null) {
+  const stages = {};
+  const h = history || [];
+  for (let i = 0; i < h.length; i++) {
+    const s = Date.parse(h[i].at);
+    const e = Date.parse(h[i + 1]?.at ?? now);
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) continue;
+    const st = (stages[h[i].to] ||= { wall_ms: 0, agent_ms: 0, peak: 0, solo_ms: 0, seen: new Set() });
+    st.wall_ms += e - s;
+    const deltas = [];
+    intervals.forEach((iv, idx) => {
+      const a = Math.max(iv.start, s);
+      const b = Math.min(iv.end, e);
+      if (b <= a) return;
+      st.seen.add(idx);
+      st.agent_ms += b - a;
+      deltas.push([a, 1], [b, -1]);
+    });
+    // Ends before starts at the same instant: back-to-back agents are not concurrent.
+    deltas.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+    let cur = 0;
+    let t = s;
+    for (const [at, d] of deltas) {
+      if (cur === 0) st.solo_ms += at - t;
+      cur += d;
+      t = at;
+      st.peak = Math.max(st.peak, cur);
+    }
+    st.solo_ms += e - t; // cur is 0 again after the last end
+  }
+  const out = {};
+  for (const [name, st] of Object.entries(stages)) {
+    const agents = st.seen.size;
+    const avg = st.wall_ms > 0 ? Math.round((st.agent_ms / st.wall_ms) * 100) / 100 : 0;
+    const serial = agents > 0 && !HUMAN_WAIT.has(name) && st.wall_ms > 0 && (st.agent_ms / st.wall_ms < SERIAL_AVG || st.solo_ms / st.wall_ms > SERIAL_SOLO);
+    out[name] = { wall_ms: st.wall_ms, agent_ms: st.agent_ms, avg, peak: st.peak, solo_ms: st.solo_ms, agents, flag: serial ? 'serial' : null, source };
+  }
+  return out;
+}
+
+/** Concurrency per stage for a workflow, from `agent` events or (older workflows) task timestamps. */
+export function buildConcurrency(root, state, now) {
+  let events = [];
+  try { events = readEvents(root, { types: ['agent'] }); } catch { /* no log */ }
+  let intervals = agentIntervals(events, now);
+  let source = 'agent_events';
+  if (!events.length) {
+    intervals = taskIntervals(state, now);
+    source = intervals.length ? 'task_timestamps' : null;
+  }
+  return stageConcurrency(state?.history, intervals, now, source);
 }
 
 export function buildTiming(root, now = new Date().toISOString(), { tokens = false } = {}) {
@@ -96,7 +205,7 @@ export function buildTiming(root, now = new Date().toISOString(), { tokens = fal
 
   return {
     workflow: { state: state.state, since: h[0]?.at ?? null, elapsed_ms: ms(h[0]?.at, now) },
-    stages, tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
+    stages, concurrency: buildConcurrency(root, state, now), tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
     prompts: { count: prompts.length, by_actor: byActor, last: prompts.slice(-5) },
     adhoc_agents: adhoc,
     ...(tokens ? { usage: usage ? { workflow: usageRow(usage.workflow), by_phase: usage.by_phase || {}, by_agent: usage.by_agent || {}, updated_at: usage.updated_at ?? null } : null } : {}),
@@ -109,6 +218,16 @@ export function renderTiming(t) {
   const lines = [`Workflow ${t.workflow.state}, ${fmt(t.workflow.elapsed_ms)} since the workspace was created.`, '', 'Time per stage:'];
   for (const [s, v] of Object.entries(t.stages).sort((a, b) => b[1] - a[1])) {
     lines.push(`  ${s.padEnd(18)} ${fmt(v).padStart(7)}${s === 'AWAITING_APPROVAL' ? '  (waiting for your plan approval)' : ''}`);
+  }
+  const conc = Object.entries(t.concurrency || {}).filter(([, c]) => c.agents > 0).sort((a, b) => b[1].wall_ms - a[1].wall_ms);
+  if (conc.length) {
+    const fromTasks = conc.some(([, c]) => c.source === 'task_timestamps');
+    lines.push('', `Concurrency per stage (agent = busy time summed over agents; solo = orchestrator only, no agent running${fromTasks ? '; from task dispatch/report timestamps, no agent events recorded' : ''}):`);
+    for (const [s, c] of conc) {
+      const pct = c.wall_ms ? Math.round((c.solo_ms / c.wall_ms) * 100) : 0;
+      const note = c.flag === 'serial' ? '  serial' : HUMAN_WAIT.has(s) ? '  (human wait)' : '';
+      lines.push(`  ${s.padEnd(18)} wall ${fmt(c.wall_ms).padStart(7)}  agent ${fmt(c.agent_ms).padStart(7)}  avg ${c.avg.toFixed(2).padStart(5)}  peak ${String(c.peak).padStart(2)}  solo ${fmt(c.solo_ms).padStart(7)} (${pct}%)  ${String(c.agents).padStart(2)} agent(s)${note}`);
+    }
   }
   if (t.tasks.length) {
     lines.push('', 'Tasks (agent = dispatch → report; verify = report → VERIFIED):');

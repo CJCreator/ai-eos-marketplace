@@ -12,7 +12,7 @@ import { claudeAvailable, runClaude } from '../helpers/claude.mjs';
 
 const AGENTS = [
   'requirement-analyst', 'repository-analyst', 'architecture-analyst', 'frontend-engineer', 'backend-engineer',
-  'qa-engineer', 'security-engineer', 'code-reviewer', 'release-engineer',
+  'qa-engineer', 'security-engineer', 'code-reviewer', 'release-engineer', 'task-planner',
 ];
 const IMPLEMENTATION = ['frontend-engineer', 'backend-engineer', 'qa-engineer', 'release-engineer'];
 const PROCEDURES = [
@@ -46,7 +46,7 @@ test('hooks module: hooks.json names register.tsx, types are self-contained, con
   const hooks = JSON.parse(readText(PLUGIN, 'hooks', 'hooks.json'));
   assert.deepEqual(hooks.modules, ['./register.tsx'], 'hooks.json names the live view module next to the command hooks');
   assert.ok(fs.existsSync(path.join(PLUGIN, 'hooks', 'register.tsx')), 'hooks/register.tsx exists');
-  assert.equal(Object.keys(hooks.hooks).length, 8, 'the eight command hook events stay');
+  assert.equal(Object.keys(hooks.hooks).length, 9, 'the nine command hook events stay');
   const plugin = JSON.parse(readText(PLUGIN, '.claude-plugin', 'plugin.json'));
   assert.equal(plugin.types, './types/index.d.ts');
   const typesFile = path.join(PLUGIN, plugin.types);
@@ -60,7 +60,7 @@ test('hooks module: hooks.json names register.tsx, types are self-contained, con
   }
 });
 
-test('agents: nine least-privilege definitions with the report contract', () => {
+test('agents: ten least-privilege definitions with the report contract', () => {
   const files = fs.readdirSync(path.join(PLUGIN, 'agents')).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort();
   assert.deepEqual(files, [...AGENTS].sort());
   const skillDirs = fs.readdirSync(path.join(PLUGIN, 'skills'));
@@ -198,6 +198,6 @@ test('official discovery: claude plugin details lists every component', { skip: 
   const r = runClaude(['--plugin-dir', path.join(REPO, 'plugins', 'ai-eos'), 'plugin', 'details', 'ai-eos']);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Skills \(20\)/);
-  assert.match(r.stdout, /Agents \(9\)/);
-  assert.match(r.stdout, /Hooks \(8\)\s+SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStop, Stop, PreCompact, Notification/);
+  assert.match(r.stdout, /Agents \(10\)/);
+  assert.match(r.stdout, /Hooks \(9\)\s+SessionStart, UserPromptExpansion, PreToolUse, PostToolUse, SubagentStart, SubagentStop, Stop, PreCompact, Notification/);
 });

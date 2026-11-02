@@ -27,9 +27,9 @@ constraints, Expected outputs, Validation requirements and Failure handling (enf
 | requirement-intelligence | 0 | requirement-analyst, /ai-eos:analyze | requirement-format, nfr-checklist |
 | repository-intelligence | 1 | repository-analyst | stack-signals, status-classification |
 | architecture-analysis | 1, 4 | architecture-analyst | assessment-checklist |
-| engineering-planning | 2 | /ai-eos:plan | task-decomposition |
+| engineering-planning | 2 | /ai-eos:plan, task-planner | task-decomposition |
 | multi-agent-execution | 3 | /ai-eos:run | dispatch-protocol |
-| test-strategy | 2, 3, 5 | engineers, qa-engineer, /ai-eos:plan | test-levels-by-stack |
+| test-strategy | 2, 3, 5 | engineers, qa-engineer, task-planner, /ai-eos:plan | test-levels-by-stack |
 | quality-assurance | 5 | /ai-eos:verify (orchestrator) | check-catalog-by-stack |
 | security-assessment | 4, 5 | security-engineer, backend-engineer | security-checklist, regulated-data |
 | code-review | 4 | code-reviewer, /ai-eos:review | review-checklist |

@@ -117,14 +117,15 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
   for (const key of RUNTIME_JSON) rm(ws[key]);
   for (const name of RUNTIME_DOT_FILES) rm(`${ws.dot}/${name}`);
   for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, `${ws.dot}/events.1.jsonl`, `${ws.dot}/usage.json`]) rm(target);
-  for (const d of [ws.reports, ws.evidence, ws.checkpoints]) rm(d, true);
+  // analysis/ and drafts/ hold the fan-out fragments and plan drafts (P11/P12) of this workflow.
+  for (const d of [ws.reports, ws.evidence, ws.checkpoints, `${ws.dot}/analysis`, `${ws.dot}/drafts`]) rm(d, true);
   for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) rm(path.join(ws.dot, lock));
   if (failed.length) {
     throw new Error(`Archive copied to ${path.relative(root, dir)} but the live workspace could not be fully reset (close programs holding these files and run \`aieos archive --force --reason "retry"\`): ${failed.join('; ')}`);
   }
   atomicWriteJson(ws.state, newState());
   initWorkspace(root);
-  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, review, prompts, events, usage, reports, evidence, checkpoints)');
+  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, review, prompts, events, usage, reports, evidence, checkpoints, analysis, drafts)');
   const archiveDir = path.relative(root, dir).replace(/\\/g, '/');
   // The close-out is the first line of the new workspace's log so the live view sees it.
   appendEvent(root, 'archive', { workflow_id: id, archive_dir: archiveDir, final_state: state.state });

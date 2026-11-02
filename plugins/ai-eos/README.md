@@ -40,7 +40,7 @@ end-to-end traceability: **Requirement → Task → Agent → Implementation →
 Developer ── /ai-eos:<command> ──► Main session = orchestrator (command + procedure skills)
                                      │ Agent tool (rolling, parallel)     │ node aieos.mjs <cmd>
                                      ▼                                    ▼
-                               9 specialized agents ──report──► aieos engine (state machine, plan check,
+                               10 specialized agents ─report─► aieos engine (state machine, plan check,
                                      │                                    locks, check runner, recovery,
                                      ▼                                    gates, trace, approvals)
                                project files ◄── guarded by hooks (PreToolUse/PostToolUse/SubagentStop/Notification/
@@ -63,6 +63,11 @@ Details: [docs/architecture.md](docs/architecture.md).
   path first, from any wave; each task is verified as it reports (a check run alongside other agents is scoped to
   leave out their files); background code and security reviewers review verified tasks during the run; independent
   failures are corrected in parallel. `plan check` reports the plan's critical path and speedup.
+- **Every stage fans out:** a large repository is surveyed by one repository analyst per shard (`aieos analyze
+  shards`), several source documents by one requirement analyst each, and a large plan is drafted by parallel task
+  planners per requirement group (`aieos plan merge`); final reviewers, the QA coverage review and the release
+  documentation check run alongside the checks and notes instead of after them. `aieos report timing` shows how
+  parallel each stage really was (average and peak agents, orchestrator-only time) and flags a `serial` stage.
 - **Run time in check:** `plan check` estimates the run before you approve (`estimate: ~1h10m with 7 slots (waves
   ~2h05m, one agent ~4h30m)`), calibrated from your past workflows, and warns over `time_budget_minutes`, naming the
   tasks to split; an agent running past `overdue_factor` × its estimate is flagged `OVERDUE` and checked, never
@@ -148,13 +153,14 @@ cannot allow or deny a tool call. `/ai-eos-live open|close|toggle`; settings und
 
 | Agent | Role | Writes |
 |---|---|---|
-| `requirement-analyst` | Structured, testable requirements and questions | `engineering/requirements.md` |
-| `repository-analyst` | Evidence-based codebase analysis, COMPLETE/PARTIAL/MISSING/UNVERIFIED | `engineering/repo-analysis.md` |
+| `requirement-analyst` | Structured, testable requirements and questions; one per source document | `engineering/requirements.md` (or its fragment) |
+| `repository-analyst` | Evidence-based codebase analysis, COMPLETE/PARTIAL/MISSING/UNVERIFIED; one per shard on a large repo | `engineering/repo-analysis.md` (or its shard fragment) |
 | `architecture-analyst` | Boundaries, contracts, data, risks; architectural review | `engineering/architecture.md` |
 | `frontend-engineer` | UI tasks within claimed ownership | claimed files only |
 | `backend-engineer` | API/logic/data tasks within claimed ownership | claimed files only |
 | `qa-engineer` | Tests and coverage, actual results only | claimed test files |
 | `security-engineer` | Security/privacy review, never exposes secrets | findings only |
+| `task-planner` | Drafts the tasks of one requirement group when a large plan fans out | its draft `engineering/.ai-eos/drafts/<TASK>.json` |
 | `code-reviewer` | Diff review with severity-rated findings | nothing (read-only tools) |
 | `release-engineer` | Release notes, checklist, rollback plan; never deploys | `engineering/release-notes.md`, claimed version files |
 
@@ -253,6 +259,7 @@ Full list: [docs/security.md](docs/security.md#known-limitations).
 | `FAIL (concurrent)` | The check ran while other agents were editing. Not a failure yet: re-run it after they report |
 | Agent slots idle | Ready tasks overlap a running task's files (`aieos tasks ready --json` → `blocked_by_overlap`); narrow ownership at the next plan |
 | Workflow `BLOCKED` | Investigate `engineering/recovery-log.md`, then type `/ai-eos:verify reopen REC-NNN <reason>` |
+| `report timing` flags a stage `serial` | It ran mostly one agent or the orchestrator alone; [troubleshooting](docs/troubleshooting.md) names the cause per stage and how to widen it |
 | A prompt you did not expect | `node <plugin>/scripts/aieos.mjs guard explain <command>` (or `--write <path>`) prints the guard's decision and why |
 | An agent never reported | `/ai-eos:status` flags its lock `STALE`; `aieos lock release --stale`, then re-dispatch |
 

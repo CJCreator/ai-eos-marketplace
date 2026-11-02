@@ -42,8 +42,24 @@ Run `AIEOS approval status` and `AIEOS state get`; report; stop.
    developer to confirm deferring the others, then set their `Status` to `deferred` in `requirements.md`.
 4. Load the **engineering-planning** and **test-strategy** skills (Skill tool: `ai-eos:engineering-planning`,
    `ai-eos:test-strategy`) and follow them: decomposition, ownership, dependencies, task-scoped validation or waivers,
-   project-wide checks (`AIEOS check add`), baselines.
-5. Write `engineering/.ai-eos/tasks.json` and the narrative sections of `engineering/plan.md`.
+   project-wide checks (`AIEOS check add`), baselines. Decide the test strategy (levels, mandatory categories,
+   task-scoped commands) before any fan-out, so every planner gets the same one.
+5. Write the plan:
+   - **Small plan** (about 6 active requirements or fewer, one or two modules): write
+     `engineering/.ai-eos/tasks.json` yourself.
+   - **Larger plan:** fan out per **engineering-planning** step 2. Group the requirements by module or ownership area
+     from the survey (3–6 requirements per group, at most `max_parallel_agents` groups). In **one message** dispatch
+     one `ai-eos:task-planner` per group (`PLANDR-NNN`, consecutive; `model` from `AIEOS config models --json`,
+     `agents.task-planner`, omitted when `inherit`), each with its group's REQ IDs, a task-ID range (`BE-100…199`,
+     `FE-100…199`, `QA-100…199` for group 1, `…200…` for group 2, …), the other groups' names, REQ IDs and ranges,
+     and the registered checks. Meanwhile register the project-wide checks and run the baselines yourself. When all
+     have reported: `AIEOS plan merge` merges every `engineering/.ai-eos/drafts/*.json` into `tasks.json` (tasks
+     already there are kept) and prints `plan check`'s result (exit 1 with `merged: true` means the drafts were merged
+     but the plan check found errors to fix). It refuses duplicate task IDs and `depends_on` that
+     resolve nowhere, with a list: fix the draft (or re-dispatch its planner with the list) and re-merge. Then fix
+     the seams yourself: cross-group dependencies named in the planners' `handoff`, ownership overlaps between
+     groups (a shared file goes to one task), duplicated work.
+   - Either way, write the narrative sections of `engineering/plan.md`.
 6. `AIEOS plan check`. Fix all errors and re-run until it passes. Fix each pair it warns is serialized by an
    ownership overlap (narrow the globs) and check its parallelism line: speedup near 1 means the plan is serial.
    If `time_budget_minutes` is set and the estimate exceeds it, split the critical-path tasks it names (narrowing

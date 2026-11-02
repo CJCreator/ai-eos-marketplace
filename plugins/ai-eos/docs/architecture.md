@@ -25,9 +25,9 @@
 
 | Component | Location | Role |
 |---|---|---|
-| Command skills (6) | `skills/{analyze,plan,run,verify,review,release}` | Developer entry points; orchestration playbooks |
+| Command skills (8) | `skills/{analyze,plan,run,verify,review,release,ship,status}` | Developer entry points; orchestration playbooks |
 | Procedure skills (12) | `skills/<procedure>` | Reusable stage procedures loaded on demand |
-| Agents (9) | `agents/*.md` | Focused workers with least-privilege tools |
+| Agents (10) | `agents/*.md` | Focused workers with least-privilege tools |
 | Engine | `scripts/aieos.mjs`, `scripts/cmd/*`, `scripts/lib/*` | State machine, plans, locks, checks, recovery, gates, trace |
 | Hooks | `hooks/hooks.json`, `hooks/scripts/*` | Guards, report capture, approvals, checkpoints, context |
 | Schemas | `schemas/*.schema.json` | task, agent-report, evidence, workflow-state, approval, config |
@@ -48,6 +48,8 @@ engineering/
     reports/<TASK>.json         captured agent reports (+ history/)
     evidence/EV-NNNN.json       evidence records (protected) and logs/EV-NNNN.log
     recovery.json findings.json touched.json review.json
+    analysis/<TASK>.md          analyst fragments (one per shard or source), merged by `aieos analyze merge`
+    drafts/<PLANDR>.json        task-planner drafts { tasks: [...] }, merged by `aieos plan merge`
     checkpoints/                PreCompact snapshots (git-ignored)
 ```
 
@@ -78,6 +80,24 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
 7. `plan check` estimates the run by simulating this scheduler (`scripts/lib/estimate.mjs`, minutes per complexity
    calibrated from past workflows); a lock past `overdue_factor` × its estimate is `OVERDUE`, and
    `progress.eta_ms` holds the time left.
+
+## Stage fan-out
+
+Every stage runs several agents at once where the work splits; the orchestrator only merges and decides.
+
+| Stage | Agents in parallel | Merged by |
+|---|---|---|
+| analyze | one `repository-analyst` per shard (`aieos analyze shards`: ≤ `max_parallel_agents` − 2 shards, ~300 files each, by top-level directory); one `requirement-analyst` per source document (reserved REQ ID ranges); `architecture-analyst` | `aieos analyze merge` (survey markers, shard order); `--kind requirements` |
+| plan | one `task-planner` per requirement group (> ~6 requirements or several modules; disjoint task-ID ranges); small plans written by the orchestrator | `aieos plan merge` (duplicate IDs and unresolved dependencies refused), then `plan check` |
+| run | rolling scheduler, critical path first, ownership-disjoint tasks | `task done` per task |
+| review | background `code-reviewer` and `security-engineer` on verified batches | `review mark --kind …` |
+| verify | checks in parallel (`parallel_checks`); `qa-engineer` coverage review in the background from the start; corrections of independent failures in one message | `gate --complete` |
+| ship | final reviewers in the background while the mandatory `check run-many` runs | findings → corrections → `--if-stale` |
+| release | documentation check by the orchestrator while `release-engineer` writes the notes | `release prepare` |
+
+The SubagentStart and SubagentStop hooks append `agent` start/stop events, and `aieos report timing` turns them into a
+**Concurrency per stage** table (average and peak agents running, orchestrator-only time). A stage with agents but
+an average below 1.5, or more than half its time with no agent running, is flagged `serial`.
 
 ## Traceability
 

@@ -21,7 +21,12 @@ result verbatim, and stop. You cannot perform these actions yourself.
 
 1. `AIEOS state get`. If `INTEGRATING`, run `AIEOS state set VERIFYING --reason "verification started"`.
    If `BLOCKED`, report and stop. Run `/ai-eos:review` first if it has not run since the last changes.
-2. Load the **quality-assurance** skill (Skill tool: `ai-eos:quality-assurance`) and follow it:
+2. **Coverage review in the background, first.** If any acceptance criterion may lack a test (compare the task
+   checks with the acceptance criteria in `tasks.json`), dispatch `ai-eos:qa-engineer` read-only with task
+   `QAREV-NNN` (NNN = next number not present in `engineering/.ai-eos/reports/`) **before** running the checks, in the
+   background; it reads code and writes nothing, so it runs alongside them. Pass `model` from
+   `AIEOS config models --json` (`agents.<name>`); omit it when the value is `inherit`.
+   Load the **quality-assurance** skill (Skill tool: `ai-eos:quality-assurance`) and follow it:
    - `AIEOS check list`. Scope:
      - default: every mandatory check plus every task validation check;
      - `--mandatory`: only checks marked mandatory;
@@ -39,9 +44,8 @@ result verbatim, and stop. You cannot perform these actions yourself.
    With `--no-recover`: still `AIEOS recovery open --check <CHK> --category <c>` for each FAIL (it must be recorded)
    but make no correction attempts.
 4. After any correction, re-run all mandatory checks (`check run-many … --if-stale` re-runs exactly the stale ones).
-5. Optional coverage review: if acceptance criteria lack tests, dispatch `ai-eos:qa-engineer` read-only with task
-   `QAREV-NNN` (NNN = next number not present in `engineering/.ai-eos/reports/`). Its gaps come back as findings.
-   New tests require a planned task. Pass `model` from `AIEOS config models --json` (`agents.<name>`); omit it when the value is `inherit`.
+5. Collect the coverage review started in step 2 (if any): its gaps come back as findings. New tests require a
+   planned task. Wait for it before the gate.
 6. `AIEOS gate --complete`. Only a passing gate sets `COMPLETED`.
 7. `AIEOS trace` and `AIEOS completion-report`.
 

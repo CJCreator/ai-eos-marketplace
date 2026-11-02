@@ -82,6 +82,18 @@
         ]
       }
     ],
+    "SubagentStart": [
+      {
+        "matcher": "^ai-eos:",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/subagent-start.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [

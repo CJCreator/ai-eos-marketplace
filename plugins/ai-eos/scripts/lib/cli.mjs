@@ -62,6 +62,7 @@ const COMMANDS = {
   archive: '../cmd/archive.mjs',
   events: '../cmd/events.mjs',
   review: '../cmd/review.mjs',
+  analyze: '../cmd/analyze.mjs',
 };
 
 const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard']);
@@ -72,7 +73,8 @@ Workspace   init · state get | state set <STATE> --reason <text> · archive [--
             config validate | config models [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto]
 Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
             events list [--last N] [--type t1,t2] [--since SEQ] · events tail (last 20)
-Planning    plan check [--submit] · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
+            analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers)
+Planning    plan check [--submit] · plan merge (task-planner drafts → tasks.json, then plan check) · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
             lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] · integrate check
 Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]

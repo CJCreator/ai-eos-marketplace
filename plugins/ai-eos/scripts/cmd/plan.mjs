@@ -8,6 +8,7 @@ import { sensitiveKind } from '../lib/policy.mjs';
 import { renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { atomicWriteJson, readJson } from '../lib/io.mjs';
+import { loadDrafts, mergeDrafts } from '../lib/drafts.mjs';
 import fs from 'node:fs';
 import { loadState, setWorkflowState, taskState } from '../lib/state.mjs';
 
@@ -86,6 +87,67 @@ export function addEstimate(root, config, check) {
   return estimate;
 }
 
+/** `plan check` without --submit: validate, estimate, render plan.md. Shared by `plan check` and `plan merge`. */
+function checkAndReport(root, config) {
+  const check = planCheck(root, config);
+  const estimate = check.schemaValid && !check.errors.some((e) => e.startsWith('Dependency cycle')) ? addEstimate(root, config, check) : null;
+  if (check.plan && check.schemaValid) renderPlan(root, check);
+  const report = [
+    check.ok ? `✓ Plan is valid: ${check.plan.tasks.length} task(s) in ${check.waves.length} wave(s)` : `✗ Plan has ${check.errors.length} error(s)`,
+    ...check.errors.map((e) => `  error: ${e}`),
+    ...check.warnings.map((w) => `  warning: ${w}`),
+    ...check.waves.map((w, i) => `  wave ${i + 1}: ${w.join(', ')}`),
+    ...(check.ok && check.parallelism ? [`  ${parallelismLine(check.parallelism)}`] : []),
+    ...(check.ok && estimate ? [`  ${estimateLine(estimate)}`] : []),
+  ].join('\n');
+  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, parallelism: check.parallelism, estimate, hash: check.hash };
+  return { check, report, data };
+}
+
+/**
+ * `plan merge` (P12): merge every task-planner draft (engineering/.ai-eos/drafts/PLANDR-NNN.json) into
+ * tasks.json, then run `plan check`. Only in PLANNING: tasks.json is under the approval hash, so a merge
+ * after submission would be a re-plan. Nothing is written when a draft is invalid, a task ID is
+ * duplicated or a depends_on resolves nowhere. Exit 0 when the merged plan passes the check, else 1.
+ */
+function merge(root, config, out) {
+  const state = loadState(root);
+  if (state.state !== 'PLANNING') {
+    throw new RuleError(`Workflow is ${state.state}; drafts are merged only in PLANNING (a submitted or approved plan changes through \`plan amend\` or a re-plan)`);
+  }
+  const drafts = loadDrafts(root);
+  if (!drafts.length) throw new RuleError('No drafts to merge: expected engineering/.ai-eos/drafts/PLANDR-NNN.json');
+  const ws = workspace(root);
+  let raw = null;
+  try {
+    raw = readJson(ws.tasks, null);
+  } catch (err) {
+    throw new RuleError(`tasks.json is not valid JSON (${err.message}); fix or remove it before merging drafts`);
+  }
+  if (raw !== null && (typeof raw !== 'object' || Array.isArray(raw) || (raw.tasks !== undefined && !Array.isArray(raw.tasks)))) {
+    throw new RuleError('tasks.json is not a plan object with a tasks array; fix it before merging drafts');
+  }
+  const existing = (raw?.tasks || []).filter((t) => t && typeof t.task_id === 'string');
+  const m = mergeDrafts(existing, drafts);
+  const refusals = [
+    ...m.invalid.flatMap((d) => d.errors.slice(0, 10).map((e) => `${d.draft}: invalid draft${e.startsWith('/') ? ` ${e}` : `: ${e}`}`)),
+    ...m.duplicates.map((d) => `duplicate task ID ${d.task_id} (in ${d.sources.join(', ')})`),
+    ...m.unresolved.map((u) => `${u.task_id} depends on ${u.depends_on.join(', ')}, which no draft or tasks.json defines`),
+  ];
+  if (refusals.length) {
+    const what = [m.invalid.length && 'invalid drafts', m.duplicates.length && 'duplicate task IDs', m.unresolved.length && 'unresolved dependencies'].filter(Boolean).join(', ');
+    throw new RuleError(`Drafts not merged (${what}); fix the drafts and re-run \`aieos plan merge\``, refusals);
+  }
+  const plan = raw ? { ...raw, tasks: m.tasks } : { schema_version: 1, plan_id: 'PLAN-001', tasks: m.tasks };
+  if (plan.schema_version === undefined) plan.schema_version = 1;
+  if (plan.plan_id === undefined) plan.plan_id = 'PLAN-001';
+  atomicWriteJson(ws.tasks, plan);
+  const { check, report, data } = checkAndReport(root, config);
+  const head = `Merged ${drafts.length} draft(s) (${drafts.map((d) => d.id).join(', ')}): ${m.added.length} task(s) added${m.unchanged.length ? `, ${m.unchanged.length} already merged` : ''}, ${m.tasks.length} in tasks.json`;
+  out.print(`${head}\n${report}`, { ...data, merged: true, drafts: drafts.map((d) => d.id), added: m.added, unchanged: m.unchanged, tasks: m.tasks.length });
+  return check.ok ? 0 : 1;
+}
+
 export async function run({ root, args, flags, out }) {
   const [sub = 'check'] = args;
   const { config } = loadConfig(root);
@@ -125,6 +187,7 @@ export async function run({ root, args, flags, out }) {
     out.print(`${taskId} now owns ${task.files_owned.join(', ')}${task.files_deleted?.length ? ` and may delete ${task.files_deleted.join(', ')}` : ''}. ${note}${check.warnings.length ? `\nWarnings:\n- ${check.warnings.join('\n- ')}` : ''}`, { ok: true, task, warnings: check.warnings, changes, state: loadState(root).state });
     return 0;
   }
+  if (sub === 'merge') return merge(root, config, out);
   if (sub === 'render') {
     const check = planCheck(root, config);
     if (!check.schemaValid) throw new RuleError('tasks.json does not match task.schema.json; run `aieos plan check`', check.errors);
@@ -132,20 +195,9 @@ export async function run({ root, args, flags, out }) {
     out.print(`Rendered plan.md (${check.plan?.tasks?.length || 0} tasks)`, { ok: true });
     return 0;
   }
-  if (sub !== 'check') throw new UsageError('Usage: aieos plan check [--submit] | plan render | plan hash | plan amend <TASK> --add-files <glob,…>');
+  if (sub !== 'check') throw new UsageError('Usage: aieos plan check [--submit] | plan merge | plan render | plan hash | plan amend <TASK> --add-files <glob,…>');
 
-  const check = planCheck(root, config);
-  const estimate = check.schemaValid && !check.errors.some((e) => e.startsWith('Dependency cycle')) ? addEstimate(root, config, check) : null;
-  if (check.plan && check.schemaValid) renderPlan(root, check);
-  const report = [
-    check.ok ? `✓ Plan is valid: ${check.plan.tasks.length} task(s) in ${check.waves.length} wave(s)` : `✗ Plan has ${check.errors.length} error(s)`,
-    ...check.errors.map((e) => `  error: ${e}`),
-    ...check.warnings.map((w) => `  warning: ${w}`),
-    ...check.waves.map((w, i) => `  wave ${i + 1}: ${w.join(', ')}`),
-    ...(check.ok && check.parallelism ? [`  ${parallelismLine(check.parallelism)}`] : []),
-    ...(check.ok && estimate ? [`  ${estimateLine(estimate)}`] : []),
-  ].join('\n');
-  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, parallelism: check.parallelism, estimate, hash: check.hash };
+  const { check, report, data } = checkAndReport(root, config);
 
   if (!check.ok) {
     out.print(report, data);

@@ -50,6 +50,16 @@ const AGENT_ENGINEERING_FILES = {
   'architecture-analyst': ['engineering/architecture.md'],
   'release-engineer': ['engineering/release-notes.md'],
 };
+// Fan-out fragments (P11/P12): an analyst writes its survey/requirements fragment, a task planner its
+// draft, named after its own task ID. The guard cannot tell which ad-hoc task ID an agent instance was
+// given (read-only agents claim no lock), so it binds the agent type to its task-ID prefix: a repository
+// analyst may write analysis/REPO-NNN.md but not REQAN-NNN.md, a planner only drafts/PLANDR-NNN.json.
+const AGENT_FRAGMENTS = {
+  'repository-analyst': /^engineering\/\.ai-eos\/analysis\/REPO-[0-9]{3,}\.md$/,
+  'requirement-analyst': /^engineering\/\.ai-eos\/analysis\/REQAN-[0-9]{3,}\.md$/,
+  'architecture-analyst': /^engineering\/\.ai-eos\/analysis\/ARCHAN-[0-9]{3,}\.md$/,
+  'task-planner': /^engineering\/\.ai-eos\/drafts\/PLANDR-[0-9]{3,}\.json$/,
+};
 const ORCHESTRATOR_FILES = ['engineering/.ai-eos/tasks.json', 'engineering/ai-eos.config.json'];
 const GOVERNANCE_FILES = ['engineering/ai-eos.config.json', '**/.claude/**', '.mcp.json', 'engineering/.ai-eos/tasks.json'];
 
@@ -156,7 +166,17 @@ export function ownsSensitiveKind(files, kind, extra = []) {
   return (files || []).some((f) => sensitiveKind(f, extra) === kind || sensitiveKind(f.replace(/\/\*\*$|\/\*$/, '/x'), extra) === kind);
 }
 
+/** Is `rel` the fan-out fragment (analysis/<REPO|REQAN|ARCHAN>-NNN.md, drafts/PLANDR-NNN.json) this agent type may write? */
+export function isOwnFragment(agent, rel) {
+  const re = AGENT_FRAGMENTS[agent];
+  if (!re || rel === null || rel === undefined) return false;
+  const r = toPosix(rel);
+  // Case-insensitive file systems: compare the directory part case-insensitively, the ID exactly.
+  return re.test(NOCASE ? r.replace(/^engineering\/\.ai-eos\/(analysis|drafts)\//i, (m) => m.toLowerCase()) : r);
+}
+
 function agentMayWriteEngineering(actor, rel) {
+  if (isOwnFragment(actor.agent, rel)) return true;
   const allowed = [...(AGENT_ENGINEERING_FILES[actor.agent] || []), 'engineering/notes/**'];
   return matchAny(rel, allowed, opts({ anchored: true }));
 }
@@ -430,7 +450,7 @@ const SUBAGENT_AIEOS = (p, args) => {
   if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
   if (a === 'gate') return !args.includes('--complete');
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
-  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
+  const ro = { analyze: ['shards'], state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
 };
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).
@@ -438,7 +458,7 @@ const ORCHESTRATOR_AIEOS = (p) => {
   const [a, b] = p;
   if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive'].includes(a)) return true;
   const ops = {
-    state: ['set'], plan: ['check', 'render', 'hash'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release'], check: ['record', 'add'],
+    analyze: ['shards', 'merge'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release'], check: ['record', 'add'],
     recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark'],
   };
   return a === 'gate' || Boolean(ops[a]?.includes(b));

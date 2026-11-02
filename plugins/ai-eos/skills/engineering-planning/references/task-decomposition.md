@@ -103,6 +103,7 @@ verification.
 
 | Plan tasks | Reserved for ad-hoc dispatches (never in tasks.json) |
 |---|---|
-| `BE-`, `FE-`, `QA-`, `REL-`, `DOC-` | `REQAN-`, `REPO-`, `ARCHAN-`, `ARCHREV-`, `REVIEW-`, `SEC-`, `QAREV-`, `RELNOTE-` |
+| `BE-`, `FE-`, `QA-`, `REL-`, `DOC-` | `REQAN-`, `REPO-`, `ARCHAN-`, `ARCHREV-`, `REVIEW-`, `SEC-`, `QAREV-`, `RELNOTE-`, `PLANDR-` |
 
-For ad-hoc dispatches, NNN is the next number not yet present in `engineering/.ai-eos/reports/`.
+For ad-hoc dispatches, NNN is the next number not yet present in `engineering/.ai-eos/reports/`. With task planners,
+each group uses its own hundred (`BE-100…199` for group 1, `BE-200…299` for group 2), so drafts never collide.

@@ -9,6 +9,7 @@
 //   dispatch  { task_id, agent, subagent_type, model, wave, rank, critical, scheduling, description }
 //   report    { task_id, agent_id, agent_type, status, valid, transition, superseded }
 //   lock      { task_id, action: 'acquired'|'bound'|'released'|'stale', agent_id }
+//   agent     { action: 'start'|'stop', agent_type, agent_id, task_id }  (AI-EOS subagent began/ended; SubagentStart/SubagentStop hooks; task_id on stop only, when known)
 //   check     { check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt, concurrent, concurrent_tasks }
 //   recovery  { id, check_id, action: 'opened'|'attempt'|'resolved'|'blocked'|'reopened'|'note', attempts, max_attempts }
 //   prompt    { tool, summary, agent_type, agent_id }        (a permission prompt the person must answer)

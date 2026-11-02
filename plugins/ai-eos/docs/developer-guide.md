@@ -4,9 +4,9 @@
 
 | Step | You | AI-EOS |
 |---|---|---|
-| 1 | `/ai-eos:analyze FEATURE_REQUEST.md` | Initializes `engineering/`, detects the stack, dispatches the requirement analyst, then the repository and architecture analysts in parallel; asks you focused questions |
+| 1 | `/ai-eos:analyze FEATURE_REQUEST.md` | Initializes `engineering/`, detects the stack, dispatches the requirement, repository and architecture analysts in parallel (one repository analyst per shard of a large repo, one requirement analyst per source document); asks you focused questions |
 | 2 | Answer questions | Updates `requirements.md`; state → `PLANNING` |
-| 3 | `/ai-eos:plan` | Writes `tasks.json` + `plan.md`, registers project-wide checks, runs baselines, validates with `aieos plan check`; state → `AWAITING_APPROVAL` |
+| 3 | `/ai-eos:plan` | Writes `tasks.json` + `plan.md` (a larger plan through parallel task planners and `aieos plan merge`), registers project-wide checks, runs baselines, validates with `aieos plan check`; state → `AWAITING_APPROVAL` |
 | 4 | Read `engineering/plan.md`, then type `/ai-eos:plan approve` | Hook records approval bound to the plan hash; state → `READY` |
 | 5 | `/ai-eos:run` | Dispatches ready tasks in parallel, critical path first; verifies each as it reports and refills the free slot; reviews verified tasks in the background; state → `VERIFYING` |
 | 6 | `/ai-eos:verify` | Runs every mandatory check, recovers failures (≤ 3 attempts), evaluates the gate → `COMPLETED` |
@@ -49,7 +49,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
-| Added in 1.6 | `review [pending] [--kind code\|security] [--json]` · `review mark <TASK...> [--kind code\|security] [--reviewer REVIEW-NNN]` (orchestrator only) · `review status [--kind …]`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`, `overdue`, `estimate_ms`; `plan check` reports parallelism and the estimate; `lock list` marks `OVERDUE` |
+| Added in 1.6 | `analyze shards [--max N] [--json]` · `analyze merge [--kind survey\|requirements] [--json]` · `plan merge [--json]`; `report timing` adds Concurrency per stage; `review [pending] [--kind code\|security] [--json]` · `review mark <TASK...> [--kind code\|security] [--reviewer REVIEW-NNN]` (orchestrator only) · `review status [--kind …]`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`, `overdue`, `estimate_ms`; `plan check` reports parallelism and the estimate; `lock list` marks `OVERDUE` |
 | Added in 1.1–1.5 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing [--tokens]`, `archive`, `guard explain`, `lock release --stale`, `plan amend`, `events [tail\|list]` |
 | Workspace | `init` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
 | Analysis | `detect` · `trace` · `scan secrets [--fail-on-findings]` |
@@ -122,13 +122,49 @@ only VERIFIED tasks and is all-or-nothing: one ineligible task refuses the whole
 pending, each reviewer on its own kind, and a reviewer with nothing pending is skipped. `review pending` and `review status` are read-only and open to
 subagents; `review mark` is denied to them. `archive` keeps `review.json` in the archive and resets it.
 
+**Analysis fan-out.** `aieos analyze shards [--max N] --json` splits the tracked source tree (`git ls-files`, else a
+walk; `engineering/` and build-artifact directories excluded) into at most N shards of similar file counts by top-level
+directory, splitting a dominant directory one level deeper: `{ files, shards: [{ id: "S1", globs, files }] }`.
+Default N = min(`max_parallel_agents` − 2, ceil(files / 300)), at least 1. `/ai-eos:analyze` dispatches one
+`repository-analyst` per shard (`REPO-NNN`, consecutive) in the same message as the requirement and architecture
+analysts; each writes only its fragment `engineering/.ai-eos/analysis/<TASK_ID>.md` (policy-enforced). `aieos analyze
+merge` replaces the region between `<!-- ai-eos:survey:start -->` and `<!-- ai-eos:survey:end -->` in
+`repo-analysis.md` with the fragments in shard order (markers appended when missing); it is idempotent. Several
+requirement sources get one `requirement-analyst` each, with a reserved REQ ID range (`REQ-100…199`, `REQ-200…299`);
+`aieos analyze merge --kind requirements` merges their fragments into `requirements.md` between
+`<!-- ai-eos:requirements:start -->` and `<!-- ai-eos:requirements:end -->`. A refresh of an earlier survey for a
+small change stays one analyst. Fragments are ordered by task ID, so `REPO-` numbers follow shard order. `archive`
+keeps `analysis/` and `drafts/` in the archive and resets them.
+
+**Planning fan-out.** A plan of more than about 6 requirements, or one spanning several modules, is drafted by
+`task-planner` agents (read-only; `PLANDR-NNN`), one per requirement group, dispatched in one message with the
+group's REQ IDs, the survey, a task-ID range (`BE-100…199`) and the other groups' names for cross-group
+dependencies. Each writes only `engineering/.ai-eos/drafts/<TASK_ID>.json` = `{ "tasks": [ … ] }` (task schema;
+`depends_on` may name other groups' tasks). `aieos plan merge` merges every draft into `tasks.json`, keeps tasks
+already there, refuses duplicate task IDs (listed) and `depends_on` that resolve nowhere, then runs `plan check` and
+prints its result (errors, overlaps, parallelism, estimate). The orchestrator fixes cross-group seams and overlaps,
+then `plan check --submit`. Small plans are written by the orchestrator directly.
+
+**Overlapping stages.** `/ai-eos:ship` starts the final reviewers in the background and runs the mandatory
+`check run-many` at the same time (reviewers write no code); corrections after their findings are re-checked with
+`--if-stale`. `/ai-eos:verify` starts the `qa-engineer` coverage review in the background before the checks.
+`/ai-eos:release` runs the documentation check while `release-engineer` writes the notes.
+
+**Concurrency report.** The SubagentStart and SubagentStop hooks append `agent` events for AI-EOS agents (never
+blocking). `aieos report timing` adds a **Concurrency per stage** table: wall time, agent-busy time, average and peak
+agents running, and orchestrator-only time (stage time with no agent running). A stage that dispatched agents but
+averaged below 1.5 running, or spent more than 50 % orchestrator-only, is flagged `serial`. JSON: `concurrency: {
+STAGE: { wall_ms, agent_ms, avg, peak, solo_ms, flag } }`. `/ai-eos:ship` and `/ai-eos:status --timing` explain
+each `serial` stage and how to widen it.
+
 **Recovery in parallel.** Failures owned by different tasks with disjoint ownership are corrected at once (one
 recovery item each, one dispatch message); several failures of one task share one correction dispatch.
 
 ## Writing good requirements and plans
 
 - Requirement headings must be `## REQ-NNN — Title` with the field table. The engine parses them.
-- Keep tasks small (S/M). Give each a precise `files_owned`. Shared files belong to one task; dependents wait.
+- Keep tasks small (S/M). Give each a precise `files_owned`. For a large plan, group requirements by module so each
+  task planner owns a distinct area of the code. Shared files belong to one task; dependents wait.
 - Plan for width: never give two tasks `src/**`, split XL tasks on the critical path, depend only on real needs, and
   fix every pair `plan check` reports as serialized.
 - Validation commands must be the project's real commands; the same `check_id` must mean the same command everywhere.
@@ -186,6 +222,7 @@ written by `scripts/lib/events.mjs` under the workspace lock, never throws, rota
 | `progress` | `percent, phase, eta_ms` |
 | `archive` | `workflow_id, archive_dir, final_state` |
 | `review` | `task_ids, reviewer, kind` (an incremental review recorded by `review mark`) |
+| `agent` | `action: start \| stop, agent_type, agent_id`, plus `task_id` on stop (SubagentStart/SubagentStop hooks; feeds the concurrency table) |
 | `usage` | `scope: workflow \| agent \| task \| phase, id, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd, model` |
 
 `aieos events tail` prints the last events; `aieos events list --type check --json` filters. The same log feeds

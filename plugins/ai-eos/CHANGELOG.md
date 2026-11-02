@@ -10,6 +10,7 @@ Parallel development everywhere. A 1.5.0 run waited at four barriers: dispatch t
 waited until no agent was editing, review started only after everything was verified, and recovery fixed one
 failure at a time. 1.6.0 removes all four, so agent slots stay busy and the critical path sets the wall time,
 and keeps the run time in check: estimated before approval, bounded per agent, with security reviewed as it goes.
+Every stage fans out, analysis and planning included, and the run reports how parallel each stage really was.
 
 ### Added
 - **Rolling scheduler** (`scripts/lib/schedule.mjs`): `tasks ready` and `tasks dispatch` take ready tasks from any
@@ -38,6 +39,18 @@ and keeps the run time in check: estimated before approval, bounded per agent, w
 - **Incremental security review:** `review pending|mark|status --kind code|security` (default `code`); `review.json`
   keeps one record per kind (an old flat record reads as `code`); the `review` event gains `kind`.
 - `parallel_checks: "auto"` (new default) = max(2, min(8, cpus − 1)); a number still wins.
+- **Analysis fan-out:** `aieos analyze shards [--max N] [--json]` splits the tracked source tree into shards of similar
+  size (default min(`max_parallel_agents` − 2, ceil(files / 300))); `aieos analyze merge [--kind requirements]` merges
+  analyst fragments (`engineering/.ai-eos/analysis/<TASK_ID>.md`) between the survey or requirements markers, in
+  order, idempotently.
+- **Planning fan-out:** new read-only agent `task-planner` (`PLANDR-NNN`, routed like architecture-analyst) drafts one
+  requirement group into `engineering/.ai-eos/drafts/<TASK_ID>.json`; `aieos plan merge [--json]` merges the drafts
+  into `tasks.json`, refuses duplicate IDs and unresolved dependencies, then runs `plan check`. Policy lets an analyst
+  write only its own fragment and a planner only its own draft.
+- **Concurrency report:** a `SubagentStart` hook and `subagent-stop` append `agent` start/stop events;
+  `aieos report timing` adds a Concurrency per stage table (wall, agent-busy, average and peak agents,
+  orchestrator-only time; `concurrency` in `--json`) and flags a stage `serial` when agents averaged below 1.5 or the
+  orchestrator worked alone for more than half of it.
 
 ### Changed
 - `run`, `ship`, `multi-agent-execution` and its dispatch protocol: a rolling loop with no wave barrier. On each
@@ -54,6 +67,17 @@ and keeps the run time in check: estimated before approval, bounded per agent, w
   `tool` events): stuck or looping → stopped, lock released, re-dispatched once with a narrower packet; a second
   overrun blocks it or splits it by re-plan.
 - `/ai-eos:status` shows the ETA and overdue tasks.
+- `/ai-eos:analyze`: one `repository-analyst` per shard and one `requirement-analyst` per source document (reserved REQ
+  ID ranges), all in one message with the architecture analyst, then `analyze merge`; a refresh for a small change
+  stays one analyst. The repository and requirement analysts gained a shard/fragment mode.
+- `/ai-eos:plan` and `engineering-planning`: a plan of more than about 6 requirements, or several modules, fans out to
+  one task planner per requirement group (disjoint task-ID ranges), then `plan merge`, seam fixes and
+  `plan check --submit`; small plans are written directly as before.
+- Overlapping stages: `/ai-eos:ship` runs the final reviewers in the background while the mandatory checks run;
+  `/ai-eos:verify` starts the QA coverage review alongside the checks; `/ai-eos:release` runs the documentation check
+  while the release engineer writes the notes.
+- `/ai-eos:ship` and `/ai-eos:status --timing` show the concurrency table and explain each `serial` stage and how to
+  widen it.
 - Live view: the band shows slots in use (`▶ 5/7 slots`) and the time left (`~38m left`); the pane marks
   critical-path tasks `◆`, a concurrent FAIL `✖~` and overdue tasks `⌛` (band too).
 - Settings template pins `v1.6.0`.

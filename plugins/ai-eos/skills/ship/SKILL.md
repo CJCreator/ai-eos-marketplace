@@ -19,9 +19,9 @@ Arguments: `$ARGUMENTS`
 2. Plan approval required and not valid → stop: the developer reviews `engineering/plan.md` and types
    `/ai-eos:plan approve`. `BLOCKED` → report the blocking items and stop.
 3. Resume where the workflow is: `READY`/`IN_PROGRESS` → step 1; `INTEGRATING` → step 1, Integrate; `VERIFYING` or
-   `RECOVERING` → step 2, unless `engineering/review-report.md` already holds a verdict for the current changes
+   `RECOVERING` → section 2, unless `engineering/review-report.md` already holds a verdict for the current changes
    (`AIEOS finding list` shows no unresolved blocker/major and the report is newer than the last code change), in
-   which case step 3; `COMPLETED` → step 4, then report.
+   which case section 3; `COMPLETED` → section 4, then report.
 
 ## 1. Execute (as /ai-eos:run)
 
@@ -41,31 +41,39 @@ Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and fo
    `AIEOS review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on
    `AIEOS review pending --kind security --json`, `model` from `AIEOS config models --review --json`; skip one whose
    lists are empty. Each takes one agent slot: dispatch that many tasks fewer (`--max`) while they run. Handle their
-   findings as in section 2 step 3, then `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` (or
+   findings as in section 2 step 4, then `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` (or
    `--kind security --reviewer SEC-NNN`).
-3. Integrate: `AIEOS integrate check` (investigate every finding), `state set INTEGRATING`, then on a quiet tree
-   (no locks) every mandatory check with `AIEOS check run-many <CHK>... --if-stale`, `state set VERIFYING`.
+3. Integrate: `AIEOS integrate check` (investigate every finding), `state set INTEGRATING`. Then go straight to
+   section 2: the final review and the mandatory checks start together.
 
-## 2. Review (as /ai-eos:review), unless `--no-review`
+## 2. Final review and checks at the same time
 
-1. Scope: each reviewer gets only its own pending scope plus unowned changed files: `ai-eos:code-reviewer`
-   `AIEOS review pending --kind code --json`, `ai-eos:security-engineer` `AIEOS review pending --kind security --json`.
+Reviewers write no code, so they never change what the checks test. Do not wait for one to start the other.
+
+1. Unless `--no-review`, scope the reviewers: `ai-eos:code-reviewer` gets `AIEOS review pending --kind code --json`,
+   `ai-eos:security-engineer` `AIEOS review pending --kind security --json` (each plus unowned changed files);
    `AIEOS config models --review --json` → `review_models`.
-2. In one message: `ai-eos:code-reviewer` (`REVIEW-NNN`) and `ai-eos:security-engineer` (`SEC-NNN`), each skipped
-   when its scope is empty; add
-   `ai-eos:architecture-analyst` (`ARCHREV-NNN`) when the change adds modules, public APIs, schemas or cross-module
-   dependencies. Pass each its `review_models` entry as `model`.
-3. `AIEOS finding list`; confirm every blocker/major against the code. Resolve non-blocker false positives with
-   evidence. Correct confirmed findings inside a task's ownership by re-dispatching that task's agent with a
-   **Correction** section (`model` from `AIEOS task packet <TASK> --json`), then `check run-many` its checks,
-   `task done`, and `finding resolve … --evidence EV-NNNN`. Then `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN`
-   and `AIEOS review mark <TASK>... --kind security --reviewer SEC-NNN`.
+2. In **one message**, in the background: `ai-eos:code-reviewer` (`REVIEW-NNN`) and `ai-eos:security-engineer`
+   (`SEC-NNN`), each skipped when its scope is empty; add `ai-eos:architecture-analyst` (`ARCHREV-NNN`) when the change
+   adds modules, public APIs, schemas or cross-module dependencies. Pass each its `review_models` entry as `model`.
+3. **While they review**, on the quiet tree (no task locks; reviewers hold none): load **quality-assurance**
+   (`ai-eos:quality-assurance`) and run every mandatory check plus every task check in one call,
+   `AIEOS check run-many <CHK>... --if-stale`; record genuinely inapplicable mandatory categories with a reason;
+   `state set VERIFYING`. Start real failures on **failure-recovery** (`ai-eos:failure-recovery`) at once; they do not
+   wait for the reviewers.
+4. As the reviewers report: `AIEOS finding list`; confirm every blocker/major against the code. Resolve non-blocker
+   false positives with evidence. Correct confirmed findings inside a task's ownership by re-dispatching that task's
+   agent with a **Correction** section (`model` from `AIEOS task packet <TASK> --json`); corrections owned by
+   different tasks go in one message, together with any recovery corrections. Then `task done` and
+   `finding resolve … --evidence EV-NNNN`, and `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` and
+   `AIEOS review mark <TASK>... --kind security --reviewer SEC-NNN`.
 
 ## 3. Verify (as /ai-eos:verify)
 
-Load **quality-assurance** (`ai-eos:quality-assurance`): every mandatory check plus every task check in one call,
-`AIEOS check run-many <CHK>... --if-stale`. Record genuinely inapplicable mandatory categories with a reason.
-Failures → **failure-recovery**. Then `AIEOS gate --complete`, `AIEOS trace`, `AIEOS completion-report`.
+After the last correction, `AIEOS check run-many <every mandatory and task CHK>... --if-stale` re-runs exactly what the
+corrections made stale and reuses the rest. Failures → **failure-recovery**. A correction after the reviewers marked
+their tasks re-lists them in `review pending`: review that delta (section 2 steps 1–2, smaller scope) before the gate. Then
+`AIEOS gate --complete`, `AIEOS trace`, `AIEOS completion-report`.
 
 ## 4. Commit (only when `commit_on_ship` is true in `engineering/ai-eos.config.json`)
 
@@ -97,7 +105,11 @@ A second overrun → `AIEOS task set <TASK> BLOCKED --reason …`, or a re-plan 
 
 1. Tasks and states with evidence IDs; review findings by severity and what was corrected; check verdicts.
 2. Gate result: **COMPLETED** only if `gate --complete` passed; otherwise **NOT COMPLETE** with every unmet item.
-3. `AIEOS report timing` (where the time went).
+3. `AIEOS report timing` (where the time went) and its **Concurrency per stage** table: wall time, agent-busy time,
+   average and peak agents running, orchestrator-only time. For every stage flagged `serial`, say why it ran serially
+   (for example: one repository analyst on a large repo, a plan written without planners, a chain of dependent tasks,
+   ownership overlaps, reviews waiting for checks) and how to widen it next time (shards, planner fan-out, narrower
+   ownership, splitting critical-path tasks, a higher `max_parallel_agents`).
 4. Next: `/ai-eos:release <version>` when you want to ship it, or `/ai-eos:analyze <next request>` for the next
    feature (it archives this workflow first). This command never releases or deploys.
 

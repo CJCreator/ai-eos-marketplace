@@ -16,6 +16,7 @@ really runs on your session's model.
 |---|---|---|
 | code-reviewer, security-engineer, architecture-analyst | opus (sonnet for small, non-sensitive diffs) | Judgment and missed defects are expensive |
 | requirement-analyst, repository-analyst, release-engineer | sonnet | Structured extraction and writing over many files |
+| task-planner | opus | Decomposition, ownership and dependencies decide the run's width; mistakes are expensive |
 | Implementation task, complexity XS | haiku | Small, fully specified change: fastest |
 | Implementation task, complexity S / M | sonnet | Strong, fast coding |
 | Implementation task, complexity L / XL | opus | Cross-cutting change |
@@ -49,15 +50,21 @@ or a `failed` report steps up one model, like a failed correction.
 
 | Agent | Stage | Tools | May write (hook-enforced) | Preloaded skills | Must not |
 |---|---|---|---|---|---|
-| requirement-analyst | 0 | Read, Grep, Glob, Write, Edit | `engineering/**` | requirement-intelligence | modify code; invent requirements |
-| repository-analyst | 1 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**` | repository-intelligence | modify code; infer status from file names |
+| requirement-analyst | 0 | Read, Grep, Glob, Write, Edit | `engineering/**` (fragment mode: its fragment only) | requirement-intelligence | modify code; invent requirements; use IDs outside its range |
+| repository-analyst | 1 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**` (shard mode: its fragment only) | repository-intelligence | modify code; infer status from file names |
 | architecture-analyst | 1, 4 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**` | architecture-analysis | implement architectural changes |
 | frontend-engineer | 3 | Read, Grep, Glob, Edit, Write, Bash | claimed task files (+ `engineering/*.md` notes) | test-strategy | edit outside ownership; bypass design system |
 | backend-engineer | 3 | Read, Grep, Glob, Edit, Write, Bash | claimed task files | test-strategy, security-assessment | unapproved P2 changes |
 | qa-engineer | 3, 5 | Read, Grep, Glob, Edit, Write, Bash | claimed test files | test-strategy, quality-assurance | report proposed tests as executed |
 | security-engineer | 4, 5 | Read, Grep, Glob, Bash | findings only | security-assessment | print secrets; claim compliance |
+| task-planner | 2 | Read, Grep, Glob, Write | its draft `engineering/.ai-eos/drafts/<TASK>.json` only | engineering-planning, test-strategy | write source, `tasks.json` or `plan.md` |
 | code-reviewer | 4 | Read, Grep, Glob, Bash | nothing | code-review | approve unread code |
 | release-engineer | 8 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**`, claimed version files | release-management, documentation-management | deploy |
+
+Fan-out modes: several `repository-analyst`s (one per shard from `aieos analyze shards`) and `requirement-analyst`s
+(one per source document, each with a reserved REQ ID range) write fragments under `engineering/.ai-eos/analysis/`,
+merged by `aieos analyze merge`; several `task-planner`s (one per requirement group, `PLANDR-NNN`) write drafts under
+`engineering/.ai-eos/drafts/`, merged by `aieos plan merge`. The policy lets each write only its own file there.
 
 Read-only agents' Bash commands are also checked: mutations outside `engineering/`, git state changes and package
 installs are denied.

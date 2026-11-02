@@ -11,7 +11,7 @@
    |---|---|
    | Check verdict | `aieos check run`: real exit code, redacted log, SHA-256 |
    | Plan validity | `aieos plan check`: schema, DAG, requirement coverage, ownership overlap |
-   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:decide …` (and the deprecated `/ai-eos:plan approve` / `/ai-eos:release approve` aliases); `plan check --submit` for a plan inside an approved autopilot envelope |
+   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:decide …` (with a notification's reply code when answered remotely, 1.9); `plan check --submit` for a plan inside an approved autopilot envelope |
    | Task verified | `aieos task done`: valid report + fresh PASS evidence for its validation checks |
    | Retry limit | `aieos` recovery engine (≤ 3 attempts, refuses unchanged retries) |
    | Completion | `aieos gate --complete` (+ Stop hook) |
@@ -31,6 +31,7 @@
 | Procedure skills (12) | `skills/<procedure>` | Reusable stage procedures loaded on demand |
 | Agents (10) | `agents/*.md` | Focused workers with least-privilege tools |
 | Engine | `scripts/aieos.mjs`, `scripts/cmd/*`, `scripts/lib/*` | State machine, plans, locks, checks, recovery, gates, trace |
+| Guard policy | `scripts/lib/policy.mjs` (re-exports) → `scripts/lib/policy/paths.mjs` (path classes, Write/Edit/Read decisions), `commands.mjs` (ask categories, `evaluateCommand`), `git.mjs`, `aieos.mjs` (engine invocations and the aieos subcommand tables), `args.mjs` | Pure decision functions the PreToolUse hooks and `guard explain` call |
 | Hooks | `hooks/hooks.json`, `hooks/scripts/*` | Guards, report capture, approvals, checkpoints, context |
 | Schemas | `schemas/*.schema.json` | task, agent-report, evidence, workflow-state, approval, config |
 | Templates | `templates/` | engineering artifacts, config, settings, task packet |

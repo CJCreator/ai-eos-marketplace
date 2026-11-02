@@ -119,6 +119,13 @@ parked items) and the next line, `/ai-eos:go` (bare, it continues with the plan 
 Load `ai-eos:ship` (Skill tool) with `--no-review`/`--max-parallel N`/`--no-recover`/`--mandatory` when given. It runs the tasks in parallel,
 reviews incrementally, verifies, recovers and runs the completion gate. Under a valid policy:
 
+- **Budget** (`live.budget_usd`): when `AIEOS tasks dispatch` returns nothing with the reason `budget reached`, do
+  not dispatch by other means. Let the running agents finish and report; the `budget` item in the inbox offers
+  `raise <usd>` or `stop`, and only the developer answers it.
+- **Speculative tasks** (`scheduling: "speculative"`, marked `⚡`): a dispatched task may depend on tasks that are
+  REPORTED but not yet VERIFIED. If one of those fails verification, the engine stops the dependent, restores its
+  owned files and re-queues it (`AIEOS lock release <TASK> --reason speculative`); dispatch it again when it is ready,
+  never by hand.
 - **Parked items do not stop the run.** A task whose call was parked, or whose agent reports `blocked` with a
   `D-NNN` in its blockers, waits: `AIEOS lock release <TASK>` if its agent ended, leave it for the inbox, and keep
   dispatching (`AIEOS tasks dispatch` skips tasks blocked by open items). Stop only when nothing else can run.
@@ -139,7 +146,10 @@ reviews incrementally, verifies, recovers and runs the completion gate. Under a 
 3. **The exact line to type**, one per open item, for example
    `/ai-eos:decide D-004 allow` — then `/ai-eos:go` resumes. For a permission item (kind `permission`, a parked
    guard ask) give both lines: `/ai-eos:decide D-004 allow` (this call only) and
-   `/ai-eos:decide D-004 allow-similar` (the same kind of call for the rest of this feature). Without a valid policy, also the plan line
+   `/ai-eos:decide D-004 allow-similar` (the same kind of call for the rest of this feature). For a `budget` item:
+   `/ai-eos:decide D-NNN raise <usd>` or `/ai-eos:decide D-NNN stop`. When `notify` is configured, the developer may
+   answer from another session with the item's reply code (`/ai-eos:decide D-004 allow 7F2K`); never show or guess a
+   code. Without a valid policy, also the plan line
    (`/ai-eos:decide approve plan`) and `/ai-eos:decide approve autopilot` for unattended runs next time.
 4. Next: `/ai-eos:go <next request>` (it archives this workflow first), or `/ai-eos:release <version>`.
 

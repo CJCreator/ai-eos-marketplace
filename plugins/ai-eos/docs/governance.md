@@ -18,9 +18,9 @@ approval and ownership on every call.
 ## Approvals
 
 - Recorded **only** by the `UserPromptExpansion` hook when you type `/ai-eos:decide approve autopilot|plan|release`
-  (or answer a parked plan with `/ai-eos:decide D-NNN <option>`; the 1.7 `/ai-eos:plan approve` and
-  `/ai-eos:release approve` are deprecated aliases). The model cannot trigger that event, and the command refuses
-  model invocation (both verified).
+  (or answer a parked plan with `/ai-eos:decide D-NNN <option>`). The model cannot trigger that event, and the command
+  refuses model invocation (both verified). The 1.7 verbs (`/ai-eos:plan approve`, `/ai-eos:release approve`, …) are
+  retired since 1.9: the hook records nothing and prints the `/ai-eos:decide …` replacement.
 - The one exception is a plan approval with source `autopilot`: `plan check --submit` records it only under a valid,
   developer-approved autopilot policy and only for a plan inside the envelope. It is hash-bound to the plan exactly
   like yours. See [Autopilot](#autopilot).
@@ -105,3 +105,23 @@ behave exactly as without autopilot.
 (`engineering/.ai-eos/inbox.json`, `aieos inbox`), the subagent reports `blocked` with that ID, and only the tasks the
 item blocks wait. The developer answers with `/ai-eos:decide D-NNN <option>`; the answer releases exactly that work
 (a plan approval, a one-shot allow for the exact command or path, a question answer, a reopen or an unblock).
+
+## Notifications and remote answers (1.9)
+
+- `notify` (`ai-eos.config.json`) sends `decision`, `blocked`, `completed`, `overdue` and `budget` events to `command`,
+  `webhook` or `desktop` channels. Sending is the engine's, not the model's; a failing channel never blocks. A webhook
+  URL is read from the environment variable `url_env` names, never from the config file.
+- A decision notification carries a one-time **reply code** (`D-003 · reply code 7F2K`). `/ai-eos:decide D-003 allow
+  7F2K`, typed in any session attached to the repository (remote and mobile sessions too), is recorded exactly like a
+  typed answer. The code binds the answer to that notification and expires with it; a wrong or expired code is
+  refused. It is proof of intent, not a new authority: the hook still records only typed input, and no web endpoint
+  accepts answers.
+- Answers stay per worktree. `aieos inbox --all-features` lists every feature's items; each names the session that
+  answers it.
+
+## Budget (1.9)
+
+Under a valid autopilot policy, `live.budget_usd` caps the workflow's spend (from `usage.json`). At 80 % a `budget`
+notification; at 100 % `tasks dispatch` dispatches nothing (`budget reached`), running agents finish, and an inbox
+item of kind `budget` parks with the options `raise <usd>` and `stop`. Only the developer answers it; autopilot never
+raises its own budget. Without usage data the cap only warns, it never blocks.

@@ -17,8 +17,8 @@ Arguments: `$ARGUMENTS`
 ## Reopen and unblock
 
 The developer types `/ai-eos:decide reopen REC-NNN <reason>` or `/ai-eos:decide unblock <STATE> <reason>`; the hook
-performs it. The 1.7 typed `/ai-eos:verify reopen …` and `/ai-eos:verify unblock …` are deprecated aliases recorded
-the same way; if you see one, run `AIEOS state get` and `AIEOS recovery list`, report the result verbatim, and stop.
+performs it. The 1.7 typed `/ai-eos:verify reopen …` and `/ai-eos:verify unblock …` are retired since 1.9: the
+hook records nothing and prints the `/ai-eos:decide …` line; if you see one, run `AIEOS state get` and `AIEOS recovery list`, report the result verbatim, and stop.
 You cannot perform these actions yourself. Under a valid autopilot policy the engine's own recovery budgets
 (`autopilot.recovery.auto_reopen`, then `auto_replan`) are used first, recorded as `autopilot`; after them the item
 is `BLOCKED` and parked in the inbox.

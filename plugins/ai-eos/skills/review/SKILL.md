@@ -17,8 +17,8 @@ Arguments: `$ARGUMENTS`
 ## Risk acceptance
 
 The developer accepts a finding's risk by typing `/ai-eos:decide accept F-NNN <reason>`; the hook records it. The 1.7
-typed `/ai-eos:review accept F-NNN <reason>` is a deprecated alias recorded the same way; if you see it, run
-`AIEOS finding list`, report the finding's status verbatim, and stop. You cannot accept findings yourself, and
+typed `/ai-eos:review accept F-NNN <reason>` is retired since 1.9: the hook records nothing and prints the
+`/ai-eos:decide accept …` line; if you see it, run `AIEOS finding list`, report the finding's status verbatim, and stop. You cannot accept findings yourself, and
 autopilot never does.
 
 ## 1. Scope

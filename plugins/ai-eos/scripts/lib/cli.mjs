@@ -3,7 +3,7 @@ import { RuleError, UsageError } from './errors.mjs';
 import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
 
 const BOOLEAN_FLAGS = new Set([
-  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files',
+  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens',
 ]);
 
 export function parseArgs(argv) {
@@ -60,6 +60,7 @@ const COMMANDS = {
   'completion-report': '../cmd/completion.mjs',
   guard: '../cmd/guard.mjs',
   archive: '../cmd/archive.mjs',
+  events: '../cmd/events.mjs',
 };
 
 const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard']);
@@ -69,9 +70,10 @@ export const HELP = `aieos <command> [args] [--root <dir>] [--json]
 Workspace   init · state get | state set <STATE> --reason <text> · archive [--force --reason <text>]
             config validate | config models [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto]
 Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
+            events list [--last N] [--type t1,t2] [--since SEQ] · events tail (last 20)
 Planning    plan check [--submit] · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
-            lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing · integrate check
+            lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] · integrate check
 Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial]
             gate [--for release] [--complete]

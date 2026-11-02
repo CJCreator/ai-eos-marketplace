@@ -3,6 +3,7 @@
 import { buildCatalog, latestByCheck, listEvidence, runCheck } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { RuleError } from './errors.mjs';
+import { appendEvent } from './events.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { appendEntry, table, writeSection } from './markers.mjs';
@@ -13,6 +14,10 @@ import { loadState, setTaskState, setWorkflowState, taskState } from './state.mj
 
 export const FAILURE_CATEGORIES = ['build', 'test', 'lint', 'type', 'security', 'integration', 'environment', 'flaky', 'other'];
 const EMPTY = { items: [] };
+
+function recoveryEvent(root, item, action) {
+  appendEvent(root, 'recovery', { id: item.id, check_id: item.check_id, action, attempts: item.attempts.length, max_attempts: item.max_attempts });
+}
 
 export function loadRecovery(root) {
   return readJson(workspace(root).recovery, structuredClone(EMPTY));
@@ -84,6 +89,7 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
   });
 
   if (created) {
+    recoveryEvent(root, item, 'opened');
     log(root, [
       `### ${item.id} · opened · ${item.opened_at}`,
       `- Check: ${checkId} (${latest.category}) · Category: ${category}`,
@@ -113,6 +119,7 @@ export function addNote(root, recId, { rootCause, correction }) {
     it.notes.push({ at: nowIso(), root_cause: rootCause || null, correction: correction || null });
     return it;
   });
+  recoveryEvent(root, item, 'note');
   log(root, [
     `#### ${recId} · analysis · ${nowIso()}`,
     rootCause ? `- Root cause: ${rootCause}` : '',
@@ -152,6 +159,9 @@ export function runCheckWithRecovery(root, checkId) {
     return structuredClone(it);
   });
 
+  recoveryEvent(root, item, 'attempt');
+  if (item.status === 'RESOLVED') recoveryEvent(root, item, 'resolved');
+  else if (item.status === 'BLOCKED') recoveryEvent(root, item, 'blocked');
   log(root, `#### ${item.id} · attempt ${n}/${item.max_attempts} · ${evidence.verdict} · ${evidence.evidence_id} · ${evidence.finished_at}\n- Result: ${evidence.actual_result}`);
 
   if (item.status === 'RESOLVED') {
@@ -194,6 +204,7 @@ export function reopen(root, recId, reason) {
     it.notes.push({ at: nowIso(), reopened_by_human: reason });
     return structuredClone(it);
   });
+  recoveryEvent(root, item, 'reopened');
   log(root, `#### ${recId} · reopened by developer · ${nowIso()}\n- Reason: ${reason}\n- New attempt budget: ${item.max_attempts}`);
   // The tasks the item blocked become dispatchable again for the correction.
   const states = loadState(root);

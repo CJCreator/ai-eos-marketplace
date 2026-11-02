@@ -6,11 +6,11 @@ import { buildTiming, renderTiming } from '../lib/timing.mjs';
 export async function run({ root, args, flags, out }) {
   const [sub, file] = args;
   if (sub === 'timing') {
-    const t = buildTiming(root);
+    const t = buildTiming(root, undefined, { tokens: Boolean(flags.tokens) });
     out.print(renderTiming(t), t);
     return 0;
   }
-  if (sub !== 'validate' || !file) throw new UsageError('Usage: aieos report validate <file.json|file.md|-> [--agent-type ai-eos:<agent>] · aieos report timing');
+  if (sub !== 'validate' || !file) throw new UsageError('Usage: aieos report validate <file.json|file.md|-> [--agent-type ai-eos:<agent>] · aieos report timing [--tokens]');
   const text = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
   let report;
   try {

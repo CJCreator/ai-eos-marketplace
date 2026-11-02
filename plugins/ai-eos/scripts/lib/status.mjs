@@ -49,6 +49,7 @@ export function buildStatus(root, { sync = true } = {}) {
     recoveries: unresolved(root).map((i) => `${i.id} ${i.status} ${i.check_id} ${i.attempts.length}/${i.max_attempts}`),
     blockers: openBlockers(root).map((f) => `${f.id} ${f.title}`),
     release: state.release,
+    progress: state.progress ? { percent: state.progress.percent, phase: state.progress.phase, at: state.progress.at } : null,
     recent: state.history.slice(-3),
   };
 }
@@ -56,6 +57,7 @@ export function buildStatus(root, { sync = true } = {}) {
 export function renderStatus(s) {
   const lines = [
     `AI-EOS workflow ${s.workflow_id}: ${s.state}`,
+    ...(s.progress ? [`Progress: ${s.progress.percent} % (phase ${s.progress.phase})`] : []),
     s.plan.present
       ? `Plan: ${s.plan.tasks} task(s); approval ${s.require_plan_approval ? (s.plan_approval?.valid ? 'VALID' : `NOT VALID (${s.plan_approval?.reason})`) : 'not required'}`
       : 'Plan: none yet',

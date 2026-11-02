@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
-import { realAbs, siblingWorktreeOf } from '../../plugins/ai-eos/scripts/lib/worktree.mjs';
+import { mainRootOf, projectIn, realAbs, siblingWorktreeOf, worktreePathFor } from '../../plugins/ai-eos/scripts/lib/worktree.mjs';
 import { aieos, cleanup, decisionOf, hook, tempDir } from '../helpers/env.mjs';
 
 const dirs = [];
@@ -262,4 +262,22 @@ test('WT-3: the main session is denied a write into a sibling worktree, by Write
   assert.equal(decisionOf(hook('guard-bash', { cwd: root, tool_name: 'Bash', tool_input: { command: `echo x > "${target}"` } })), 'deny');
   // From the worktree, the main checkout is the sibling.
   assert.equal(decisionOf(hook('guard-write', { cwd: wt, tool_name: 'Write', tool_input: { file_path: path.join(root, 'README.md'), content: 'x' } })), 'deny');
+});
+
+// Windows names temp dirs in 8.3 form (RUNNER~1) while git reports long names; macOS /var is /private/var. A project
+// root spelled differently from git's must still map to itself, and the new worktree to <repo>-aieos-<name>.
+test('WT-1: a project root reached through a symlink resolves to the same checkout and worktree path', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
+  const root = repo();
+  const link = path.join(tempDir(), 'via-link');
+  fs.symlinkSync(path.dirname(root), link, 'dir');
+  const viaLink = path.join(link, path.basename(root));
+  assert.equal(realAbs(mainRootOf(viaLink)), realAbs(root));
+  const wtTop = worktreePathFor(viaLink, 'auth');
+  assert.equal(path.basename(wtTop), `${path.basename(root)}-aieos-auth`);
+  // The project inside the new worktree is the worktree itself, not a path back into the main checkout.
+  assert.equal(realAbs(projectIn(wtTop, viaLink)), realAbs(wtTop));
+  const r = aieos(viaLink, ['worktree', 'new', 'auth', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(path.basename(r.json.path), `${path.basename(root)}-aieos-auth`);
+  assert.equal(siblingWorktreeOf(viaLink, path.join(r.json.path, 'x.js'))?.name, 'auth');
 });

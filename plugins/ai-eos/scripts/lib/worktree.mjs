@@ -19,7 +19,7 @@ import path from 'node:path';
 import { RuleError, UsageError } from './errors.mjs';
 import { ENGINEERING_FILES, initWorkspace } from './init.mjs';
 import { atomicWrite, atomicWriteJson, exists, nowIso, readJson, updateJson } from './io.mjs';
-import { normalizeAbs, relToRoot, workspace } from './paths.mjs';
+import { normalizeAbs, relToRoot, toPosix, workspace } from './paths.mjs';
 
 export const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const BRANCH_PREFIX = 'ai-eos/';
@@ -102,7 +102,7 @@ export function gitWorktrees(root) {
   return out;
 }
 
-const samePath = (a, b) => relToRoot(a, b) === '' && relToRoot(b, a) === '';
+const samePath = (a, b) => (relToRoot(a, b) === '' && relToRoot(b, a) === '') || realAbs(a) === realAbs(b);
 
 /** The main checkout's root for any checkout of the repository (the project root itself when it is the main one). */
 export function mainRootOf(root) {
@@ -112,7 +112,8 @@ export function mainRootOf(root) {
   if (!list.length) throw new RuleError(`Cannot find the main checkout of ${root}`);
   const top = normalizeAbs(gitOut(root, ['rev-parse', '--show-toplevel'], 'Not a git repository'));
   // The project may sit in a subdirectory of the repository: keep that offset in the main checkout.
-  const offset = path.relative(top, normalizeAbs(root));
+  // Real paths on both sides: git reports resolved names (macOS /private/var, Windows long names for 8.3 temp dirs).
+  const offset = toPosix(path.relative(realAbs(top), realAbs(root)));
   return normalizeAbs(path.join(list[0].path, offset));
 }
 
@@ -129,9 +130,9 @@ export function worktreePathFor(mainRoot, name) {
   return normalizeAbs(path.join(path.dirname(top), `${path.basename(top)}-aieos-${name}`));
 }
 
-function projectIn(worktreeTop, mainRoot) {
+export function projectIn(worktreeTop, mainRoot) {
   const top = normalizeAbs(gitOut(mainRoot, ['rev-parse', '--show-toplevel'], 'Not a git repository'));
-  return normalizeAbs(path.join(worktreeTop, path.relative(top, mainRoot)));
+  return normalizeAbs(path.join(worktreeTop, toPosix(path.relative(realAbs(top), realAbs(mainRoot)))));
 }
 
 function freshWorkflowId(name) {

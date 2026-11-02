@@ -155,8 +155,9 @@ function seedPlan(dir, reqs, tasks, config) {
 // Prove the plugin loads and flags apply (JSON output, budget) with one cheap run before spending more.
 {
   const dir = project('node-web');
-  const r = claude(dir, '/ai-eos:plan status', { budget: 0.5, label: 'preflight' });
-  const ok = /approv/i.test(r.result) && !/not installed|unknown (skill|command)/i.test(r.result);
+  // 1.8.0: /ai-eos:status is a command (plan/analyze/run/... are internal procedures loaded by /ai-eos:go).
+  const r = claude(dir, '/ai-eos:status', { budget: 0.5, label: 'preflight' });
+  const ok = /DRAFT|workflow|AI-EOS/i.test(r.result) && !/not installed|unknown (skill|command)/i.test(r.result);
   process.stdout.write(`preflight: plugin ${ok ? 'loaded' : 'NOT loaded'} (${r.cost})
 `);
   if (!ok) aborted = `preflight failed: ${r.result.slice(0, 200)}`;

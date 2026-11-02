@@ -92,3 +92,7 @@ Run `AIEOS approval status` and `AIEOS state get`; report; stop.
    - no valid policy:
      > Review `engineering/plan.md`. To approve, type **`/ai-eos:decide approve plan`**. Any later edit to the plan
      > requires approval again. Then `/ai-eos:go` runs it.
+
+## Never
+
+- Edit `engineering/*.md` and other files with the Edit/Write tools, never with shell scripts (`python3 - <<EOF`, `node -e`, `sed -i`, `cp`/`printf >>` into engineering files): the guard cannot see what a script writes, so it asks, and under autopilot the call is parked and the edit is lost.

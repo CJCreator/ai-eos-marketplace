@@ -89,13 +89,13 @@ describe('AP-1: autopilot propose', () => {
     const dir = project();
     const first = aieos(dir, ['autopilot', 'propose', '--json']).json;
     const again = aieos(dir, ['autopilot', 'propose', '--json']).json;
-    assert.equal(again.changed, false);
+    assert.equal(again.written, false);
     assert.equal(again.hash, first.hash);
-    assert.deepEqual(again.diff, []);
+    assert.deepEqual(again.changed, []);
     write(dir, 'lib/util.js', 'export const x = 1;\n');
     const third = aieos(dir, ['autopilot', 'propose']);
     assert.equal(third.code, 0);
-    assert.match(third.stdout, /Diff:\n\s+~ allowed_paths: \+lib\/\*\*/);
+    assert.match(third.stdout, /Changes:\n\s+\+ allowed_paths: lib\/\*\*/);
     assert.ok(cfg(dir).autopilot.allowed_paths.includes('lib/**'));
   });
 
@@ -133,9 +133,10 @@ describe('AP-2: hash-bound approval of the envelope', () => {
     const s = autopilotStatus(dir);
     assert.equal(s.valid, false);
     assert.equal(s.approved, true);
-    assert.match(s.reason, /changed after approval APR-001/);
+    assert.equal(s.reason, 'changed_since_approval');
+    assert.match(s.message, /changed after approval APR-001/);
     const status = aieos(dir, ['autopilot', 'status']);
-    assert.match(status.stdout, /autopilot ✗/);
+    assert.match(status.stdout, /autopilot ✗ \(changed\)/);
 
     // Re-approval of the edited block works; reverting re-validates nothing old (superseded).
     assert.equal(approveAutopilot(dir, { source: 'UserPromptExpansion' }).record.id, 'APR-002');
@@ -171,6 +172,126 @@ describe('AP-2: hash-bound approval of the envelope', () => {
     assert.equal(approveAutopilot(dir, {}).ok, false);
     editAutopilot(dir, (ap) => { ap.enabled = true; ap.max_tasks = 'many'; });
     assert.match(autopilotStatus(dir).reason, /invalid/);
+  });
+
+  test('the approval stores the approved hashed fields as its snapshot', () => {
+    const dir = project();
+    const record = proposeAndApprove(dir);
+    const { summary, proposed_from: from, ...hashed } = cfg(dir).autopilot;
+    assert.ok(summary && from);
+    assert.deepEqual(record.snapshot, hashed);
+    assert.deepEqual(loadApprovals(dir).approvals[0].snapshot, hashed);
+    assert.equal(autopilotBlockHash(record.snapshot), record.artifact_sha256);
+    assert.deepEqual(validateWith('approval', loadApprovals(dir)), []);
+  });
+
+  test('status after an edit reports changed_since_approval with a field-level diff', () => {
+    const dir = project();
+    proposeAndApprove(dir);
+    const approvedTasks = cfg(dir).autopilot.max_tasks;
+    editAutopilot(dir, (ap) => {
+      ap.max_tasks = 18;
+      ap.allowed_paths.push('lib/**');
+      ap.forbidden_paths = ap.forbidden_paths.filter((p) => p !== 'infra/**');
+      ap.p2.dependency_allowlist = ['lodash*'];
+    });
+    const s = autopilotStatus(dir);
+    assert.equal(s.valid, false);
+    assert.equal(s.reason, 'changed_since_approval');
+    assert.equal(s.approval_id, 'APR-001');
+    assert.match(s.approved_at, /^\d{4}-\d\d-\d\dT/);
+    assert.deepEqual([...s.changed].sort(), [
+      '+ allowed_paths: lib/**',
+      '+ p2.dependency_allowlist: lodash*',
+      '- forbidden_paths: infra/**',
+      `~ max_tasks: ${approvedTasks} → 18`,
+    ].sort());
+    const json = aieos(dir, ['autopilot', 'status', '--json']).json;
+    assert.equal(json.reason, 'changed_since_approval');
+    assert.deepEqual(json.changed, s.changed);
+    assert.equal(json.approval_id, 'APR-001');
+    const text = aieos(dir, ['autopilot', 'status']).stdout;
+    assert.match(text, /Changed since APR-001/);
+    assert.match(text, /~ max_tasks: \d+ → 18/);
+    assert.match(text, /\+ allowed_paths: lib\/\*\*/);
+    assert.ok(text.split('\n').some((l) => l.trim() === '→ /ai-eos:decide approve autopilot'), text);
+  });
+
+  test('an approval without a snapshot (recorded before 1.8.x) still reports the change, without a diff', () => {
+    const dir = project();
+    proposeAndApprove(dir);
+    const file = path.join(dir, 'engineering/.ai-eos/approvals.json');
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete data.approvals[0].snapshot;
+    fs.writeFileSync(file, JSON.stringify(data));
+    editAutopilot(dir, (ap) => { ap.max_tasks = 40; });
+    const s = autopilotStatus(dir);
+    assert.equal(s.reason, 'changed_since_approval');
+    assert.deepEqual(s.changed, []);
+    assert.equal(s.snapshot_missing, true);
+    assert.match(aieos(dir, ['autopilot', 'status']).stdout, /predates stored snapshots/);
+  });
+
+  test('propose --dry-run shows the diff and writes nothing', () => {
+    const dir = project();
+    proposeAndApprove(dir);
+    write(dir, 'lib/util.js', 'export const x = 1;\n');
+    const before = fs.readFileSync(path.join(dir, 'engineering/ai-eos.config.json'), 'utf8');
+    const approvalsBefore = fs.readFileSync(path.join(dir, 'engineering/.ai-eos/approvals.json'), 'utf8');
+    const r = aieos(dir, ['autopilot', 'propose', '--dry-run', '--json']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.dry_run, true);
+    assert.equal(r.json.written, false);
+    assert.equal(r.json.approval_voided, true);
+    assert.equal(r.json.voided_approval, 'APR-001');
+    assert.ok(r.json.changed.includes('+ allowed_paths: lib/**'), r.json.changed.join('\n'));
+    assert.equal(r.json.next, '/ai-eos:decide approve autopilot');
+    assert.equal(fs.readFileSync(path.join(dir, 'engineering/ai-eos.config.json'), 'utf8'), before);
+    assert.equal(fs.readFileSync(path.join(dir, 'engineering/.ai-eos/approvals.json'), 'utf8'), approvalsBefore);
+    assert.equal(autopilotStatus(dir).valid, true);
+    const text = aieos(dir, ['autopilot', 'propose', '--dry-run']).stdout;
+    assert.match(text, /Writing this would void the autopilot approval APR-001/);
+    assert.match(text, /nothing written/);
+    assert.equal(fs.readFileSync(path.join(dir, 'engineering/ai-eos.config.json'), 'utf8'), before);
+  });
+
+  test('a propose that changes hashed fields voids the approval and says so prominently', () => {
+    const dir = project();
+    proposeAndApprove(dir);
+    write(dir, 'lib/util.js', 'export const x = 1;\n');
+    const r = aieos(dir, ['autopilot', 'propose', '--json']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.approval_voided, true);
+    assert.equal(r.json.voided_approval, 'APR-001');
+    assert.equal(r.json.written, true);
+    assert.ok(r.json.changed.includes('+ allowed_paths: lib/**'), r.json.changed.join('\n'));
+    assert.equal(r.json.status.reason, 'changed_since_approval');
+    assert.deepEqual(r.json.status.changed, r.json.changed);
+    assert.equal(autopilotStatus(dir).valid, false);
+    // Text: the next propose no longer voids anything (already void), so check the text on a fresh one.
+    const dir2 = project();
+    proposeAndApprove(dir2);
+    write(dir2, 'lib/util.js', 'export const x = 1;\n');
+    const text = aieos(dir2, ['autopilot', 'propose']).stdout;
+    assert.match(text, /This voids the autopilot approval APR-001\./);
+    assert.match(text, /Changes:\n.*\+ allowed_paths: lib\/\*\*/);
+    assert.match(text, /Approve again with \/ai-eos:decide approve autopilot/);
+  });
+
+  test('a propose that changes nothing hashed keeps the approval valid', () => {
+    const dir = project();
+    proposeAndApprove(dir);
+    editAutopilot(dir, (ap) => { ap.summary = ['stale summary']; });
+    const r = aieos(dir, ['autopilot', 'propose', '--json']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.written, true);
+    assert.equal(r.json.hash_changed, false);
+    assert.equal(r.json.approval_voided, false);
+    assert.deepEqual(r.json.changed, []);
+    assert.equal(r.json.status.valid, true);
+    assert.equal(r.json.next, null);
+    assert.equal(autopilotStatus(dir).valid, true);
+    assert.doesNotMatch(aieos(dir, ['autopilot', 'propose']).stdout, /voids/);
   });
 
   test('exports the never-list for the guards', () => {

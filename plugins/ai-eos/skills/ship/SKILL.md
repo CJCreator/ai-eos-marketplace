@@ -1,7 +1,7 @@
 ---
 name: ship
 description: AI-EOS Stages 3–6 in one go, the execution part of `/ai-eos:go`. Once the plan is approved (by the developer or automatically inside the autopilot envelope), execute it with parallel agents, review the diff, correct confirmed findings, verify every gate and report — parking decisions that belong to the developer. Never releases or deploys.
-argument-hint: "[--no-review] [--max-parallel N]"
+argument-hint: "[--no-review] [--max-parallel N] [--no-recover] [--mandatory]"
 user-invocable: false
 ---
 
@@ -15,6 +15,10 @@ You are the **AI-EOS orchestrator**. This procedure chains run (`ai-eos:run`) �
 `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
 
 Arguments: `$ARGUMENTS`
+
+`--mandatory` and `--no-recover` apply to every verification step below exactly as `ai-eos:verify` defines them:
+`--mandatory` limits the final check run to mandatory checks; `--no-recover` records each FAIL
+(`AIEOS recovery open --check <CHK> --category <c>`) but makes no correction attempt.
 
 ## 0. Preconditions
 
@@ -136,6 +140,7 @@ A second overrun → `AIEOS task set <TASK> BLOCKED --reason …`, or a re-plan 
 
 ## Never
 
+- Edit `engineering/*.md` and other files with the Edit/Write tools, never with shell scripts (`python3 - <<EOF`, `node -e`, `sed -i`, `cp`/`printf >>` into engineering files): the guard cannot see what a script writes, so it asks, and under autopilot the call is parked and the edit is lost.
 - Record or simulate an approval, answer an inbox item, accept a finding, reopen or unblock: those are typed by the
   developer (`/ai-eos:decide …`).
 - Claim a check passed without an evidence ID; weaken tests or criteria; edit files a running task owns.

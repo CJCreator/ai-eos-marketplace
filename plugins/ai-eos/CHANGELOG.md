@@ -4,6 +4,34 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.8.1] - 2026-11-02
+
+Fixes and follow-ups from the first live autopilot proof run (`engineering/validation/evidence/live/run-7-1.8.0-Q-autopilot.md`).
+
+### Added
+- `/ai-eos:decide D-NNN allow-similar`: a feature-scoped grant for the same kind of action — the same package
+  ecosystem, the same directory, or the same command head — until the workflow is archived. Every use is logged
+  (`grant_used` events). It is never offered for never-list categories or forbidden paths.
+- `aieos resume [--apply]`: crash recovery. SessionStart records the session in `session.json`. Locks and
+  reservations held by agents of a dead session are released and their tasks return to READY. Sessions joined by
+  `/clear` or compaction count as one process, so their agents are never released. `/ai-eos:go` runs it before it
+  starts.
+- `aieos autopilot status` shows `changed_since_approval` with a field-level diff against the approved snapshot.
+  `autopilot propose --dry-run` previews a change. A propose that voids the approval says so, and lists the
+  changes.
+- `/ai-eos:go --stop-after analyze|plan`, `--no-recover`, `--mandatory`; `ship` passes the last two to verification.
+
+### Fixed
+- `aieos claim` listed only the fragment for analysts. The architecture analyst therefore never wrote
+  `architecture.md`, and the orchestrator promoted it with a shell script, which caused a prompt. `claim` now also
+  lists the analyst's own document.
+- The stage skills, `go` and `setup` now require Edit/Write for engineering files, never shell scripts. The guard
+  cannot see what a script writes: it asks, and under autopilot it parks the call.
+
+### Changed
+- The live scenarios A–P use the 1.8 commands: `go --stop-after`, `decide approve plan`, and a bare `go` to resume.
+  The preflight uses `/ai-eos:status`. Scenario Q is the autopilot proof.
+
 ## [1.8.0] - 2026-11-02
 
 Fewer commands, fewer approvals. `/ai-eos:setup` learns the repository once and proposes an **autopilot envelope**

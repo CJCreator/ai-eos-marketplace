@@ -72,6 +72,7 @@ is `BLOCKED` and parked in the inbox.
 
 ## Never
 
+- Edit `engineering/*.md` and other files with the Edit/Write tools, never with shell scripts (`python3 - <<EOF`, `node -e`, `sed -i`, `cp`/`printf >>` into engineering files): the guard cannot see what a script writes, so it asks, and under autopilot the call is parked and the edit is lost.
 - Claim a test passed without an evidence ID from `aieos check run`.
 - Edit tests, thresholds or acceptance criteria to obtain a pass. Never record a registered mandatory check as NOT
   APPLICABLE, and never register placeholder commands.

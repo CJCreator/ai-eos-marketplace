@@ -40,6 +40,7 @@ export const ENGINE_PROTECTED = [
   'engineering/.ai-eos/approvals.json', 'engineering/.ai-eos/state.json', 'engineering/.ai-eos/locks.json',
   'engineering/.ai-eos/recovery.json', 'engineering/.ai-eos/findings.json', 'engineering/.ai-eos/touched.json',
   'engineering/.ai-eos/prompts.jsonl', 'engineering/.ai-eos/adhoc.json', 'engineering/.ai-eos/inbox.json',
+  'engineering/.ai-eos/session.json',
   'engineering/.ai-eos/evidence/**', 'engineering/.ai-eos/reports/**', 'engineering/.ai-eos/checkpoints/**',
   'engineering/checks.md', 'engineering/recovery-log.md',
 ];
@@ -426,7 +427,7 @@ const SECRET_VAR = /\$(?:env:)?\{?[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|PWD
 const SECRET_NAME = /^[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|DATABASE_URL|CONNECTION_?STRING|DSN)[A-Za-z0-9_]*$/i;
 const PROD = /(^|[^a-z])(prod|production|prd|live)([^a-z]|$)/i;
 const NON_PROD = /(^|[^a-z])(staging|stage|preview|dev|development|test|qa|sandbox|local|kind|minikube|docker-desktop|k3d|rancher-desktop)([^a-z]|$)/i;
-const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched|adhoc|inbox)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
+const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched|adhoc|inbox|session)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
 const ENV_ACCESS_TEXT = /process\.env|os\.environ|getenv\s*\(|ENV\[|\$env:|\[environment\]::getenvironmentvariable/i;
 const WRITE_API_TEXT = /writeFile|appendFile|createWriteStream|\.write\(|open\([^)]*,\s*['"][wax+]|unlink|rmSync|rmdirSync|renameSync|copyFile|remove\(|rmtree|write_text|write_bytes|shutil\.|os\.rename|os\.replace|fs\.rm\b|mkdirSync|Set-Content|Out-File|Add-Content|Remove-Item|\[(system\.)?io\.file\]::/i;
 // Tools that write files the guard cannot enumerate (bulk writers): only Write/Edit keep agents inside ownership.
@@ -529,6 +530,7 @@ const SUBAGENT_AIEOS = (p, args) => {
   const [a, b] = p;
   if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
   if (a === 'gate') return !args.includes('--complete');
+  if (a === 'resume') return !args.some((x) => x === '--apply' || String(x).startsWith('--apply='));
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
   const ro = { analyze: ['shards'], state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list', 'affected'], worktree: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing', 'prompts'], inbox: ['list'], autopilot: ['status', 'evaluate'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
@@ -536,7 +538,7 @@ const SUBAGENT_AIEOS = (p, args) => {
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).
 const ORCHESTRATOR_AIEOS = (p) => {
   const [a, b] = p;
-  if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive'].includes(a)) return true;
+  if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive', 'resume'].includes(a)) return true;
   const ops = {
     analyze: ['shards', 'merge'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
     recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark'],

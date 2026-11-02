@@ -3,7 +3,7 @@ import { RuleError, UsageError } from './errors.mjs';
 import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
 
 const BOOLEAN_FLAGS = new Set([
-  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested',
+  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested', 'apply',
 ]);
 
 export function parseArgs(argv) {
@@ -66,6 +66,7 @@ const COMMANDS = {
   worktree: '../cmd/worktree.mjs',
   inbox: '../cmd/inbox.mjs',
   autopilot: '../cmd/autopilot.mjs',
+  resume: '../cmd/resume.mjs',
 };
 
 const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard', 'worktree']);
@@ -87,6 +88,7 @@ Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>..
             review pending [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] · review status
 Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>
             recovery attempt <REC> · recovery list · finding add|resolve|list
+            resume [--apply] (locks, reservations and IN_PROGRESS tasks left by a previous session that died; --apply frees them)
 Release     release prepare --version <v> · release status · release mark-deployed · release mark-validated
             approval status [plan|release]
 Context     checkpoint · completion-report

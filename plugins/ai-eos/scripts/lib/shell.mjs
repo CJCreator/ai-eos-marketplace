@@ -318,6 +318,35 @@ export function unwrap(words) {
   return { words: w, wrapped };
 }
 
+const ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
+/**
+ * `A="node /x/aieos.mjs"; $A check list`: a segment made only of literal assignments defines shell variables, and a
+ * later segment whose command word is exactly `$A` / `${A}` runs that literal. Expand it so the guard judges the
+ * real command instead of an unresolvable `$A`. Only literal values (no `$`, backticks or parentheses) are expanded;
+ * anything else stays as written (and stays unresolvable to the policy).
+ */
+function expandAssignments(segments, powershell) {
+  if (powershell) return segments;
+  const vars = new Map();
+  return segments.map((seg) => {
+    const words = seg.words || [];
+    if (words.length && words.every((w) => ASSIGN.test(w))) {
+      for (const w of words) {
+        const [, name, value] = w.match(ASSIGN);
+        if (/[$`()]/.test(value)) vars.delete(name);
+        else vars.set(name, value);
+      }
+      return seg;
+    }
+    const m = words.length ? words[0].match(/^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/) : null;
+    const name = m && (m[1] || m[2]);
+    if (!name || !vars.has(name)) return seg;
+    const value = vars.get(name).trim();
+    if (!value) return seg;
+    return { ...seg, words: [...value.split(/\s+/), ...words.slice(1)], expanded: name };
+  });
+}
+
 /**
  * Flatten a command line into segments, following $(), backticks, <( ), bash -c, eval,
  * su -c, cmd /c, powershell -Command, find -exec. Segments nested deeper than the limit
@@ -326,7 +355,7 @@ export function unwrap(words) {
 export function parseCommand(command, depth = 0, { powershell = false } = {}) {
   if (depth > MAX_DEPTH) return [{ words: [], redirects: [], raw: String(command), heredocs: [], herestring: null, piped: false, wrapped: false, depthExceeded: true }];
   const nested = [];
-  const segments = tokenize(String(command ?? ''), nested, powershell);
+  const segments = expandAssignments(tokenize(String(command ?? ''), nested, powershell), powershell);
   const out = [];
   for (const seg of segments) {
     const { words, wrapped } = unwrap(seg.words);

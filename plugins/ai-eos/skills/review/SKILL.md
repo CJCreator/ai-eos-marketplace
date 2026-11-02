@@ -95,3 +95,7 @@ only inside the autopilot envelope).
 Findings by severity with locations, what was verified, corrections made, integration results and the verdict.
 Then return to the procedure that loaded this one; verification (`ai-eos:verify`) re-runs all mandatory checks
 against the corrected code.
+
+## Never
+
+- Edit `engineering/*.md` and other files with the Edit/Write tools, never with shell scripts (`python3 - <<EOF`, `node -e`, `sed -i`, `cp`/`printf >>` into engineering files): the guard cannot see what a script writes, so it asks, and under autopilot the call is parked and the edit is lost.

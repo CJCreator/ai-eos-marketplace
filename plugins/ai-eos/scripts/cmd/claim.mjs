@@ -2,11 +2,19 @@ import { adhocAgentFor, loadReservations } from '../lib/adhoc.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 
+const OWN_DOCUMENT = {
+  'repository-analyst': 'engineering/repo-analysis.md',
+  'requirement-analyst': 'engineering/requirements.md',
+  'architecture-analyst': 'engineering/architecture.md',
+};
+
 // What a bound ad-hoc agent may write (Q3). Reviewers write no files: their binding is attribution only.
 function adhocWrites(r) {
   if (r.agent === 'task-planner') return [`engineering/.ai-eos/drafts/${r.id}.json`, 'engineering/notes/**'];
   if (['repository-analyst', 'requirement-analyst', 'architecture-analyst'].includes(r.agent) && !r.id.startsWith('ARCHREV-')) {
-    return [`engineering/.ai-eos/analysis/${r.id}.md`, 'engineering/notes/**'];
+    // The analyst's own document stays writable (no binding needed for it); the fragment is the bound part.
+    // Listing only the fragment made a whole-document analyst believe it could not write its document.
+    return [OWN_DOCUMENT[r.agent], `engineering/.ai-eos/analysis/${r.id}.md`, 'engineering/notes/**'];
   }
   return [];
 }

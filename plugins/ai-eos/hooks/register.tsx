@@ -11,7 +11,7 @@ import { registerBand } from './live/band'
 import { placeCards, registerCards } from './live/cards'
 import { PANE_ID, PANE_TITLE, USAGE_FILE } from './live/contract'
 import type { Board, WorkflowState } from './live/contract'
-import { applyEvents, attention, mergeAgentStatus } from './live/model'
+import { applyEvents, attention, mergeAgentStatus, runningCount, withSlots } from './live/model'
 import { tickMs, wantsTimer } from './live/motion'
 import { registerPane } from './live/pane'
 import { hasWorkspace, readLiveConfig, readNewEvents, readProgressFromState } from './live/reader'
@@ -57,8 +57,9 @@ function logOnce($: Dollar, key: string, text: string): void {
 
 /** The status line pinned under the prompt (plan §1.2). */
 export function statusLine(b: Board): string {
-  const running = b.tasks.filter(t => t.state === 'IN_PROGRESS').length
-  const parts = [`AI-EOS ${b.state ?? 'NO STATE'}`, `${running} running`, `${Math.round(b.progress.percent)} %`]
+  const running = runningCount(b)
+  const max = b.slots?.max ?? getConfig().max_parallel_agents
+  const parts = [`AI-EOS ${b.state ?? 'NO STATE'}`, `${running}/${max} running`, `${Math.round(b.progress.percent)} %`]
   if (b.prompt) parts.push('1 prompt waiting')
   return parts.join(' · ')
 }
@@ -158,6 +159,7 @@ async function refresh($: Dollar): Promise<void> {
     } catch (error) {
       logOnce($, 'agents', `agent list unavailable: ${String(error)}`)
     }
+    b = withSlots(b, getConfig().max_parallel_agents)
 
     try {
       const usage = await $.session.usage()

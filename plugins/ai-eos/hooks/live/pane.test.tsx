@@ -85,3 +85,33 @@ test('with an agent transcript in view the pane draws that agent alone', async (
     await ui.unmount()
   }
 })
+
+test('critical rows, a concurrent FAIL to re-run and the review summary', async ($, on) => {
+  const b = runningBoard()
+  const marked: Board = {
+    ...b,
+    prompt: null,
+    scheduling: 'rolling',
+    slots: { running: 2, max: 7 },
+    tasks: [
+      task('BE-002', 'IN_PROGRESS', 'agent-be-2', { critical: true, rank: 1, checks: [{ check_id: 'CHK-UNIT', verdict: 'FAIL', concurrent: true }] }),
+      task('FE-002', 'IN_PROGRESS', 'agent-fe-2', { wave: 3, rank: 2, agent: 'frontend-engineer' }),
+      task('BE-001', 'VERIFIED', null, { reviewed: true, checks: [{ check_id: 'CHK-LINT', verdict: 'PASS' }] }),
+      task('BE-000', 'VERIFIED', null),
+    ],
+    checks: { pass: 4, fail: 1, total: 6, concurrent: 1 },
+    review: { events: 1, reviewer: 'code-reviewer', at: NOW - 1_000 },
+    reviewers_running: 1,
+  }
+  seed(on, { board: { shape: 'board-1', value: marked } })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface, viewport: { columns: 120, rows: 40 } })
+    expect((await ui.find({ type: 'Text', text: /AI-EOS · IN_PROGRESS/ }))?.text).toMatch(/▶ 2\/7 slots · wave 2–3 of 3/)
+    expect((await ui.find({ type: 'Text', text: /◆BE-002/ }))?.text).toMatch(/backend-engineer/)
+    expect((await ui.find({ type: 'Text', text: /CHK-UNIT/ }))?.text).toMatch(/#1 critical · CHK-UNIT ✖~ re-run/)
+    expect((await ui.find({ type: 'Text', text: /CHK-LINT/ }))?.text).toMatch(/verified ☑ reviewed · CHK-LINT PASS/)
+    expect((await ui.find({ type: 'Text', text: /^Tasks/ }))?.text).toMatch(/checks 4\/6 PASS · 1 ✖~ re-run/)
+    expect((await ui.find({ type: 'Text', text: /^review/ }))?.text).toBe('review  1 ☑ reviewed · 1 awaiting · last by code-reviewer · 1 reviewer running')
+    await ui.unmount()
+  }
+})

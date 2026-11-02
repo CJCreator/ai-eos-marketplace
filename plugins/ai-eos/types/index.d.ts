@@ -7,7 +7,7 @@ export type LogEvent = {
   seq: number
   type:
     | 'state' | 'task' | 'dispatch' | 'report' | 'lock' | 'check' | 'recovery'
-    | 'prompt' | 'tool' | 'progress' | 'archive' | 'usage'
+    | 'prompt' | 'tool' | 'progress' | 'archive' | 'usage' | 'review'
   [field: string]: unknown
 }
 
@@ -44,8 +44,15 @@ export type TaskRow = {
   last_tool: string | null    // "Edit src/server/auth.js", "Bash npm test"
   last_tool_at: number | null
   last_file: string | null
-  checks: { check_id: string; verdict: string | null }[]
+  /** `concurrent`: a FAIL taken while other tasks ran (re-run it; not a real failure yet). */
+  checks: { check_id: string; verdict: string | null; concurrent?: boolean }[]
   usage: Usage
+  /** On the critical path (from the dispatch event); drawn as ◆. */
+  critical?: boolean
+  /** Scheduling rank of the latest dispatch (1 = dispatched first when slots are scarce). */
+  rank?: number | null
+  /** Marked by a `review` event since its latest dispatch (incremental review). */
+  reviewed?: boolean
   /** Live status of the subagent from $.agent.list(), when it is known. */
   live: 'pending' | 'running' | 'waiting' | 'idle' | 'completed' | 'failed' | 'killed' | null
   /** ms when the row last changed state: drives the flash / fade animations. */
@@ -71,7 +78,8 @@ export type Board = {
   tasks: TaskRow[]
   prompt: PromptWaiting | null   // a permission prompt waiting on the person
   recoveries: RecoveryRow[]
-  checks: { pass: number; fail: number; total: number }
+  /** `concurrent` counts the FAILs among `fail` taken while other tasks ran (to re-run). */
+  checks: { pass: number; fail: number; total: number; concurrent?: number }
   progress: { percent: number; phase: string; previous: number; changed_at: number }
   usage: { workflow: Usage; by_phase: Record<string, Usage> }
   context_percent: number | null // the main conversation's context-window fill
@@ -83,6 +91,16 @@ export type Board = {
   pending_cards: Milestone[]
   /** Latest verdict per check_id (what `checks` totals are computed from); absent on an unfolded board. */
   check_verdicts?: Record<string, string>
+  /** check_ids whose latest FAIL was taken while other tasks ran. */
+  concurrent_checks?: string[]
+  /** Running tasks over `max_parallel_agents` (the engine's slots). */
+  slots?: { running: number; max: number }
+  /** Scheduling mode from the latest dispatch event (`rolling` overlaps waves). */
+  scheduling?: 'rolling' | 'waves' | null
+  /** Incremental reviews seen (review events) and who made the latest. */
+  review?: { events: number; reviewer: string | null; at: number | null }
+  /** Background reviewer subagents running that are not bound to a task. */
+  reviewers_running?: number
 }
 
 export type Milestone = {
@@ -103,6 +121,8 @@ export type LiveConfig = {
   notify: boolean
   tick_ms: number
   budget_usd: number | null
+  /** Top-level `max_parallel_agents` of the config (not under `live`). */
+  max_parallel_agents: number
 }
 
 

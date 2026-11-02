@@ -11,16 +11,27 @@ export const EMPTY_USAGE: Usage = {
   input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cost_usd: 0, turns: 0,
 }
 
+/** `max_parallel_agents` when the config does not say (mirrored from scripts/lib/config.mjs). */
+export const DEFAULT_MAX_PARALLEL_AGENTS = 7
+
+/** Marks: a critical-path task, a FAIL taken while other tasks ran (re-run), a reviewed task. */
+export const CRITICAL_GLYPH = '◆'
+export const CONCURRENT_FAIL_GLYPH = '✖~'
+export const REVIEWED_GLYPH = '☑'
+
 export const EMPTY_BOARD: Board = {
   has_workspace: false, workflow_id: null, state: null, state_since: null, wave: null, tasks: [], prompt: null,
   recoveries: [], checks: { pass: 0, fail: 0, total: 0 },
   progress: { percent: 0, phase: 'none', previous: 0, changed_at: 0 },
   usage: { workflow: { ...EMPTY_USAGE }, by_phase: {} }, context_percent: null, rate_limits: [], budget_usd: null,
   last_event_seq: 0, updated_at: 0, pending_cards: [],
+  concurrent_checks: [], slots: { running: 0, max: DEFAULT_MAX_PARALLEL_AGENTS }, scheduling: null,
+  review: { events: 0, reviewer: null, at: null }, reviewers_running: 0,
 }
 
 export const DEFAULT_LIVE_CONFIG: LiveConfig = {
   enabled: true, auto_open: true, motion: 'full', cards: 'milestones', notify: true, tick_ms: 1000, budget_usd: null,
+  max_parallel_agents: DEFAULT_MAX_PARALLEL_AGENTS,
 }
 
 export const PANE_ID = 'ai-eos'

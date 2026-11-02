@@ -1,7 +1,7 @@
 // The board model: pure functions that fold events.jsonl into the Board the pane, band, cards and
 // status line draw, merge the live subagent list into it, and derive the one-line hints
 // (next command, attention line). No `$` here: everything is a function of (board, events, now).
-import { EMPTY_BOARD, EMPTY_USAGE, FLASH_MS } from './contract'
+import { CRITICAL_GLYPH, DEFAULT_MAX_PARALLEL_AGENTS, EMPTY_BOARD, EMPTY_USAGE, FLASH_MS } from './contract'
 import type { Board, LogEvent, Milestone, RecoveryRow, TaskRow, TaskState, Usage, WorkflowState } from './contract'
 
 const WORKFLOW_STATES: ReadonlySet<string> = new Set<WorkflowState>([
@@ -15,6 +15,10 @@ const COMPLEXITIES: ReadonlySet<string> = new Set(['XS', 'S', 'M', 'L', 'XL'])
 const WRITE_TOOLS: ReadonlySet<string> = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 /** Task states in which the row counts as part of the live wave. */
 const ACTIVE_STATES: ReadonlySet<TaskState> = new Set<TaskState>(['READY', 'IN_PROGRESS', 'REPORTED'])
+/** Task states whose subagent holds a slot (the engine's lock). */
+const SLOT_STATES: ReadonlySet<TaskState> = new Set<TaskState>(['IN_PROGRESS'])
+/** Subagent types that review in the background rather than implement a task. */
+const REVIEWER_TYPE = /review/i
 
 export type AgentSummary = { id: string; type: string; description: string; status: string }
 
@@ -32,6 +36,11 @@ export function cloneBoard(board: Board): Board {
     rate_limits: board.rate_limits.map((r) => ({ ...r })),
     pending_cards: [...board.pending_cards],
     check_verdicts: { ...(board.check_verdicts ?? {}) },
+    concurrent_checks: [...(board.concurrent_checks ?? [])],
+    slots: { ...(board.slots ?? { running: 0, max: DEFAULT_MAX_PARALLEL_AGENTS }) },
+    scheduling: board.scheduling ?? null,
+    review: { ...(board.review ?? { events: 0, reviewer: null, at: null }) },
+    reviewers_running: board.reviewers_running ?? 0,
   }
 }
 
@@ -52,7 +61,7 @@ export function newTask(task_id: string, now: number): TaskRow {
   return {
     task_id, title: task_id, agent: 'unknown', model: null, state: 'PENDING', complexity: 'M', wave: null,
     agent_id: null, started_at: null, finished_at: null, tool_calls: 0, last_tool: null, last_tool_at: null,
-    last_file: null, checks: [], usage: { ...EMPTY_USAGE }, live: null, changed_at: now,
+    last_file: null, checks: [], usage: { ...EMPTY_USAGE }, critical: false, rank: null, reviewed: false, live: null, changed_at: now,
   }
 }
 
@@ -70,6 +79,7 @@ export function applyEvents(board: Board, events: LogEvent[], now: number): Boar
     if (e.seq > b.last_event_seq) b.last_event_seq = e.seq
   }
   b.wave = wave(b)
+  b.slots = { running: runningCount(b), max: b.slots?.max ?? DEFAULT_MAX_PARALLEL_AGENTS }
   b.updated_at = now
   return b
 }
@@ -89,6 +99,7 @@ function applyOne(b: Board, e: LogEvent, now: number): void {
     case 'progress': return onProgress(b, e, now)
     case 'archive': return onArchive(b, e, t, now)
     case 'usage': return onUsage(b, e)
+    case 'review': return onReview(b, e, t)
     default: return
   }
 }
@@ -140,6 +151,12 @@ function onDispatch(b: Board, e: LogEvent, t: number, now: number): void {
   if (w !== null) row.wave = w
   const complexity = str(e, 'complexity')
   if (complexity && COMPLEXITIES.has(complexity)) row.complexity = complexity as TaskRow['complexity']
+  const rank = num(e, 'rank')
+  row.rank = rank ?? row.rank ?? null
+  if (typeof e.critical === 'boolean') row.critical = e.critical
+  const scheduling = str(e, 'scheduling')
+  if (scheduling === 'rolling' || scheduling === 'waves') b.scheduling = scheduling
+  row.reviewed = false
   const title = titleOf(id, str(e, 'description') ?? str(e, 'title'))
   if (title) row.title = title
   const agentId = str(e, 'agent_id')
@@ -155,7 +172,7 @@ function onDispatch(b: Board, e: LogEvent, t: number, now: number): void {
   for (const cid of checkIdsOf(e)) if (!row.checks.some((c) => c.check_id === cid)) row.checks.push({ check_id: cid, verdict: b.check_verdicts?.[cid] ?? null })
   const total = num(e, 'waves') ?? num(e, 'wave_total')
   if (total !== null) b.wave = { current: w ?? b.wave?.current ?? 1, total }
-  push(b, { id: `dispatch:${e.seq}:${id}`, kind: 'dispatch', at: now, text: `▶ ${w !== null ? `wave ${w} · ` : ''}${id} → ${row.agent}${row.model ? ` (${row.model})` : ''}`, detail: [row.title, row.checks.length ? `validation ${row.checks.map((c) => c.check_id).join(', ')}` : 'no validation ids known'] })
+  push(b, { id: `dispatch:${e.seq}:${id}`, kind: 'dispatch', at: now, text: `▶ ${w !== null ? `wave ${w} · ` : ''}${row.critical ? `${CRITICAL_GLYPH} ` : ''}${id} → ${row.agent}${row.model ? ` (${row.model})` : ''}`, detail: [row.title, row.checks.length ? `validation ${row.checks.map((c) => c.check_id).join(', ')}` : 'no validation ids known'] })
 }
 
 function onLock(b: Board, e: LogEvent, now: number): void {
@@ -190,16 +207,43 @@ function onCheck(b: Board, e: LogEvent, now: number): void {
   if (!cid || !verdict) return
   const verdicts = (b.check_verdicts ??= {})
   verdicts[cid] = verdict
+  const concurrent = verdict === 'FAIL' && isConcurrent(e)
+  const others = (b.concurrent_checks ?? []).filter((c) => c !== cid)
+  b.concurrent_checks = concurrent ? [...others, cid] : others
   const explicit = str(e, 'task_id')
   const rows = explicit
     ? [ensureTask(b, explicit, now)]
     : b.tasks.filter((r) => r.checks.some((c) => c.check_id === cid) || cid.includes(r.task_id))
   for (const row of rows) {
     const entry = row.checks.find((c) => c.check_id === cid)
-    if (entry) entry.verdict = verdict
-    else row.checks.push({ check_id: cid, verdict })
+    const next = concurrent ? { check_id: cid, verdict, concurrent: true } : { check_id: cid, verdict }
+    if (entry) {
+      entry.verdict = verdict
+      if (concurrent) entry.concurrent = true
+      else delete entry.concurrent
+    } else row.checks.push(next)
   }
-  b.checks = checkTotals(verdicts)
+  b.checks = checkTotals(verdicts, b.concurrent_checks)
+}
+
+/** `concurrent: true` on the check event or inside its evidence: a FAIL taken while other tasks ran. */
+function isConcurrent(e: LogEvent): boolean {
+  if (e.concurrent === true) return true
+  const evidence = e.evidence
+  return !!evidence && typeof evidence === 'object' && (evidence as { concurrent?: unknown }).concurrent === true
+}
+
+/** An incremental review marked these tasks reviewed (a later dispatch re-lists them). */
+function onReview(b: Board, e: LogEvent, t: number): void {
+  const ids = Array.isArray(e.task_ids) ? e.task_ids.filter((v): v is string => typeof v === 'string' && v !== '') : []
+  const single = str(e, 'task_id')
+  if (single) ids.push(single)
+  for (const id of ids) {
+    const row = b.tasks.find((r) => r.task_id === id)
+    if (row) row.reviewed = true
+  }
+  const prev = b.review ?? { events: 0, reviewer: null, at: null }
+  b.review = { events: prev.events + 1, reviewer: str(e, 'reviewer') ?? prev.reviewer, at: t }
 }
 
 function onRecovery(b: Board, e: LogEvent, _t: number): void {
@@ -286,20 +330,62 @@ function onUsage(b: Board, e: LogEvent): void {
 export function mergeAgentStatus(board: Board, agents: AgentSummary[], now: number): Board {
   const b = cloneBoard(board)
   const byId = new Map(agents.map((a) => [a.id, a]))
+  const bound = new Set<string>()
   for (const row of b.tasks) {
     let agent = row.agent_id ? byId.get(row.agent_id) : undefined
     if (!agent) {
       agent = agents.find((a) => a.description === row.task_id || a.description.startsWith(`${row.task_id}:`) || a.description.startsWith(`${row.task_id} `))
       if (agent && !row.agent_id) row.agent_id = agent.id
     }
+    if (agent) bound.add(agent.id)
     const live = agent ? (agent.status as TaskRow['live']) : row.live
     if (live !== row.live) {
       row.live = live
       if (live === 'running' && row.state !== 'IN_PROGRESS' && row.state !== 'REPORTED') { row.state = 'IN_PROGRESS'; row.changed_at = now }
     }
   }
+  b.reviewers_running = agents.filter((a) => !bound.has(a.id) && REVIEWER_TYPE.test(a.type) && (a.status === 'running' || a.status === 'pending')).length
+  b.slots = { running: runningCount(b), max: b.slots?.max ?? DEFAULT_MAX_PARALLEL_AGENTS }
   b.updated_at = now
   return b
+}
+
+/** Tasks holding a slot: dispatched and not yet reported (their subagent has not ended in failure). */
+export function runningCount(board: Board): number {
+  return board.tasks.filter((t) => SLOT_STATES.has(t.state) && t.live !== 'failed' && t.live !== 'killed').length
+}
+
+/** The board with `slots` set from its running tasks over `max` (max_parallel_agents of the config). */
+export function withSlots(board: Board, max: number): Board {
+  const slots = { running: runningCount(board), max: max >= 1 ? max : DEFAULT_MAX_PARALLEL_AGENTS }
+  const prev = board.slots
+  if (prev && prev.running === slots.running && prev.max === slots.max) return board
+  return { ...board, slots }
+}
+
+/** The lowest and highest wave among running/reported tasks, or null when none has a wave. */
+export function waveSpan(board: Board): { from: number; to: number } | null {
+  const waves = board.tasks.filter((t) => t.wave !== null && (t.state === 'IN_PROGRESS' || t.state === 'REPORTED')).map((t) => t.wave as number)
+  if (!waves.length) return null
+  return { from: Math.min(...waves), to: Math.max(...waves) }
+}
+
+/** "wave 2–3" while a rolling schedule overlaps waves, else null (waves mode never overlaps). */
+export function waveSpanText(board: Board): string | null {
+  if (board.scheduling === 'waves') return null
+  const span = waveSpan(board)
+  return span && span.to > span.from ? `wave ${span.from}–${span.to}` : null
+}
+
+/** Tasks marked reviewed and verified tasks still awaiting an incremental review. */
+export function reviewCounts(board: Board): { reviewed: number; pending: number } {
+  let reviewed = 0
+  let pending = 0
+  for (const t of board.tasks) {
+    if (t.reviewed) reviewed += 1
+    else if (t.state === 'VERIFIED') pending += 1
+  }
+  return { reviewed, pending }
 }
 
 /** Current and total wave from the rows' dispatch waves and states. */
@@ -404,7 +490,9 @@ function push(b: Board, m: Milestone): void {
   if (!b.pending_cards.some((c) => c.id === m.id)) b.pending_cards.push(m)
 }
 
-function checkTotals(verdicts: Record<string, string>): Board['checks'] {
+function checkTotals(verdicts: Record<string, string>, concurrentIds: string[] = []): Board['checks'] {
+  const concurrentSet = new Set(concurrentIds)
+  let concurrent = 0
   let pass = 0
   let fail = 0
   let total = 0
@@ -413,7 +501,8 @@ function checkTotals(verdicts: Record<string, string>): Board['checks'] {
     if (v === 'PASS') pass += 1
     else if (v === 'FAIL') fail += 1
   }
-  return { pass, fail, total }
+  for (const id of concurrentSet) if (verdicts[id] === 'FAIL') concurrent += 1
+  return { pass, fail, total, concurrent }
 }
 
 function checkIdsOf(e: LogEvent): string[] {

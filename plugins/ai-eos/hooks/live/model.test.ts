@@ -1,7 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 import { EMPTY_BOARD } from './contract'
 import type { Board, LogEvent } from './contract'
-import { applyEvents, attention, mergeAgentStatus, nextCommand, wave } from './model'
+import { readLiveConfig } from './reader'
+import type { Reader } from './reader'
+import { applyEvents, attention, mergeAgentStatus, nextCommand, reviewCounts, wave, waveSpan, waveSpanText, withSlots } from './model'
 
 const T0 = Date.parse('2026-11-02T10:00:00.000Z')
 const NOW = T0 + 60_000
@@ -45,7 +47,7 @@ test('dispatch → lock bound → tool → report → VERIFIED yields the row an
   expect(row.state).toBe('VERIFIED')
   expect(row.changed_at).toBe(NOW)
   expect(row.checks).toEqual([{ check_id: 'CHK-UNIT', verdict: 'PASS' }])
-  expect(board.checks).toEqual({ pass: 1, fail: 0, total: 1 })
+  expect(board.checks).toEqual({ pass: 1, fail: 0, total: 1, concurrent: 0 })
   expect(board.progress.percent).toBe(62)
   expect(board.progress.previous).toBe(0)
   expect(board.progress.changed_at).toBe(NOW)
@@ -110,4 +112,84 @@ test('BLOCKED names the recovery to reopen; agent status merges by id and by des
   expect(nextCommand({ ...ws, state: 'AWAITING_APPROVAL' })).toBe('/ai-eos:plan approve')
   expect(nextCommand({ ...ws, state: 'READY' })).toBe('/ai-eos:ship')
   expect(nextCommand({ ...ws, state: 'COMPLETED' })).toBe('/ai-eos:analyze')
+})
+
+test('rolling dispatch: rank, critical path, slots and a wave span', async () => {
+  seq = 0
+  const board = applyEvents(ws, [
+    ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1, rank: 2, critical: false, scheduling: 'rolling', description: 'BE-001: A' }),
+    ev('dispatch', { task_id: 'BE-002', agent: 'backend-engineer', wave: 2, rank: 1, critical: true, scheduling: 'rolling', description: 'BE-002: B' }),
+    ev('dispatch', { task_id: 'FE-001', agent: 'frontend-engineer', wave: 1, rank: 3, scheduling: 'rolling', description: 'FE-001: C' }),
+    ev('report', { task_id: 'FE-001', valid: true, transition: 'REPORTED' }),
+  ], NOW)
+  expect(board.scheduling).toBe('rolling')
+  const be2 = board.tasks.find((t) => t.task_id === 'BE-002')
+  expect(be2?.critical).toBe(true)
+  expect(be2?.rank).toBe(1)
+  expect(board.tasks.find((t) => t.task_id === 'FE-001')?.critical).toBe(false)
+  expect(board.slots).toEqual({ running: 2, max: 7 })
+  expect(withSlots(board, 5).slots).toEqual({ running: 2, max: 5 })
+  expect(waveSpan(board)).toEqual({ from: 1, to: 2 })
+  expect(waveSpanText(board)).toBe('wave 1–2')
+  expect(waveSpanText({ ...board, scheduling: 'waves' })).toBeNull()
+  expect(board.pending_cards.find((c) => c.id.endsWith(':BE-002'))?.text).toMatch(/◆ BE-002/)
+})
+
+test('a concurrent FAIL counts as a fail, is marked, and clears on the next verdict', async () => {
+  seq = 0
+  const failed = applyEvents(ws, [
+    ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1, validation: ['CHK-UNIT', 'CHK-LINT'] }),
+    ev('check', { check_id: 'CHK-UNIT', verdict: 'FAIL', concurrent: true }),
+    ev('check', { check_id: 'CHK-LINT', verdict: 'FAIL', evidence: { concurrent: false } }),
+  ], NOW)
+  expect(failed.checks).toEqual({ pass: 0, fail: 2, total: 2, concurrent: 1 })
+  expect(failed.concurrent_checks).toEqual(['CHK-UNIT'])
+  expect(failed.tasks[0].checks).toEqual([
+    { check_id: 'CHK-UNIT', verdict: 'FAIL', concurrent: true },
+    { check_id: 'CHK-LINT', verdict: 'FAIL' },
+  ])
+  const rerun = applyEvents(failed, [ev('check', { check_id: 'CHK-UNIT', verdict: 'PASS' })], NOW)
+  expect(rerun.checks).toEqual({ pass: 1, fail: 1, total: 2, concurrent: 0 })
+  expect(rerun.tasks[0].checks[0]).toEqual({ check_id: 'CHK-UNIT', verdict: 'PASS' })
+})
+
+test('a review event marks tasks reviewed until their next dispatch; reviewer agents are counted', async () => {
+  seq = 0
+  const board = applyEvents(ws, [
+    ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1 }),
+    ev('dispatch', { task_id: 'BE-002', agent: 'backend-engineer', wave: 1 }),
+    ev('task', { task_id: 'BE-001', to: 'VERIFIED' }),
+    ev('task', { task_id: 'BE-002', to: 'VERIFIED' }),
+    ev('review', { task_ids: ['BE-001', 'XX-404'], reviewer: 'code-reviewer' }, 9000),
+  ], NOW)
+  expect(board.tasks.map((t) => t.reviewed)).toEqual([true, false])
+  expect(board.tasks).toHaveLength(2)
+  expect(board.review).toEqual({ events: 1, reviewer: 'code-reviewer', at: T0 + 9000 })
+  expect(reviewCounts(board)).toEqual({ reviewed: 1, pending: 1 })
+  const again = applyEvents(board, [ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1 })], NOW)
+  expect(again.tasks[0].reviewed).toBe(false)
+  const merged = mergeAgentStatus(again, [
+    { id: 'r-1', type: 'ai-eos:code-reviewer', description: 'incremental review', status: 'running' },
+    { id: 'x-1', type: 'ai-eos:backend-engineer', description: 'other', status: 'running' },
+  ], NOW)
+  expect(merged.reviewers_running).toBe(1)
+})
+
+test('a board stored before 1.6.0 (no slots, review or scheduling) still folds', async () => {
+  seq = 0
+  const old = { ...ws } as Board
+  delete old.slots
+  delete old.review
+  delete old.scheduling
+  delete old.concurrent_checks
+  const board = applyEvents(old, [ev('review', { task_ids: [], reviewer: 'code-reviewer' })], NOW)
+  expect(board.review?.events).toBe(1)
+  expect(board.slots).toEqual({ running: 0, max: 7 })
+})
+
+test('max_parallel_agents is read from the top level of the config, defaulting to 7', async () => {
+  const fsWith = (text: string) => ({ fs: { read: async () => text, exists: async () => true } }) as unknown as Reader
+  expect((await readLiveConfig(fsWith('{"max_parallel_agents": 4, "live": {"motion": "off"}}'))).max_parallel_agents).toBe(4)
+  expect((await readLiveConfig(fsWith('{"max_parallel_agents": 0}'))).max_parallel_agents).toBe(7)
+  expect((await readLiveConfig(fsWith('not json'))).max_parallel_agents).toBe(7)
 })

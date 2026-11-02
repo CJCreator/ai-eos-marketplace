@@ -1,7 +1,7 @@
 // Reads the engine's workspace files for the live view: the event log tail, the config, and the
 // state file's progress for a cold start. Everything goes through `$.fs`; nothing here throws.
 import type { EngineInterface } from 'claude-code'
-import { CONFIG_FILE, DEFAULT_LIVE_CONFIG, EVENTS_FILE, STATE_FILE } from './contract'
+import { CONFIG_FILE, DEFAULT_LIVE_CONFIG, DEFAULT_MAX_PARALLEL_AGENTS, EVENTS_FILE, STATE_FILE } from './contract'
 import type { LiveConfig, LogEvent } from './contract'
 
 /** The reader needs only `$.fs`; typed structurally so tests can hand it a stub. */
@@ -70,11 +70,18 @@ export async function hasWorkspace($: Reader): Promise<boolean> {
 export async function readLiveConfig($: Reader): Promise<LiveConfig> {
   try {
     const text = await $.fs.read(CONFIG_FILE)
-    const parsed = JSON.parse(text) as { live?: unknown }
-    return mergeLiveConfig(parsed?.live)
+    const parsed = JSON.parse(text) as { live?: unknown; max_parallel_agents?: unknown }
+    const out = mergeLiveConfig(parsed?.live)
+    out.max_parallel_agents = maxParallelAgents(parsed?.max_parallel_agents)
+    return out
   } catch {
     return { ...DEFAULT_LIVE_CONFIG }
   }
+}
+
+/** The top-level `max_parallel_agents` (a positive integer), else the default. */
+export function maxParallelAgents(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : DEFAULT_MAX_PARALLEL_AGENTS
 }
 
 /** Validate each key of a `live` object; unknown or ill-typed values keep their default. */

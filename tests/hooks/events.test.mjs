@@ -4,9 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { cleanup, hook, PLUGIN, tempDir, tempProject, write } from '../helpers/env.mjs';
-
-const { readEvents } = await import(path.join(PLUGIN, 'scripts', 'lib', 'events.mjs'));
+import { readEvents } from '../../plugins/ai-eos/scripts/lib/events.mjs';
+import { cleanup, hook, tempDir, tempProject, write } from '../helpers/env.mjs';
 
 const dirs = [];
 after(() => dirs.forEach(cleanup));

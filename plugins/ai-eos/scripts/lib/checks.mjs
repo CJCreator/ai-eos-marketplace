@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { loadConfig } from './config.mjs';
 import { appendEvent } from './events.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
+import { loadLocks } from './locks.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, listFiles, nowIso, readJson, sha256File, withLock } from './io.mjs';
 import { table, writeSection } from './markers.mjs';
 import { aieosScript, workspace } from './paths.mjs';
@@ -168,13 +169,16 @@ function tail(text, lines = 40, chars = 4000) {
  * Execute a catalog check and record evidence. Never throws for command failures;
  * a failing command is a FAIL verdict. Returns the evidence record.
  */
-export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint } = {}) {
+export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint, locks } = {}) {
   const catalog = buildCatalog(root);
   const check = catalog.get(checkId);
   if (!check) throw new Error(`Unknown check ${checkId}. Define it in ai-eos.config.json "checks" or a task's "validation".`);
   const ws = workspace(root);
+  // Tasks still running (holding a lock) when the run starts: their owned files may be half-edited.
+  const concurrency = concurrentSnapshot(root, locks);
   // Fingerprint the code under test before running: artifacts the run creates must not matter.
   const testedFingerprint = fingerprint ?? treeFingerprint(root);
+  const scopedFingerprint = concurrency.tasks.length ? treeFingerprint(root, { exclude: concurrency.owned }) : null;
   const evidenceId = reserveEvidenceId(root);
   const startedAt = nowIso();
   const t0 = Date.now();
@@ -247,11 +251,43 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     recovery_id: recoveryId,
     attempt,
     tree_fingerprint: testedFingerprint,
+    concurrent_tasks: concurrency.tasks,
   };
+  if (scopedFingerprint) {
+    record.scoped_fingerprint = scopedFingerprint;
+    record.excluded_owned = concurrency.owned;
+  }
+  // Rolling verification: a failure seen while other agents were mid-edit may be theirs, not a real regression.
+  // It is labelled concurrent and never counts as a recovery attempt (wave mode keeps 1.5.0 behaviour).
+  if (verdict !== 'PASS' && concurrency.tasks.length && verificationMode(root) === 'rolling') {
+    record.concurrent = true;
+    record.attempt = null;
+  }
   writeEvidence(root, record);
   renderChecks(root);
   checkEvent(root, record);
   return record;
+}
+
+/** `verification` config: "rolling" (default) or "wave" (1.5.0: whole-tree evidence only). */
+export function verificationMode(root) {
+  return loadConfig(root).config?.verification === 'wave' ? 'wave' : 'rolling';
+}
+
+/**
+ * Running tasks (all locks) and the union of their owned globs. `locks` may be passed so a caller deciding
+ * on the same snapshot (recovery) and the evidence agree.
+ */
+export function concurrentSnapshot(root, locks) {
+  const list = (locks ?? loadLocks(root)).locks || [];
+  const tasks = [...new Set(list.map((l) => l.task_id).filter(Boolean))].sort();
+  const owned = [...new Set(list.flatMap((l) => l.files_owned || []))].sort();
+  return { tasks, owned };
+}
+
+/** The message for a FAIL taken while other tasks were running. */
+export function concurrentMessage(evidence) {
+  return `${evidence.verdict} while ${(evidence.concurrent_tasks || []).join(', ')} ${evidence.concurrent_tasks?.length === 1 ? 'was' : 'were'} running: re-run after they report (no recovery attempt counted)`;
 }
 
 /** A verdict was recorded: log it and refresh the progress number (a task's own checks move it). */
@@ -259,6 +295,7 @@ function checkEvent(root, record, { reused = false } = {}) {
   appendEvent(root, 'check', {
     check_id: record.check_id, verdict: record.verdict, evidence_id: record.evidence_id, reused,
     duration_ms: record.duration_ms ?? 0, recovery_id: record.recovery_id ?? null, attempt: record.attempt ?? null,
+    concurrent: Boolean(record.concurrent), concurrent_tasks: record.concurrent_tasks ?? [],
   });
   if (!reused) refreshProgress(root);
 }

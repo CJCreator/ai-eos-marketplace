@@ -4,7 +4,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { matchAny } from './glob.mjs';
 import { toPosix } from './paths.mjs';
+
+const ANCHORED = { anchored: true };
 
 const EXCLUDE_DIRS = new Set([
   'engineering', 'node_modules', '.git', 'dist', 'build', 'coverage', '__pycache__', '.venv', 'venv',
@@ -22,7 +25,13 @@ function hashFiles(root, files, hash) {
   }
 }
 
-function gitFingerprint(root) {
+/** Ownership globs (anchored) whose files a scoped fingerprint leaves out; null when nothing is excluded. */
+function excluder(exclude) {
+  const globs = (exclude || []).filter(Boolean);
+  return globs.length ? (rel) => matchAny(rel, globs, ANCHORED) : null;
+}
+
+function gitFingerprint(root, skip) {
   const status = spawnSync(
     'git',
     ['status', '--porcelain=v1', '-uall', '-z', '--', '.', ':(exclude)engineering'],
@@ -36,6 +45,7 @@ function gitFingerprint(root) {
   for (const entry of status.stdout.split('\0').filter(Boolean)) {
     const rel = toPosix(entry.slice(3));
     if (!rel || rel.endsWith('/') || isArtifact(rel)) continue;
+    if (skip && skip(rel)) continue;
     hash.update(`${entry.slice(0, 2)} ${rel}\n`);
     files.push(rel);
   }
@@ -50,7 +60,7 @@ function isArtifact(rel) {
   return ARTIFACT_EXT.test(rel) || rel.split('/').some((seg) => EXCLUDE_DIRS.has(seg));
 }
 
-function walkFingerprint(root) {
+function walkFingerprint(root, skip) {
   const hash = crypto.createHash('sha256');
   const files = [];
   const walk = (dir) => {
@@ -65,7 +75,7 @@ function walkFingerprint(root) {
         if (!EXCLUDE_DIRS.has(e.name) && !e.name.startsWith('.')) walk(path.join(dir, e.name));
       } else if (e.isFile()) {
         const rel = toPosix(path.relative(root, path.join(dir, e.name)));
-        if (!isArtifact(rel)) files.push(rel);
+        if (!isArtifact(rel) && !(skip && skip(rel))) files.push(rel);
       }
     }
   };
@@ -74,6 +84,12 @@ function walkFingerprint(root) {
   return `fs:${hash.digest('hex')}`;
 }
 
-export function treeFingerprint(root) {
-  return gitFingerprint(root) || walkFingerprint(root);
+/**
+ * Fingerprint of the working tree. `exclude` lists ownership globs (matched anchored, as locks are) whose files are
+ * left out: the scoped fingerprint of a check run while other tasks were still editing their owned files.
+ * With no `exclude` the result is identical to the unscoped fingerprint, so older evidence stays comparable.
+ */
+export function treeFingerprint(root, { exclude } = {}) {
+  const skip = excluder(exclude);
+  return gitFingerprint(root, skip) || walkFingerprint(root, skip);
 }

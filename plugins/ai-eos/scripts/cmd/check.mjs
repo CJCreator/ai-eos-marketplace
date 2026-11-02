@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { buildCatalog, latestByCheck, listEvidence, recordVerdict, RECORDABLE, renderChecks, reusedCheckEvent } from '../lib/checks.mjs';
+import { buildCatalog, concurrentMessage, latestByCheck, listEvidence, recordVerdict, RECORDABLE, renderChecks, reusedCheckEvent } from '../lib/checks.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { aieosScript } from '../lib/paths.mjs';
@@ -49,13 +49,19 @@ export async function run({ root, args, flags, out }) {
       throw new RuleError(err.message);
     }
     const { evidence: e, recovery } = result;
+    const concurrent = Boolean(e.concurrent);
     const lines = [
-      `${e.verdict === 'PASS' ? '✓' : '✗'} ${e.check_id} ${e.verdict} — ${e.actual_result}`,
+      `${e.verdict === 'PASS' ? '✓' : '✗'} ${e.check_id} ${e.verdict}${concurrent ? ' (concurrent)' : ''} — ${e.actual_result}`,
       `  evidence: ${e.evidence_id} · log: ${e.log_path}`,
     ];
+    if (concurrent) lines.push(`  ${concurrentMessage(e)}`);
     if (e.verdict !== 'PASS' && e.failure_details) lines.push('  failure (tail):', ...e.failure_details.split('\n').slice(-15).map((l) => `    ${l}`));
-    if (recovery) lines.push(`  recovery: ${recovery.id} attempt ${recovery.attempts.length}/${recovery.max_attempts} → ${recovery.status}`);
-    out.print(lines.join('\n'), { evidence: e, recovery });
+    if (recovery) {
+      lines.push(concurrent
+        ? `  recovery: ${recovery.id} unchanged (attempts ${recovery.attempts.length}/${recovery.max_attempts}, this run not counted)`
+        : `  recovery: ${recovery.id} attempt ${recovery.attempts.length}/${recovery.max_attempts} → ${recovery.status}`);
+    }
+    out.print(lines.join('\n'), { evidence: e, recovery, concurrent, ...(concurrent ? { message: concurrentMessage(e) } : {}) });
     return e.verdict === 'PASS' ? 0 : 1;
   }
 
@@ -89,14 +95,15 @@ export async function run({ root, args, flags, out }) {
       const e = r.json?.evidence;
       if (r.skipped) return `… ${r.id} SKIPPED — ${r.stderr}`;
       if (!e) return `✗ ${r.id} ERROR — ${r.json?.error || (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ')}`;
-      const head = `${e.verdict === 'PASS' ? '✓' : '✗'} ${r.id} ${e.verdict} ${r.json.reused ? `— reused ${e.evidence_id}` : `— ${e.evidence_id} (${Math.round(e.duration_ms / 100) / 10}s)`}`;
+      const head = `${e.verdict === 'PASS' ? '✓' : '✗'} ${r.id} ${e.verdict}${e.concurrent ? ' (concurrent)' : ''} ${r.json.reused ? `— reused ${e.evidence_id}` : `— ${e.evidence_id} (${Math.round(e.duration_ms / 100) / 10}s)`}`;
       const fail = e.verdict !== 'PASS' && e.failure_details ? `\n    ${e.failure_details.split('\n').slice(-8).join('\n    ')}` : '';
-      const rec = r.json.recovery ? `\n    recovery: ${r.json.recovery.id} attempt ${r.json.recovery.attempts.length}/${r.json.recovery.max_attempts} → ${r.json.recovery.status}` : '';
-      return head + fail + rec;
+      const note = e.concurrent ? `\n    ${concurrentMessage(e)}` : '';
+      const rec = e.concurrent ? '' : r.json.recovery ? `\n    recovery: ${r.json.recovery.id} attempt ${r.json.recovery.attempts.length}/${r.json.recovery.max_attempts} → ${r.json.recovery.status}` : '';
+      return head + note + fail + rec;
     });
     const ok = results.filter((r) => !r.skipped).every((r) => r.json?.evidence?.verdict === 'PASS') && !results.some((r) => r.skipped);
     out.print(`${lines.join('\n')}\n${ok ? 'All PASS' : 'NOT ALL PASS'} (${results.length} checks, ${limit > 1 ? `up to ${limit} in parallel` : 'serial'}${serialIds.length ? `, ${serialIds.length} serial` : ''}, ${Math.round((Date.now() - t0) / 100) / 10}s)`, {
-      ok, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
+      ok, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), concurrent: Boolean(r.json?.evidence?.concurrent), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
     });
     return ok ? 0 : 1;
   }
@@ -147,7 +154,7 @@ export async function run({ root, args, flags, out }) {
 
 /**
  * The latest PASS of a check can stand in for a new run when nothing it attests to has changed:
- * same command, same code fingerprint, no open recovery item for it, and it ran after the reports
+ * same command, same full-tree code fingerprint (never the scoped one: reuse stays strict), no open recovery item for it, and it ran after the reports
  * of the tasks that use it (task verification requires evidence newer than the report).
  */
 export function reusablePass(root, checkId) {

@@ -1,4 +1,5 @@
-import { latestByCheck, listEvidence } from '../lib/checks.mjs';
+import { latestByCheck, listEvidence, verificationMode } from '../lib/checks.mjs';
+import { anyOverlap } from '../lib/glob.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { loadConfig } from '../lib/config.mjs';
@@ -66,7 +67,21 @@ export async function run({ root, args, flags, out }) {
     const capturedAt = state.tasks[taskId]?.report_captured_at || report?._captured?.at || null;
     const latest = latestByCheck(listEvidence(root));
     const fingerprint = treeFingerprint(root);
+    const rolling = verificationMode(root) === 'rolling';
+    const scopedCache = new Map();
+    // Rolling verification: a PASS taken while other tasks held locks attests to everything outside their owned
+    // files. It stays valid while nothing outside that ownership changed, and only for a task that was not itself
+    // among the excluded ones (its own files must have been under test).
+    const scopedCurrent = (e) => {
+      if (!rolling || !e.scoped_fingerprint || !Array.isArray(e.excluded_owned) || !e.excluded_owned.length) return false;
+      if ((e.concurrent_tasks || []).includes(taskId)) return false;
+      if (anyOverlap(task.files_owned || [], e.excluded_owned, { anchored: true })) return false;
+      const key = JSON.stringify(e.excluded_owned);
+      if (!scopedCache.has(key)) scopedCache.set(key, treeFingerprint(root, { exclude: e.excluded_owned }));
+      return scopedCache.get(key) === e.scoped_fingerprint;
+    };
     const evidence = [];
+    const concurrentEvidence = [];
     for (const v of task.validation) {
       const e = latest.get(v.check_id);
       if (!e) {
@@ -76,17 +91,23 @@ export async function run({ root, args, flags, out }) {
       } else if (capturedAt && e.started_at < capturedAt) {
         unmet.push(`${v.check_id} PASS ${e.evidence_id} predates the agent's report; re-run it`);
       } else if (e.tree_fingerprint && e.tree_fingerprint !== fingerprint) {
-        unmet.push(`${v.check_id} PASS ${e.evidence_id} is stale (code changed since); re-run it`);
+        if (scopedCurrent(e)) {
+          evidence.push(e.evidence_id);
+          concurrentEvidence.push(e.evidence_id);
+        } else {
+          unmet.push(`${v.check_id} PASS ${e.evidence_id} is stale (code changed since); re-run it`);
+        }
       } else {
         evidence.push(e.evidence_id);
       }
     }
     if (unmet.length) throw new RuleError(`${taskId} cannot be verified`, unmet);
+    const label = (id) => (concurrentEvidence.includes(id) ? `${id} concurrent` : id);
     setTaskState(root, taskId, 'VERIFIED', {
       actor: 'orchestrator',
-      reason: task.validation.length ? `evidence ${evidence.join(', ')}` : `validation waived: ${task.validation_waiver}`,
+      reason: task.validation.length ? `evidence ${evidence.map(label).join(', ')}` : `validation waived: ${task.validation_waiver}`,
     });
-    out.print(`✓ ${taskId} VERIFIED (${evidence.join(', ') || 'waiver'})`, { ok: true, task_id: taskId, evidence });
+    out.print(`✓ ${taskId} VERIFIED (${evidence.map(label).join(', ') || 'waiver'})`, { ok: true, task_id: taskId, evidence, concurrent_evidence: concurrentEvidence });
     return 0;
   }
   throw new UsageError(`Unknown subcommand "${sub}"`);

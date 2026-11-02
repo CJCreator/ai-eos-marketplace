@@ -84,7 +84,10 @@ describe('engine fixes from the review (node-web, approval not required)', () =>
   });
 
   test('a failing shared check blocks only tasks that ran; reopen and unblock free them', () => {
-    setConfig({ max_recovery_attempts: 1 });
+    // FE-001 still holds its lock. In rolling verification (1.6.0 default) a FAIL taken while it runs is
+    // "concurrent" and opens no recovery item (tests/unit/rolling-verify.test.mjs); wave mode keeps the 1.5.0
+    // blame rules this test covers.
+    setConfig({ max_recovery_attempts: 1, verification: 'wave' });
     write(dir, 'test/boom.test.js', "import { test } from 'node:test';\ntest('boom', () => { throw new Error('boom'); });\n");
     assert.equal(aieos(dir, ['check', 'run', 'CHK-NODE-UNIT']).code, 1);
     assert.equal(aieos(dir, ['recovery', 'open', '--check', 'CHK-NODE-UNIT', '--category', 'test']).code, 0);

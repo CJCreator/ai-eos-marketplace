@@ -1,6 +1,6 @@
 // Failure recovery: one item per failing check, at most `max_recovery_attempts` (<= 3)
 // correction attempts, refusal of unchanged retries, escalation to BLOCKED.
-import { buildCatalog, latestByCheck, listEvidence, runCheck } from './checks.mjs';
+import { buildCatalog, concurrentMessage, latestByCheck, listEvidence, runCheck } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { RuleError } from './errors.mjs';
 import { appendEvent } from './events.mjs';
@@ -51,6 +51,9 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
   const latest = latestByCheck(listEvidence(root)).get(checkId);
   if (!latest || latest.verdict !== 'FAIL') {
     throw new RuleError(`${checkId} has no FAIL evidence as its latest result; recovery opens only for a recorded failure`);
+  }
+  if (latest.concurrent) {
+    throw new RuleError(`${checkId} ${latest.evidence_id}: ${concurrentMessage(latest)}. A concurrent failure opens no recovery item.`);
   }
   const check = buildCatalog(root).get(checkId);
   const { plan } = loadPlan(root);
@@ -131,10 +134,16 @@ export function addNote(root, recId, { rootCause, correction }) {
 /**
  * Run a check. When the check has an OPEN recovery item this run is a counted
  * attempt: it must follow a code change, and the last allowed failure escalates.
+ * In rolling verification a failure taken while other tasks were running (evidence.concurrent) is never an
+ * attempt: the item and its attempt history are left untouched, so the unchanged-retry rule keeps comparing
+ * against the last counted attempt.
  */
 export function runCheckWithRecovery(root, checkId) {
   const open = loadRecovery(root).items.find((i) => i.check_id === checkId && i.status === 'OPEN');
-  if (!open) return { evidence: runCheck(root, checkId), recovery: null };
+  if (!open) {
+    const evidence = runCheck(root, checkId);
+    return { evidence, recovery: null, concurrent: Boolean(evidence.concurrent) };
+  }
 
   const fingerprint = treeFingerprint(root);
   const previous = open.attempts.length ? open.attempts.at(-1).fingerprint : open.base_fingerprint;
@@ -146,6 +155,10 @@ export function runCheckWithRecovery(root, checkId) {
   }
   const n = open.attempts.length + 1;
   const evidence = runCheck(root, checkId, { recoveryId: open.id, attempt: n, fingerprint });
+  if (evidence.concurrent) {
+    log(root, `#### ${open.id} · concurrent run (not an attempt) · ${evidence.verdict} · ${evidence.evidence_id} · ${evidence.finished_at}\n- ${concurrentMessage(evidence)}`);
+    return { evidence, recovery: loadRecovery(root).items.find((i) => i.id === open.id) || open, concurrent: true };
+  }
   const item = updateJson(workspace(root).recovery, EMPTY, (data) => {
     const it = data.items.find((i) => i.id === open.id);
     it.attempts.push({ n, at: evidence.finished_at, evidence_id: evidence.evidence_id, verdict: evidence.verdict, fingerprint });
@@ -189,7 +202,7 @@ export function runCheckWithRecovery(root, checkId) {
     ].join('\n'));
   }
   renderRecovery(root);
-  return { evidence, recovery: item };
+  return { evidence, recovery: item, concurrent: false };
 }
 
 /** Human-only: give a BLOCKED item a fresh attempt budget. */

@@ -1,4 +1,5 @@
 import { RuleError, UsageError } from '../lib/errors.mjs';
+import { concurrentMessage } from '../lib/checks.mjs';
 import { addNote, loadRecovery, openRecovery, renderRecovery, runCheckWithRecovery } from '../lib/recovery.mjs';
 
 export async function run({ root, args, flags, out }) {
@@ -30,7 +31,8 @@ export async function run({ root, args, flags, out }) {
     if (!item) throw new RuleError(`Unknown recovery item ${recId}`);
     if (item.status !== 'OPEN') throw new RuleError(`${recId} is ${item.status}`);
     const { evidence, recovery } = runCheckWithRecovery(root, item.check_id);
-    out.print(`${recovery.id} attempt ${recovery.attempts.length}/${recovery.max_attempts}: ${evidence.verdict} (${evidence.evidence_id}) → ${recovery.status}`, { evidence, recovery });
+    const note = evidence.concurrent ? ` — ${concurrentMessage(evidence)}` : '';
+    out.print(`${recovery.id} attempt ${recovery.attempts.length}/${recovery.max_attempts}: ${evidence.verdict}${evidence.concurrent ? ' (concurrent)' : ''} (${evidence.evidence_id}) → ${recovery.status}${note}`, { evidence, recovery, concurrent: Boolean(evidence.concurrent) });
     return evidence.verdict === 'PASS' ? 0 : 1;
   }
   throw new UsageError('Usage: aieos recovery list | open --check <CHK> | note <REC> | attempt <REC>');

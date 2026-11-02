@@ -35,6 +35,22 @@
     "recorded_by": { "enum": ["aieos check run", "aieos check record"] },
     "recovery_id": { "type": ["string", "null"], "pattern": "^REC-[0-9]{3,}$" },
     "attempt": { "type": ["integer", "null"], "minimum": 1 },
-    "tree_fingerprint": { "type": ["string", "null"] }
+    "tree_fingerprint": { "type": ["string", "null"] },
+    "concurrent_tasks": {
+      "description": "Tasks holding a lock when the run started (their agents were still editing).",
+      "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,}$" }
+    },
+    "scoped_fingerprint": {
+      "description": "Tree fingerprint with the concurrent tasks' owned files left out (rolling verification).",
+      "type": "string"
+    },
+    "excluded_owned": {
+      "description": "Ownership globs left out of scoped_fingerprint.",
+      "type": "array", "items": { "type": "string" }
+    },
+    "concurrent": {
+      "description": "A non-PASS taken while other tasks were running: re-run after they report; never a recovery attempt.",
+      "type": "boolean"
+    }
   }
 }

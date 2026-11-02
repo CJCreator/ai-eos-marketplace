@@ -1,8 +1,10 @@
 // Reads the engine's workspace files for the live view: the event log tail, the config, and the
 // state file's progress for a cold start. Everything goes through `$.fs`; nothing here throws.
 import type { EngineInterface } from 'claude-code'
-import { CONFIG_FILE, DEFAULT_LIVE_CONFIG, DEFAULT_MAX_PARALLEL_AGENTS, DEFAULT_OVERDUE_FACTOR, EVENTS_FILE, STATE_FILE } from './contract'
-import type { LiveConfig, LogEvent } from './contract'
+import {
+  CONFIG_FILE, DEFAULT_LIVE_CONFIG, DEFAULT_MAX_PARALLEL_AGENTS, DEFAULT_OVERDUE_FACTOR, EVENTS_FILE, STATE_FILE, WORKSPACE_DIR, WORKTREE_POINTER_FILE, WORKTREES_FILE,
+} from './contract'
+import type { FeatureRow, LiveConfig, LogEvent } from './contract'
 
 /** The reader needs only `$.fs`; typed structurally so tests can hand it a stub. */
 export type Reader = { fs: Pick<EngineInterface['fs'], 'read' | 'exists'> }
@@ -135,5 +137,58 @@ export async function readStateFromFile($: Reader): Promise<{ workflow_id: strin
     }
   } catch {
     return null
+  }
+}
+
+async function readJsonFile($: Reader, file: string): Promise<unknown> {
+  try {
+    return JSON.parse(await $.fs.read(file)) as unknown
+  } catch {
+    return null
+  }
+}
+
+function rec(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+/** A checkout's workflow as a feature row, or null when it has none (or another workflow than the registered one). */
+async function featureOf($: Reader, name: string, checkout: string, workflowId: string | null): Promise<FeatureRow | null> {
+  const s = rec(await readJsonFile($, `${checkout.replace(/[\\/]+$/, '')}/${STATE_FILE}`))
+  if (!s) return null
+  if (workflowId !== null && s.workflow_id !== workflowId) return null
+  const state = typeof s.state === 'string' ? s.state : null
+  const p = rec(s.progress)
+  const percent = p && typeof p.percent === 'number' && Number.isFinite(p.percent) ? Math.max(0, Math.min(100, p.percent)) : 0
+  return { name, state, percent }
+}
+
+/**
+ * The other features' workflows (plan Q2): the worktrees in the main checkout's registry, read through
+ * absolute paths (a worktree sits beside the project, outside it). Seen from a worktree (its pointer names the
+ * main checkout), the worktree itself is left out and the main checkout's own running workflow is added as
+ * `main`. A missing, archived or unreadable worktree is left out; any error gives an empty list.
+ */
+export async function readFeatures($: Reader): Promise<FeatureRow[]> {
+  try {
+    const pointer = rec(await readJsonFile($, WORKTREE_POINTER_FILE))
+    const mainRoot = pointer && typeof pointer.main_root === 'string' ? pointer.main_root.replace(/[\\/]+$/, '') : null
+    const self = pointer && typeof pointer.name === 'string' ? pointer.name : null
+    const registry = rec(await readJsonFile($, mainRoot === null ? WORKTREES_FILE : `${mainRoot}/${WORKSPACE_DIR}/worktrees.json`))
+    const entries = Array.isArray(registry?.worktrees) ? registry.worktrees : []
+    const rows: FeatureRow[] = []
+    if (mainRoot !== null) {
+      const main = await featureOf($, 'main', mainRoot, null)
+      if (main && main.state !== null && main.state !== 'DRAFT') rows.push(main)
+    }
+    for (const raw of entries) {
+      const w = rec(raw)
+      if (!w || typeof w.name !== 'string' || typeof w.path !== 'string' || w.name === self) continue
+      const row = await featureOf($, w.name, w.path, typeof w.workflow_id === 'string' ? w.workflow_id : null)
+      if (row) rows.push(row)
+    }
+    return rows
+  } catch {
+    return []
   }
 }

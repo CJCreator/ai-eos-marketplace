@@ -10,12 +10,12 @@ import type { EngineInterface, Register } from 'claude-code'
 import { registerBand } from './live/band'
 import { placeCards, registerCards } from './live/cards'
 import { PANE_ID, PANE_TITLE, USAGE_FILE } from './live/contract'
-import type { Board, WorkflowState } from './live/contract'
+import type { Board, FeatureRow, WorkflowState } from './live/contract'
 import { fmtEta } from './live/format'
 import { applyEvents, attention, mergeAgentStatus, overdueTasks, runningCount, withSlots } from './live/model'
 import { tickMs, wantsTimer } from './live/motion'
 import { registerPane } from './live/pane'
-import { hasWorkspace, readLiveConfig, readNewEvents, readProgressFromState } from './live/reader'
+import { hasWorkspace, readFeatures, readLiveConfig, readNewEvents, readProgressFromState } from './live/reader'
 import {
   BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, INITIAL_PANE_CLOSED, INITIAL_USAGE, MOTION_SHAPE, PANE_SHAPE, USAGE_SHAPE, getConfig, setConfig,
 } from './live/state'
@@ -32,6 +32,7 @@ const PROMPT_NOTIFY_MS = 10_000
 const USAGE_WRITE_MS = 5_000
 const REFRESH_MS = 1_000
 const WORKSPACE_RECHECK_MS = 10_000
+const FEATURES_MS = 5_000
 
 type Dollar = EngineInterface
 
@@ -46,6 +47,8 @@ let lastRefreshAt = 0
 let lastUsageWriteAt = 0
 let lastUsageText = ''
 let lastWorkspaceCheckAt = 0
+let lastFeaturesAt = 0
+let features: FeatureRow[] = []
 let notifiedPromptSince: number | null = null
 let lastNotifiedState: WorkflowState | null = null
 const logged = new Set<string>()
@@ -166,6 +169,13 @@ async function refresh($: Dollar): Promise<void> {
     }
     b = withSlots(b, getConfig().max_parallel_agents)
 
+    // Other worktrees' workflows (plan Q2): a few small reads, so every FEATURES_MS rather than every refresh.
+    if (now - lastFeaturesAt >= FEATURES_MS) {
+      lastFeaturesAt = now
+      features = await readFeatures($)
+    }
+    if (JSON.stringify(b.features ?? []) !== JSON.stringify(features)) b = { ...b, features }
+
     try {
       const usage = await $.session.usage()
       const record = await read($, agentUsage)
@@ -244,6 +254,7 @@ export const register: Register = (on) => {
     }
 
     lastWorkspaceCheckAt = 0
+    lastFeaturesAt = 0
     await refresh($)
     const b = await read($, board)
     const closed = await read($, paneClosed)

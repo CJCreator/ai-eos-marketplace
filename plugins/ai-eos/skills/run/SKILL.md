@@ -37,10 +37,15 @@ protocol exactly:
    it when `inherit`) and the packet as the prompt, verbatim. The engine routes small tasks to fast models and large,
    sensitive or previously failed tasks to the strongest one; do not override it. An Agent tool error counts as a
    completion: `AIEOS lock release <TASK>` and re-dispatch once.
-4. **Rolling loop, no wave barrier.** As **each** agent finishes: review its report and diff, then at once
-   `AIEOS check run-many <its CHKs> --if-stale` and `AIEOS task done <TASK>`, then `AIEOS tasks dispatch --json` again
-   and launch the new dispatches in one message to refill the free slots. Other agents may still be running: the
-   evidence records them and `task done` accepts a PASS whose tree is unchanged outside their ownership.
+4. **Rolling loop, no wave barrier.** As **each** agent finishes: review its report and diff, then at once verify
+   it and `AIEOS task done <TASK>`, then `AIEOS tasks dispatch --json` again and launch the new dispatches in one
+   message to refill the free slots. Verify each of its checks the cheapest valid way:
+   - the check has a `scoped_command` (`AIEOS check list --json`): `AIEOS check run <CHK> --files <the task's test
+     files>` runs only those files. `task done` accepts it when the files cover every changed file of the task that
+     falls under the check's `paths`; otherwise it names the missing files: add them and re-run.
+   - no `scoped_command`: `AIEOS check run-many <its CHKs> --if-stale` (one call for all of them).
+   Other agents may still be running: the evidence records them and `task done` accepts a PASS whose tree is
+   unchanged outside their ownership.
    - `FAIL (concurrent)`: the run overlapped the listed tasks and may reflect their half-finished work. No recovery
      item is opened and no attempt is counted. Re-run that check after the listed tasks report; only a FAIL on a
      run without concurrent tasks goes to **failure-recovery**.
@@ -62,8 +67,10 @@ run the checks and `task done` only when `AIEOS lock list` is empty, and every F
 
 Two kinds, tracked separately: `AIEOS review pending --kind code --json` and `AIEOS review pending --kind security --json`,
 each → `pending[]` (VERIFIED tasks never reviewed for that kind or changed since, with their files) and `unowned[]`
-(changed files no task owns). In one message, dispatch in the background `ai-eos:code-reviewer` (`REVIEW-NNN`) on the
-code list and `ai-eos:security-engineer` (`SEC-NNN`) on the security list, `model` from
+(changed files no task owns). Reserve each reviewer's ID (`AIEOS lock reserve REVIEW-NNN --agent code-reviewer`,
+`AIEOS lock reserve SEC-NNN --agent security-engineer`, one call each), then in one message dispatch in the background
+`ai-eos:code-reviewer` (`REVIEW-NNN`) on the code list and `ai-eos:security-engineer` (`SEC-NNN`) on the security
+list, each prompt starting with "Run `aieos claim <ID>` first.", `model` from
 `AIEOS config models --review --json`; skip a reviewer whose lists are both empty. When one reports, handle its
 findings as `/ai-eos:review` does (confirm, correct inside the owning task, `task done`, `finding resolve`), then
 `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` (or `--kind security --reviewer SEC-NNN`). `review mark`
@@ -73,10 +80,21 @@ takes only VERIFIED tasks and refuses the whole call if one is not.
 
 1. `AIEOS integrate check`. Investigate every ownership violation, concurrent edit, orchestrator edit and unreported change.
 2. `AIEOS state set INTEGRATING --reason "all tasks reported"`.
-3. On a quiet tree (`AIEOS lock list` empty), run every mandatory check once in one call (`AIEOS check list`, then
-   `AIEOS check run-many <CHK>... --if-stale`) to catch cross-task regressions. `--if-stale` reuses a PASS only when
-   the whole tree is unchanged since it ran; a PASS taken while other tasks ran is not reused.
+3. On a quiet tree (`AIEOS lock list` empty), run every mandatory check once in one call to catch cross-task
+   regressions: `AIEOS check affected --since-pass --json` shows which checks the changes reach, then
+   `AIEOS check run-many <every mandatory CHK>... --if-stale` re-runs those and reuses the others' PASS. It reuses a
+   full-command PASS only when its code is unchanged: the whole tree, or the files under the check's `paths`
+   (path-fresh). A PASS taken while other tasks ran, and a scoped run (`--files`), are never reused: the full
+   command runs.
 4. `AIEOS state set VERIFYING --reason "integration complete"`, then `AIEOS trace`.
+
+## Several features at once
+
+This command drives the workflow of the checkout it runs in. A second feature runs in its own git worktree, with
+its own workflow: `AIEOS worktree new <name>` (from this checkout), then a Claude Code session in the printed path
+running the normal commands there. `AIEOS worktree list` (from the main checkout) shows every feature's state and
+progress. Never edit files of another worktree from this session; the guard treats them as outside the project. See
+the developer guide, Worktrees.
 
 ## Report
 

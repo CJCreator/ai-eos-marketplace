@@ -3,10 +3,12 @@
 // the hooks and the explain command can never disagree.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { adhocPath } from './adhoc.mjs';
 import { approvalStatus } from './approvals.mjs';
 import { DEFAULTS, loadConfig } from './config.mjs';
 import { matchAny } from './glob.mjs';
 import { readJson } from './io.mjs';
+import { siblingWorktreeOf } from './worktree.mjs';
 import { aieosScript, hasWorkspace, relToRoot, workspace } from './paths.mjs';
 import { evaluateCommand, isSecretPath, NOCASE, ownsSensitiveKind, PLAN_ACTIVE, writeDecision } from './policy.mjs';
 
@@ -36,6 +38,8 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   const state = ws ? safe(paths.state, {}) : {};
   const locks = ws ? safe(paths.locks, { locks: [] })?.locks || [] : [];
   const tasks = ws ? safe(paths.tasks, { tasks: [] })?.tasks || [] : [];
+  // Q3 ad-hoc reservations (analysts, planners, reviewers): agent_id -> the one ID it may write fragments for.
+  const reservations = ws ? safe(adhocPath(root), { reservations: [] })?.reservations || [] : [];
   const workflowState = state?.state ?? null;
   const planActive = PLAN_ACTIVE.includes(workflowState);
   const autoAllow = ws && config.auto_allow !== false;
@@ -125,15 +129,17 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   };
 
   const writeCheck = (rel, abs = `${root}/${rel}`, unc = false) => writeDecision({
-    rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, planFiles, autoAllow, unc,
+    rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, reservations, planFiles, autoAllow, unc,
+    sibling: rel === null ? siblingWorktreeOf(root, abs) : null,
   });
 
   return {
-    ws, config, state, workflowState, locks, tasks, planActive, autoAllow, planCovered,
+    ws, config, state, workflowState, locks, reservations, tasks, planActive, autoAllow, planCovered,
     commandContext: {
       actor, config, releaseApproved, checkCommand, toolName, aieosPath: aieosScript(), root,
       relToRoot: (abs) => relToRoot(abs, root), writeCheck: (rel) => writeCheck(rel), secretFilesPresent, currentBranch,
       autoAllow, plannedChange, plannedDeletion, touched, validationCommands,
+      siblingWorktree: (abs) => siblingWorktreeOf(root, abs),
     },
     writeCheck,
   };

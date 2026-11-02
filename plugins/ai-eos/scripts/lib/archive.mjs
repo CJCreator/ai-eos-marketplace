@@ -10,12 +10,13 @@ import { atomicWrite, atomicWriteJson, ensureDir, exists, nowIso, readText } fro
 import { pluginRoot, workspace } from './paths.mjs';
 import { stripNonContent } from './requirements.mjs';
 import { loadState, newState } from './state.mjs';
+import { restoreBaseWorkspace } from './worktree.mjs';
 
 // Artifacts that describe the repository rather than one workflow: kept for the next feature.
 const KEPT_MARKDOWN = new Set(['requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md']);
 const RUNTIME_JSON = ['approvals', 'locks', 'recovery', 'findings', 'touched'];
 // Workflow records without a workspace() key (incremental code review).
-const RUNTIME_DOT_FILES = ['review.json'];
+const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json'];
 
 /** Rewrite `| Status | <old> |` to `implemented` inside the sections of the given requirement IDs. */
 export function markRequirementsImplemented(text, ids) {
@@ -51,6 +52,41 @@ function copyInto(src, dest) {
   if (!exists(src)) return false;
   fs.cpSync(src, dest, { recursive: true });
   return true;
+}
+
+/**
+ * Reset the live workspace for a new workflow: workflow-specific Markdown back to templates, every
+ * workflow record removed, a fresh DRAFT state (optionally with a given workflow id). Returns what was reset.
+ * Throws when a file cannot be removed (Windows holds files open), naming them.
+ */
+export function resetLiveWorkspace(root, { workflowId, archivedTo = null } = {}) {
+  const ws = workspace(root);
+  const templates = path.join(pluginRoot(), 'templates', 'engineering');
+  const reset = [];
+  for (const name of ENGINEERING_FILES) {
+    if (KEPT_MARKDOWN.has(name)) continue;
+    atomicWrite(ws.md(name), fs.readFileSync(path.join(templates, name), 'utf8'));
+    reset.push(name);
+  }
+  // Windows can hold files open briefly (editors, indexers): retry, and never report a reset that did not happen.
+  const failed = [];
+  const rm = (target, recursive = false) => {
+    try { fs.rmSync(target, { recursive, force: true, maxRetries: 10, retryDelay: 50 }); } catch (err) { failed.push(`${path.relative(root, target)}: ${err.code || err.message}`); }
+  };
+  for (const key of RUNTIME_JSON) rm(ws[key]);
+  for (const name of RUNTIME_DOT_FILES) rm(`${ws.dot}/${name}`);
+  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, `${ws.dot}/events.1.jsonl`, `${ws.dot}/usage.json`]) rm(target);
+  // analysis/ and drafts/ hold the fan-out fragments and plan drafts (P11/P12) of this workflow.
+  for (const d of [ws.reports, ws.evidence, ws.checkpoints, `${ws.dot}/analysis`, `${ws.dot}/drafts`]) rm(d, true);
+  for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) rm(path.join(ws.dot, lock));
+  if (failed.length) {
+    const where = archivedTo ? `Archive copied to ${archivedTo} but the` : 'The';
+    throw new Error(`${where} live workspace could not be fully reset (close programs holding these files and run \`aieos archive --force --reason "retry"\`): ${failed.join('; ')}`);
+  }
+  atomicWriteJson(ws.state, newState({ workflowId }));
+  initWorkspace(root);
+  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, review, adhoc, prompts, events, usage, reports, evidence, checkpoints, analysis, drafts)');
+  return reset;
 }
 
 /**
@@ -102,33 +138,13 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
   }
 
   // 3. Reset the live workspace: workflow-specific Markdown back to templates, records emptied.
-  const templates = path.join(pluginRoot(), 'templates', 'engineering');
-  const reset = [];
-  for (const name of ENGINEERING_FILES) {
-    if (KEPT_MARKDOWN.has(name)) continue;
-    atomicWrite(ws.md(name), fs.readFileSync(path.join(templates, name), 'utf8'));
-    reset.push(name);
-  }
-  // Windows can hold files open briefly (editors, indexers): retry, and never report a reset that did not happen.
-  const failed = [];
-  const rm = (target, recursive = false) => {
-    try { fs.rmSync(target, { recursive, force: true, maxRetries: 10, retryDelay: 50 }); } catch (err) { failed.push(`${path.relative(root, target)}: ${err.code || err.message}`); }
-  };
-  for (const key of RUNTIME_JSON) rm(ws[key]);
-  for (const name of RUNTIME_DOT_FILES) rm(`${ws.dot}/${name}`);
-  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, `${ws.dot}/events.1.jsonl`, `${ws.dot}/usage.json`]) rm(target);
-  // analysis/ and drafts/ hold the fan-out fragments and plan drafts (P11/P12) of this workflow.
-  for (const d of [ws.reports, ws.evidence, ws.checkpoints, `${ws.dot}/analysis`, `${ws.dot}/drafts`]) rm(d, true);
-  for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) rm(path.join(ws.dot, lock));
-  if (failed.length) {
-    throw new Error(`Archive copied to ${path.relative(root, dir)} but the live workspace could not be fully reset (close programs holding these files and run \`aieos archive --force --reason "retry"\`): ${failed.join('; ')}`);
-  }
-  atomicWriteJson(ws.state, newState());
-  initWorkspace(root);
-  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, review, prompts, events, usage, reports, evidence, checkpoints, analysis, drafts)');
+  const reset = resetLiveWorkspace(root, { archivedTo: path.relative(root, dir) });
   const archiveDir = path.relative(root, dir).replace(/\\/g, '/');
   // The close-out is the first line of the new workspace's log so the live view sees it.
   appendEvent(root, 'archive', { workflow_id: id, archive_dir: archiveDir, final_state: state.state });
+  // In an `aieos worktree` checkout the live workspace goes back to the base commit's content, so the
+  // feature branch carries only engineering/archive/<workflow_id>/ back and merges without workspace conflicts.
+  const worktree = restoreBaseWorkspace(root);
 
   return {
     archive_dir: archiveDir,
@@ -138,7 +154,8 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
     implemented,
     kept: [...KEPT_MARKDOWN],
     reset,
-    new_workflow_id: loadState(root).workflow_id,
+    new_workflow_id: worktree ? null : loadState(root)?.workflow_id ?? null,
+    worktree,
   };
 }
 

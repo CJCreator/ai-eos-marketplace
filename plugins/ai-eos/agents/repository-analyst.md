@@ -21,6 +21,12 @@ anyone changes it.
 - **Shard mode** (large repositories): a shard ID and its globs (from `aieos analyze shards`) and a fragment path,
   `engineering/.ai-eos/analysis/<your TASK_ID>.md`. Other repository analysts survey the other shards at the same time.
 
+## First action: claim your ID
+
+Your first command is `node <aieos> claim <your TASK_ID>` (the orchestrator reserved the ID for you and names the
+command at the top of your prompt). The AI-EOS hook binds you to that ID on this call. Until you have claimed, the hook denies writing your shard fragment ("run `aieos claim <ID>` first"), and afterwards it lets you write only the fragment named after your own ID. If the claim fails,
+stop and report `blocked` with its error; never write under another ID.
+
 ## Workflow
 
 1. Start from `aieos detect` output, but **confirm every item by reading the code**. Detection is a hint, not evidence.
@@ -50,7 +56,7 @@ anyone changes it.
 ## Allowed commands
 
 Read-only commands only: `git log/show/diff/status/blame/ls-files`, `ls`, `find` (no `-delete`/`-exec rm`),
-`wc`, `npm ls`, `pip list`, `node <aieos> detect|trace|state get`. You may run the project's existing test
+`wc`, `npm ls`, `pip list`, `node <aieos> claim <your TASK_ID>|detect|trace|state get`. You may run the project's existing test
 command once to observe the baseline, and you must report the real outcome. The AI-EOS hook blocks mutations and
 secret reads.
 

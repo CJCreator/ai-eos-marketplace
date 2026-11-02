@@ -243,15 +243,18 @@ const archAnalyst = actorOf('ai-eos:architecture-analyst', 'a-arch');
 const planner = actorOf('ai-eos:task-planner', 'a-plan');
 const engineer = actorOf('ai-eos:backend-engineer', 'a-be');
 const main = actorOf(null, null);
+// Q3: each fragment writer is bound to its reserved ID (adhoc.json) by `aieos claim <ID>`.
+const bound = (id, actor) => ({ id, agent: actor.agent, agent_type: actor.agentType, agent_id: actor.agentId });
+const RESERVATIONS = [bound('REPO-004', repoAnalyst), bound('REQAN-001', reqAnalyst), bound('ARCHAN-001', archAnalyst), bound('PLANDR-002', planner)];
 
 function decide(rel, actor, extra = {}) {
   return writeDecision({
     rel, abs: `${ROOT}/${rel}`, actor, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'PLANNING',
-    planApprovalValid: false, locks: [], ...extra,
+    planApprovalValid: false, locks: [], reservations: RESERVATIONS, ...extra,
   }).decision;
 }
 
-test('PAR-18: an analyst writes only its own kind of fragment, a planner only its own draft', () => {
+test('PAR-18: an analyst writes only the fragment of the ID bound to it, a planner only its own draft', () => {
   assert.equal(planner.kind, 'aieos-readonly', 'task-planner is a read-only agent');
   assert.equal(decide('engineering/.ai-eos/analysis/REPO-004.md', repoAnalyst), null);
   assert.equal(decide('engineering/.ai-eos/analysis/REPO-004.md', repoAnalyst, { autoAllow: true }), 'allow');
@@ -275,9 +278,14 @@ test('PAR-18: an analyst writes only its own kind of fragment, a planner only it
     ['src/app.js', planner],
     ['engineering/.ai-eos/analysis/REPO-004.md', engineer],
     ['engineering/.ai-eos/drafts/PLANDR-002.json', engineer],
+    ['engineering/.ai-eos/analysis/REPO-005.md', repoAnalyst], // right kind, but not the ID bound to it
+    ['engineering/.ai-eos/drafts/PLANDR-003.json', planner],
   ]) {
     assert.equal(decide(rel, actor), 'deny', `${actor.agent} must not write ${rel}`);
   }
+  // Unbound (never claimed): denied with the claim instruction.
+  assert.equal(decide('engineering/.ai-eos/analysis/REPO-004.md', repoAnalyst, { reservations: [] }), 'deny');
+  assert.equal(decide('engineering/.ai-eos/drafts/PLANDR-002.json', actorOf('ai-eos:task-planner', 'other'), { autoAllow: true }), 'deny');
   assert.equal(decide('engineering/repo-analysis.md', repoAnalyst), null, 'the unsharded artifact stays writable');
   assert.equal(decide('engineering/notes/plan-group-1.md', planner), null, 'notes are writable by every agent');
 });
@@ -287,12 +295,13 @@ test('PAR-18: shell redirects into fragments follow the same rule; subagents may
   const ctx = (actor) => ({
     actor, config: structuredClone(DEFAULTS), aieosPath: AIEOS, root: ROOT, toolName: 'Bash', autoAllow: true,
     relToRoot: (abs) => (toPosix(abs).startsWith(`${ROOT}/`) ? toPosix(abs).slice(ROOT.length + 1) : null),
-    writeCheck: (rel) => writeDecision({ rel, abs: `${ROOT}/${rel}`, actor, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'PLANNING', planApprovalValid: false, locks: [] }),
+    writeCheck: (rel) => writeDecision({ rel, abs: `${ROOT}/${rel}`, actor, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'PLANNING', planApprovalValid: false, locks: [], reservations: [bound('PLANDR-001', planner)] }),
     currentBranch: () => 'feature/x',
   });
   const run = (cmd, actor) => evaluateCommand(cmd, ctx(actor)).decision;
   assert.equal(run('echo x > engineering/.ai-eos/drafts/PLANDR-001.json', repoAnalyst), 'deny');
   assert.notEqual(run('echo x > engineering/.ai-eos/drafts/PLANDR-001.json', planner), 'deny');
+  assert.equal(run('echo x > engineering/.ai-eos/drafts/PLANDR-002.json', planner), 'deny', 'not the bound ID');
   for (const actor of [repoAnalyst, planner]) {
     assert.equal(run(`node "${AIEOS}" analyze shards --json`, actor), 'allow', `${actor.agent}: shards is read-only`);
     assert.equal(run(`node "${AIEOS}" analyze merge`, actor), 'deny', `${actor.agent}: merge is orchestrator-only`);

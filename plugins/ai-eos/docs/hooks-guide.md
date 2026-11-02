@@ -8,13 +8,13 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 |---|---|---|---|---|
 | SessionStart | `startup\|resume\|clear\|compact\|fork` | session-start | Injects workflow status, approvals, ready/blocked tasks, last checkpoint, rules and the CLI path | no |
 | UserPromptExpansion | `^ai-eos:(plan\|release\|verify\|review)$` | prompt-expansion | Human-only actions typed by the developer: `plan approve`, `release approve`, `verify reopen REC-NNN <reason>`, `verify unblock <STATE> <reason>`, `review accept F-NNN <reason>` | no |
-| PreToolUse | `Bash\|PowerShell` | guard-bash | Command policy: catastrophic deny, secret exposure deny, engine-record tampering deny, deploy gating, P2 ask, read-only agents, `claim` binding | deny/ask |
+| PreToolUse | `Bash\|PowerShell` | guard-bash | Command policy: catastrophic deny, secret exposure deny, engine-record tampering deny, deploy gating, P2 ask, read-only agents, `claim` binding (task locks and, since 1.7, ad-hoc reservations) | deny/ask |
 | PreToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | guard-write | Secrets/.git/engine records deny; approval gate; claim + ownership; read-only confinement; P2 ask | deny/ask |
 | PreToolUse | `Read\|Grep` | guard-read | Secret files (`.env`, keys, credentials, tfstate…) deny | deny |
 | PostToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | post-write | Records touched files per agent; optional formatter on that file; JSON/JS/Python syntax check (exit 2 feedback) | feedback |
 | PostToolUse | `Bash\|PowerShell` | post-bash | Records files written through the shell (redirects, heredocs, `sed -i`, `cp`, `tee`) as touched by the acting agent and syntax-checks them | feedback |
 | SubagentStart | all (filters `ai-eos:*`) | subagent-start | Appends an `agent` event `{ action: "start", agent_type, agent_id }` for the concurrency report (since 1.6.0) | never |
-| SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture; appends an `agent` event `{ action: "stop", agent_type, agent_id, task_id }` | once |
+| SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture; releases the agent's ad-hoc reservation (1.7); appends an `agent` event `{ action: "stop", agent_type, agent_id, task_id }` | once |
 | Stop | all | stop | Blocks once if COMPLETED fails the gate or a mandatory FAIL has no recovery record | once |
 | PreCompact | `manual\|auto` | pre-compact | Writes a checkpoint and refreshes progress.md | never |
 | Notification | `permission_prompt` | notification | Logs each permission prompt to `engineering/.ai-eos/prompts.jsonl` for `aieos report timing` (Claude Code fires it only after a prompt has waited a few seconds, so quickly answered prompts are not counted) | never |

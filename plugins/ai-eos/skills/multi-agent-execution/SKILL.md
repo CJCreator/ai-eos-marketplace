@@ -34,14 +34,18 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
 4. Agents may run in the background; wait for completion notifications rather than polling. The SubagentStop hook
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
 5. As **each** agent finishes, without waiting for the others: read its report (`aieos task show <TASK>`),
-   **inspect the actual diff** of its files, run its validation checks with `aieos check run-many <CHK>... --if-stale`,
-   then `aieos task done <TASK>`. A task is verified only by `task done`; an agent's "completed" is a claim, not proof.
+   **inspect the actual diff** of its files, run its validation checks, then `aieos task done <TASK>`. A check with a
+   `scoped_command` runs only the task's test files: `aieos check run <CHK> --files <its test files>` (accepted when
+   the files cover every changed file of the task under the check's `paths`). The others run together:
+   `aieos check run-many <CHK>... --if-stale`. A task is verified only by `task done`; an agent's "completed" is a claim, not proof.
    A PASS taken while other tasks ran is accepted when nothing outside their ownership changed since.
 6. Refill: `aieos tasks dispatch --json` again and launch the new dispatches in one message.
 7. `FAIL (concurrent)`: the check ran while the listed tasks were editing. No recovery item, no attempt. Re-run it
    after they report. Any other FAIL: follow the `failure-recovery` skill. Blocked agents: read their blockers;
    resolve them with the developer or re-plan (a plan change requires re-approval).
-8. Every ~3 VERIFIED tasks, in one message: background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
+8. Every ~3 VERIFIED tasks: reserve each reviewer's ID (`aieos lock reserve REVIEW-NNN --agent code-reviewer`,
+   `aieos lock reserve SEC-NNN --agent security-engineer`), then in one message, each prompt starting with
+   "Run `aieos claim <ID>` first.": background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
    `aieos review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on `--kind security`, one slot
    each, skipping one whose lists are empty. After its findings are handled:
    `aieos review mark <TASK>... --kind code|security --reviewer REVIEW-NNN|SEC-NNN`.
@@ -52,7 +56,9 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
     `aieos lock release <TASK>`, re-dispatch once with a narrower packet; a second overrun → `BLOCKED` or a re-plan
     that splits the task. Still progressing → say so and keep it.
 11. Repeat until no tasks remain. Then `aieos integrate check`, `aieos state set INTEGRATING`, run every mandatory
-    check once on a quiet tree (no locks), and `aieos state set VERIFYING`.
+    check once on a quiet tree (no locks) with `aieos check run-many … --if-stale` (`aieos check affected
+    --since-pass` shows which ones the changes reach; the others reuse a path-fresh PASS; scoped runs are never
+    reused), and `aieos state set VERIFYING`.
 
 `verification: "wave"` or `scheduling: "waves"` in the config restores the 1.5.0 barrier: dispatch wave by wave and
 run step 5's checks only when `aieos lock list` is empty.
@@ -73,7 +79,8 @@ run step 5's checks only when `aieos lock list` is empty.
 ## Validation requirements
 
 - `aieos integrate check` reports no ownership violations or concurrent-edit conflicts.
-- Every task's validation checks have PASS evidence newer than its report (full tree, or `concurrent` scoped).
+- Every task's validation checks have PASS evidence newer than its report (full tree, `concurrent` scoped,
+  path-fresh for a check with `paths`, or a scoped `--files` run covering the task's matching files).
 - Every mandatory check passed on a quiet tree during integration.
 
 ## Failure handling

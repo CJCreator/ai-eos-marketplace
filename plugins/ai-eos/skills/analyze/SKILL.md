@@ -26,6 +26,11 @@ Arguments: `$ARGUMENTS`
    - From `READY`, `IN_PROGRESS`, `INTEGRATING`, `VERIFYING` or `RECOVERING`: re-analysis changes an approved plan.
      Confirm with the developer (AskUserQuestion) and check that `AIEOS lock list` shows no running tasks. Then
      `AIEOS state set AWAITING_APPROVAL --reason "re-analysis requested"` followed by `state set ANALYZING`.
+     If the request is a **different feature** to build while this one continues, offer a worktree instead (one of
+     the AskUserQuestion options): `AIEOS worktree new <name>` creates a sibling checkout on branch `ai-eos/<name>`
+     with its own workspace and prints its path; the developer opens a Claude Code session there
+     (`cd <path> && claude`) and runs `/ai-eos:analyze <request>` in it. Stop here in that case (see the developer
+     guide, Worktrees).
    - From `BLOCKED`/`FAILED`: stop. The developer types `/ai-eos:verify unblock ANALYZING <reason>`.
 4. `AIEOS detect`. It records stack hints and candidate checks in `repo-analysis.md`.
 
@@ -38,6 +43,13 @@ Arguments: `$ARGUMENTS`
 ## 3. Dispatch analysts
 
 Ad-hoc task IDs use reserved prefixes; NNN is the next number not present in `engineering/.ai-eos/reports/`.
+Every analyst is **bound** to its ID: before the dispatch message, reserve each ID with
+`AIEOS lock reserve <ID> --agent <type>` (one call per agent, for example
+`AIEOS lock reserve REPO-004 --agent repository-analyst`), and start each agent's prompt with
+"Run `aieos claim <ID>` first." (the AIEOS path spelled out). The hook binds the agent to its reservation on that
+call; an analyst may then write only its own fragment, and an unbound one is denied ("run `aieos claim <ID>` first").
+A reservation is not a file lock and takes no parallel slot; it is released when the agent stops. A refused
+reservation (the ID is already reserved) means another agent holds it: take the next number.
 
 1. `AIEOS config models --json` → `agents.<name>` is the `model` for each analyst below (omit it when `inherit`).
 2. **Fan-out plan** (skip what the flags exclude):
@@ -47,7 +59,8 @@ Ad-hoc task IDs use reserved prefixes; NNN is the next number not present in `en
      analyst refreshes that survey (changed modules and files, plus the areas this request touches); no shards.
    - **Sources.** Several requirement source files → one requirement analyst per source, each with a reserved REQ
      ID range above the highest existing ID (`REQ-100…199`, `REQ-200…299`, …). One source → one analyst.
-3. Launch **in one message** (all run in parallel). Task IDs are consecutive and follow shard and source order
+3. Reserve every task ID below (`AIEOS lock reserve <ID> --agent <type>`, one call each), then launch **in one
+   message** (all run in parallel). Task IDs are consecutive and follow shard and source order
    (S1 → `REPO-004`, S2 → `REPO-005`, …): the merge orders fragments by task ID.
    - Unless `--repo-only`: `ai-eos:requirement-analyst` (task `REQAN-NNN`) with the source text or path, the
      instruction to preserve existing REQ IDs and to write new requirements with `Status | proposed`, and "write

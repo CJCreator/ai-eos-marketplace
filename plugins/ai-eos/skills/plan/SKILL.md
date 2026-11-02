@@ -42,15 +42,20 @@ Run `AIEOS approval status` and `AIEOS state get`; report; stop.
    developer to confirm deferring the others, then set their `Status` to `deferred` in `requirements.md`.
 4. Load the **engineering-planning** and **test-strategy** skills (Skill tool: `ai-eos:engineering-planning`,
    `ai-eos:test-strategy`) and follow them: decomposition, ownership, dependencies, task-scoped validation or waivers,
-   project-wide checks (`AIEOS check add`), baselines. Decide the test strategy (levels, mandatory categories,
+   project-wide checks (`AIEOS check add`), baselines, and the impact scope of every check (`paths`, plus
+   `scoped_command` where the test runner takes file arguments) so unaffected checks are not re-run. Decide the test strategy (levels, mandatory categories,
    task-scoped commands) before any fan-out, so every planner gets the same one.
 5. Write the plan:
    - **Small plan** (about 6 active requirements or fewer, one or two modules): write
      `engineering/.ai-eos/tasks.json` yourself.
    - **Larger plan:** fan out per **engineering-planning** step 2. Group the requirements by module or ownership area
-     from the survey (3–6 requirements per group, at most `max_parallel_agents` groups). In **one message** dispatch
-     one `ai-eos:task-planner` per group (`PLANDR-NNN`, consecutive; `model` from `AIEOS config models --json`,
-     `agents.task-planner`, omitted when `inherit`), each with its group's REQ IDs, a task-ID range (`BE-100…199`,
+     from the survey (3–6 requirements per group, at most `max_parallel_agents` groups). Reserve each planner's ID
+     first, one call each: `AIEOS lock reserve PLANDR-NNN --agent task-planner` (NNN consecutive, the next numbers
+     not present in `engineering/.ai-eos/reports/`; a refused reservation means the ID is taken: use the next). Then
+     in **one message** dispatch one `ai-eos:task-planner` per group (`model` from `AIEOS config models --json`,
+     `agents.task-planner`, omitted when `inherit`), each prompt starting with "Run `aieos claim PLANDR-NNN` first."
+     (the hook binds the planner to its reservation; it may then write only its own draft, and an unbound planner is
+     denied), each with its group's REQ IDs, a task-ID range (`BE-100…199`,
      `FE-100…199`, `QA-100…199` for group 1, `…200…` for group 2, …), the other groups' names, REQ IDs and ranges,
      and the registered checks. Meanwhile register the project-wide checks and run the baselines yourself. When all
      have reported: `AIEOS plan merge` merges every `engineering/.ai-eos/drafts/*.json` into `tasks.json` (tasks

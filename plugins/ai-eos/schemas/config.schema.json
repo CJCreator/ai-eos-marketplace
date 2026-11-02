@@ -20,6 +20,12 @@
       "description": "rolling (default): verify each task as it reports; evidence taken while other tasks run is scoped to exclude their ownership, and a FAIL taken then opens no recovery. wave: 1.5.0 behaviour, verify on a quiet tree only.",
       "enum": ["rolling", "wave"]
     },
+    "impact": {
+      "description": "Impact-based checks. enabled (default true): a check that declares `paths` keeps its PASS fresh while the files under those paths are unchanged, and scoped runs (`check run --files`) count for `task done`. false: strict full-tree freshness everywhere.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean" } }
+    },
     "models": {
       "description": "Model routing for agent dispatches. Values: haiku, sonnet, opus, fable, inherit (session model) or a full model ID.",
       "type": "object",
@@ -159,7 +165,15 @@
         "requirement_ids": { "type": "array", "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" } },
         "mandatory": { "type": "boolean" },
         "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
-        "serial": { "description": "Run this check alone in `check run-many` (it writes shared outputs such as a build directory).", "type": "boolean" }
+        "serial": { "description": "Run this check alone in `check run-many` (it writes shared outputs such as a build directory).", "type": "boolean" },
+        "paths": {
+          "description": "Ownership-style (root-anchored) globs of the code this check covers. Its PASS stays fresh while files under them are unchanged (impact.enabled), and `check affected` lists it only when a changed file matches.",
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "scoped_command": {
+          "description": "Command that runs only the given files: `{files}` is replaced by the quoted paths of `aieos check run <CHK> --files a,b`.",
+          "type": "string", "minLength": 1, "pattern": "\\{files\\}"
+        }
       }
     }
   }

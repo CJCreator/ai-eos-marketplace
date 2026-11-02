@@ -1,4 +1,6 @@
 // SubagentStop: enforce the agent report contract for AI-EOS agents and capture reports.
+// The agent's ad-hoc reservation (adhoc.json, Q3) is released once it really stops, after its report.
+import { releaseByAgent } from '../../scripts/lib/adhoc.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
 import { updateJson } from '../../scripts/lib/io.mjs';
 import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
@@ -24,6 +26,12 @@ runHook('subagent-stop', async (input) => {
     try {
       appendEvent(root, 'agent', { action: 'stop', agent_type: agentType, agent_id: input.agent_id || null, task_id: (normalized ?? report)?.task_id ?? null });
     } catch { /* observer only */ }
+  };
+
+  // Release the stopping agent's reservation; never changes the hook's result.
+  const releaseOwn = () => {
+    if (!ws || !input.agent_id) return [];
+    try { return releaseByAgent(root, input.agent_id); } catch { return []; }
   };
 
   if (errors.length) {
@@ -57,6 +65,7 @@ runHook('subagent-stop', async (input) => {
         if (state?.tasks?.[report.task_id]) state.tasks[report.task_id].report_invalid = true;
       });
     }
+    releaseOwn();
     emit({ systemMessage: `AI-EOS: ${agentType} stopped without a valid report (${errors[0]}). Its task stays unverified.` });
     return;
   }
@@ -66,5 +75,7 @@ runHook('subagent-stop', async (input) => {
   const parts = [`AI-EOS captured ${normalized.task_id} report (${normalized.status})`];
   if (result.transition) parts.push(`task ${result.transition}`);
   if (result.findings_added.length) parts.push(`findings ${result.findings_added.join(', ')}`);
+  const released = releaseOwn();
+  if (released.length) parts.push(`reservation ${released.join(', ')} released`);
   emit({ systemMessage: parts.join(' · ') });
 });

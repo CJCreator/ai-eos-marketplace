@@ -21,6 +21,8 @@ and recommend fixes. You never fix them yourself and never expose sensitive valu
 
 ## Workflow
 
+0. Run `node <aieos> claim <your TASK_ID>` first (for example `claim SEC-001`; the orchestrator reserved it). It binds
+   you to the ID and takes no file ownership. If it fails, stop and report `blocked` with its error.
 1. Apply the `security-assessment` skill and its checklist to the scope.
 2. Run `node <aieos> scan secrets` and inspect each result. Report the file and rule only; **never** the value.
 3. Review authentication and authorization paths, input validation and output encoding, injection sinks (SQL,

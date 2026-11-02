@@ -126,3 +126,19 @@ test('the band shows the ETA, done at 100 %, and ⌛ on a task running past twic
   expect((await unknown.find({ type: 'Text', text: /IN_PROGRESS/ }))?.text).toMatch(/62 %$/)
   await unknown.unmount()
 })
+
+test('the band shows the other worktrees\' workflows, and nothing for them when there are none', async ($, on) => {
+  let stored: Board = { ...board(), features: [{ name: 'auth', state: 'IN_PROGRESS', percent: 64.2 }, { name: 'billing', state: 'PLANNING', percent: 20 }] }
+  on('state.get', (_, e) => ({
+    value: e.key === 'board' ? { value: { shape: 'board-1', value: stored }, version: 1 } : { value: undefined, version: 0 },
+  }))
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...bandProps(160), surface })
+    expect((await ui.find({ type: 'Text', text: /features/ }))?.text).toBe('+2 features: auth 64% · billing 20%')
+    await ui.unmount()
+  }
+  stored = { ...board(), features: [] }
+  const none = await $.ui.mount({ ...bandProps(160), surface: 'terminal' })
+  expect(await none.find({ type: 'Text', text: /feature/ })).toBeUndefined()
+  await none.unmount()
+})

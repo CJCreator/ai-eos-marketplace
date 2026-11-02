@@ -38,6 +38,9 @@ record of the finished workflow (plan, evidence, logs, reports, approvals, state
 `architecture.md`, `risks.md`, `decisions.md` and the config with its checks. To change the finished feature instead,
 `/ai-eos:plan` re-plans the same workflow. `aieos archive --force --reason "<why>"` closes an unfinished one.
 
+To build a second feature **while** the first is still running, do not re-analyze: open it in its own git worktree
+(`aieos worktree new <name>`, see [Worktrees](#worktrees-17)). Each worktree runs its own workflow.
+
 `/ai-eos:status` shows where everything stands at any time; `aieos report timing` shows where the time went
 (`--tokens` adds tokens and cost); `aieos guard explain <command>` explains a permission decision. While a run is on,
 the live view (pane and band, `/ai-eos-live`) shows the same without a command.
@@ -49,6 +52,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
+| Added in 1.7 | `check affected [--task T \| --files a,b \| --since-pass] [--json]` · `check run <CHK> --files a,b` (scoped run) · `worktree new <name> [--base <ref>] [--json]` · `worktree list [--json]` · `worktree remove <name> [--force]` · `lock reserve <ID> --agent <type>` (ad-hoc reservation; `claim <ID>` binds it) |
 | Added in 1.6 | `analyze shards [--max N] [--json]` · `analyze merge [--kind survey\|requirements] [--json]` · `plan merge [--json]`; `report timing` adds Concurrency per stage; `review [pending] [--kind code\|security] [--json]` · `review mark <TASK...> [--kind code\|security] [--reviewer REVIEW-NNN]` (orchestrator only) · `review status [--kind …]`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`, `overdue`, `estimate_ms`; `plan check` reports parallelism and the estimate; `lock list` marks `OVERDUE` |
 | Added in 1.1–1.5 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing [--tokens]`, `archive`, `guard explain`, `lock release --stale`, `plan amend`, `events [tail\|list]` |
 | Workspace | `init` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
@@ -104,7 +108,8 @@ matches, or when the scoped one matches the current tree with the same files exc
 evidence `concurrent`. The "predates the agent's report" rule is unchanged. A FAIL with concurrent tasks may be
 caused by their half-finished work: it is marked `concurrent: true`, prints `FAIL (concurrent)` in `check run-many`,
 opens no recovery item and counts no attempt ("FAIL while T1, T2 were running: re-run after they report"). It still
-counts as not ok. `--if-stale` reuse and `gate --complete` stay strict (full fingerprint), and integration runs every
+counts as not ok. `--if-stale` reuse and `gate --complete` never accept the scoped fingerprint (they need the full one, or since 1.7 a
+path-fresh PASS for a check with `paths`), and integration runs every
 mandatory check with no lock held, so a regression between tasks cannot slip through.
 
 **Incremental review.** Two kinds, `--kind code` (default) and `--kind security`, tracked separately.
@@ -160,6 +165,114 @@ each `serial` stage and how to widen it.
 **Recovery in parallel.** Failures owned by different tasks with disjoint ownership are corrected at once (one
 recovery item each, one dispatch message); several failures of one task share one correction dispatch.
 
+## Impact-based checks (1.7)
+
+A change to one module should not re-run every suite. Two optional fields on a catalog entry (config `checks[]` and
+task `validation[]`) say what a check covers and how to run part of it:
+
+```json
+{ "check_id": "CHK-SERVER-UNIT", "command": "npx vitest run tests/server", "category": "unit",
+  "paths": ["src/server/**", "tests/server/**"], "scoped_command": "npx vitest run {files}" }
+```
+
+- **`paths`**: ownership-style globs of the code and tests the check covers. Its evidence then also records
+  `paths_fingerprint`, the tree fingerprint restricted to those globs. A PASS stays valid for `--if-stale` reuse,
+  `task done` and `gate --complete` when either the full fingerprint or the `paths_fingerprint` still matches
+  (**path-fresh**). A check without `paths` keeps the strict full-tree rule: any change makes it stale.
+- **`scoped_command`**: a command with a `{files}` placeholder that runs only the given test files.
+  `aieos check run <CHK> --files a,b` substitutes the files (shell-quoted) and records `scope: { files }` in the
+  evidence; it is refused when the check has no `scoped_command`. `task done` accepts a scoped PASS when the files
+  cover every changed file of the task that matches the check's `paths`. **Scoped evidence is never reused** by
+  `--if-stale` and never satisfies `gate --complete`: integration and verification run the full commands.
+- **`aieos check affected [--task T | --files a,b | --since-pass] [--json]`** lists the catalog checks whose `paths`
+  meet the changed files, plus every check without `paths` (always affected). `--task` takes a task's changed files,
+  `--since-pass` each check's changes since its last PASS. JSON:
+  `{ affected: [id], unaffected: [{ check_id, reusable_evidence }], changed_files }`.
+- Rolling verification (`concurrent_tasks`, `scoped_fingerprint`) works on top of this unchanged.
+
+| Key | Default | Effect |
+|---|---|---|
+| `impact.enabled` | `true` | `false` restores strict full-tree freshness everywhere (`paths` are then ignored for reuse and the gate) |
+
+**How the workflow uses it.** Planning declares `paths` for every check, and `scoped_command` where the runner takes
+file arguments (engineering-planning, test-strategy). During a run each task is verified with
+`check run <CHK> --files <its test files>` when a scoped command exists, otherwise with `check run-many … --if-stale`.
+Integration and `/ai-eos:verify` run `check affected --since-pass` to see what must re-run, then
+`check run-many … --if-stale`, which re-runs the affected checks with their full command and reuses path-fresh PASSes.
+
+**Getting `paths` right.** Too narrow, and a PASS is reused after a change it should have caught; include every source
+file the tests import, shared helpers and fixtures. Too broad only costs time. A build or whole-repo lint has no
+`paths`. When in doubt, `check affected --files <file>` shows which checks a change to that file re-runs.
+
+## Worktrees (1.7)
+
+One workflow runs per checkout. To build several features at once (a team, or one developer with two features),
+give each its own git worktree with its own `engineering/` workflow:
+
+1. From the main checkout: `aieos worktree new <name> [--base <ref>]`. It runs
+   `git worktree add <parent>/<repo>-aieos-<name> -b ai-eos/<name> <base>` (default base: the current `HEAD`), runs
+   `aieos init` there, copies the shared committed inputs (config with its checks, requirements, repository analysis,
+   architecture, risks) when the base does not carry them, registers the worktree in the main checkout's
+   `engineering/.ai-eos/worktrees.json` (git-ignored) and prints the path and the command to start a session there.
+2. Open a Claude Code session in the printed path (`cd <path> && claude`) and run the normal workflow there:
+   `/ai-eos:analyze <request>`, `/ai-eos:plan`, `/ai-eos:plan approve`, `/ai-eos:ship`. Approvals, locks, evidence and
+   agents belong to that worktree alone.
+3. `aieos worktree list [--json]` from the main checkout shows every registered worktree: branch, workflow state,
+   progress percent, `eta_ms` and path. It reads each worktree's `state.json` read-only and marks a vanished one
+   `missing`. While a run is on, the live view band adds the others, for example `+2 features: auth 64% · billing 20%`.
+4. When the feature is `COMPLETED`, merge its branch `ai-eos/<name>` the way your team merges (pull request or
+   `git merge`).
+5. `aieos worktree remove <name> [--force]` from the main checkout. It refuses unless that workflow is `COMPLETED`
+   and archived or its branch is merged; `--force` overrides. It runs `git worktree remove`, never deletes the branch,
+   and unregisters the worktree.
+
+**Isolation.** A session works only inside its own checkout: a path inside a sibling worktree is outside the project
+root, so the guards deny edits there. Check commands, evidence and fingerprints are per worktree.
+
+### Merging feature branches back
+
+Each worktree runs one workflow of its own (`WF-<date>-<name>-…`). The end of a feature is
+**archive → commit → merge → remove**:
+
+1. In the worktree, `aieos archive` (after `COMPLETED`) moves the workflow's records to
+   `engineering/archive/<workflow_id>/`, a directory unique to that workflow, then restores `engineering/.ai-eos/**`
+   and the workflow Markdown (`progress.md`, `checks.md`, …) to the base commit's content. The branch's net change
+   to the live workspace is therefore zero: evidence, findings and recovery records (`EV-0001`, `F-001`, `REC-001`)
+   travel only inside the archive folder, so two features never collide even though their IDs repeat.
+2. Commit, and merge `ai-eos/<name>` as you merge any branch.
+3. From the main checkout, `aieos worktree remove <name>`. It refuses a workflow that was neither archived as
+   COMPLETED nor merged (`--force` overrides); it never deletes the branch.
+
+Still merged by hand (also listed under `manual_merge` in `aieos worktree list --json`):
+
+- `requirements.md`: sections both features added and REQ IDs that collide; status rows only when adjacent.
+- New content both features added to `repo-analysis.md`, `architecture.md`, `risks.md` or `decisions.md`: take both
+  sides, keeping each `RISK-`/`REQ-` ID once.
+- `ai-eos.config.json` when the features registered different checks (an identical check merges cleanly).
+- Code both features changed.
+- A branch merged **without** archiving conflicts on the whole workspace; archive first.
+
+## Ad-hoc reservations (1.7)
+
+Analysts, planners and reviewers take no file-ownership lock, but they still write under an ID: a repository analyst
+its fragment `analysis/REPO-NNN.md`, a task planner its draft `drafts/PLANDR-NNN.json`. Each such agent is bound to
+its ID the way implementation agents are bound to their locks:
+
+1. Before the dispatch message, the orchestrator reserves every ID, one call each:
+   `aieos lock reserve <ID> --agent <type>`, for example `aieos lock reserve REPO-004 --agent repository-analyst`.
+   IDs are `REPO-`, `REQAN-`, `ARCHAN-`, `PLANDR-`, `REVIEW-`, `SEC-`, `ARCHREV-` or `QAREV-` followed by NNN, and
+   each prefix belongs to one agent type. The record goes to `engineering/.ai-eos/adhoc.json`. A reservation is not a
+   file lock and takes no parallel slot; reserving an ID twice is refused.
+2. Each agent's prompt starts with "Run `aieos claim <ID>` first." The PreToolUse hook binds the agent's `agent_id`
+   to the reservation on that call.
+3. Policy: an analyst may write `analysis/<ID>.md` and a planner `drafts/<ID>.json` only for the ID bound to its own
+   `agent_id`. An unbound agent is denied with "run `aieos claim <ID>` first", so a second analyst cannot overwrite
+   the first one's fragment.
+4. The reservation is released when the agent stops (SubagentStop) and cleared by `aieos archive`.
+
+`tasks dispatch` is unchanged: implementation tasks still get locks. `/ai-eos:analyze`, `/ai-eos:plan`,
+`/ai-eos:review`, `/ai-eos:verify`, `/ai-eos:run` and `/ai-eos:ship` reserve their ad-hoc IDs before each dispatch.
+
 ## Writing good requirements and plans
 
 - Requirement headings must be `## REQ-NNN — Title` with the field table. The engine parses them.
@@ -168,6 +281,8 @@ recovery item each, one dispatch message); several failures of one task share on
 - Plan for width: never give two tasks `src/**`, split XL tasks on the critical path, depend only on real needs, and
   fix every pair `plan check` reports as serialized.
 - Validation commands must be the project's real commands; the same `check_id` must mean the same command everywhere.
+- Give every check `paths`, and a `scoped_command` when its runner takes test files, so a change re-runs only what it
+  can affect (see [Impact-based checks](#impact-based-checks-17)).
 
 ## CI usage
 
@@ -223,6 +338,7 @@ written by `scripts/lib/events.mjs` under the workspace lock, never throws, rota
 | `archive` | `workflow_id, archive_dir, final_state` |
 | `review` | `task_ids, reviewer, kind` (an incremental review recorded by `review mark`) |
 | `agent` | `action: start \| stop, agent_type, agent_id`, plus `task_id` on stop (SubagentStart/SubagentStop hooks; feeds the concurrency table) |
+| `reservation` | `id, action: reserved \| bound \| released, agent_type, agent_id` (an ad-hoc reservation, since 1.7) |
 | `usage` | `scope: workflow \| agent \| task \| phase, id, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd, model` |
 
 `aieos events tail` prints the last events; `aieos events list --type check --json` filters. The same log feeds

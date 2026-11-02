@@ -1,6 +1,6 @@
 # AI-EOS 1.7.0: impact-based checks, parallel features in worktrees, bound ad-hoc agents
 
-Status: IN PROGRESS. Built on 1.6.0 (`engineering/parallel-plan.md`), on the same branch.
+Status: IMPLEMENTED (engine, skills, docs, live view; full suite green). Not yet exercised on a live run. Built on 1.6.0 (`engineering/parallel-plan.md`), on the same branch.
 
 ## Q1 Impact-based checks (run only what a change can affect)
 

@@ -29,6 +29,13 @@ stage and flags a `serial` one. `scheduling: "waves"` and
 `verification: "wave"` in `engineering/ai-eos.config.json` restore the 1.5 behaviour. Details:
 [plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#parallel-execution-16).
 
+Since 1.7.0 checks are impact-based: a check that declares `paths` keeps its PASS while nothing under them changes,
+so a change re-runs only what it can affect (`aieos check affected`), and a task can be verified on its own test
+files through a check's `scoped_command`. Several features run at once in git worktrees (`aieos worktree new|list|remove`,
+one workflow each), and analysts, planners and reviewers are bound to reserved IDs (`aieos lock reserve`, then
+`aieos claim`), so parallel agents cannot overwrite each other's fragments. Details:
+[plugins/ai-eos/docs/developer-guide.md](plugins/ai-eos/docs/developer-guide.md#impact-based-checks-17).
+
 ## Live view
 
 While a workflow runs, the plugin draws a pane beside the transcript and a band above the prompt inside Claude Code,

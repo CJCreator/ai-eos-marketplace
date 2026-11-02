@@ -31,13 +31,16 @@ Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and fo
    `dispatches[]` with `subagent_type`, `description`, `model` and `packet`. Launch them all **in one message** (Agent
    tool, `model` unless `inherit`, prompt = the packet verbatim). If the Agent tool reports an error or abort for a
    task, `AIEOS lock release <TASK>` at once and re-dispatch it once.
-2. **Rolling, no wave barrier.** As **each** agent finishes: review its report and diff,
-   `AIEOS check run-many <its CHK IDs> --if-stale`, `AIEOS task done <TASK>`, then `AIEOS tasks dispatch --json`
+2. **Rolling, no wave barrier.** As **each** agent finishes: review its report and diff, verify it (a check with a
+   `scoped_command`: `AIEOS check run <CHK> --files <the task's test files>`; the others in one
+   `AIEOS check run-many <CHK IDs> --if-stale`), `AIEOS task done <TASK>`, then `AIEOS tasks dispatch --json`
    again and launch the new dispatches in one message to refill the free slots. `FAIL (concurrent)` opens no
    recovery: re-run it after the listed tasks report. Real failures follow **failure-recovery**
    (`ai-eos:failure-recovery`). With `verification: "wave"` or `scheduling: "waves"` in the config, verify only when
    `AIEOS lock list` is empty (the 1.5.0 barrier).
-   Every ~3 VERIFIED tasks, unless `--no-review`: in one message, background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
+   Every ~3 VERIFIED tasks, unless `--no-review`: reserve the reviewers' IDs (`AIEOS lock reserve REVIEW-NNN --agent
+   code-reviewer`, `AIEOS lock reserve SEC-NNN --agent security-engineer`, one call each; each prompt starts with
+   "Run `aieos claim <ID>` first."), then in one message, background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
    `AIEOS review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on
    `AIEOS review pending --kind security --json`, `model` from `AIEOS config models --review --json`; skip one whose
    lists are empty. Each takes one agent slot: dispatch that many tasks fewer (`--max`) while they run. Handle their
@@ -53,12 +56,15 @@ Reviewers write no code, so they never change what the checks test. Do not wait 
 1. Unless `--no-review`, scope the reviewers: `ai-eos:code-reviewer` gets `AIEOS review pending --kind code --json`,
    `ai-eos:security-engineer` `AIEOS review pending --kind security --json` (each plus unowned changed files);
    `AIEOS config models --review --json` → `review_models`.
-2. In **one message**, in the background: `ai-eos:code-reviewer` (`REVIEW-NNN`) and `ai-eos:security-engineer`
-   (`SEC-NNN`), each skipped when its scope is empty; add `ai-eos:architecture-analyst` (`ARCHREV-NNN`) when the change
+2. Reserve each reviewer's ID first (`AIEOS lock reserve <ID> --agent <type>`, one call each), then in **one
+   message**, in the background, each prompt starting with "Run `aieos claim <ID>` first.":
+   `ai-eos:code-reviewer` (`REVIEW-NNN`) and `ai-eos:security-engineer` (`SEC-NNN`), each skipped when its scope is
+   empty; add `ai-eos:architecture-analyst` (`ARCHREV-NNN`) when the change
    adds modules, public APIs, schemas or cross-module dependencies. Pass each its `review_models` entry as `model`.
 3. **While they review**, on the quiet tree (no task locks; reviewers hold none): load **quality-assurance**
    (`ai-eos:quality-assurance`) and run every mandatory check plus every task check in one call,
-   `AIEOS check run-many <CHK>... --if-stale`; record genuinely inapplicable mandatory categories with a reason;
+   `AIEOS check run-many <CHK>... --if-stale` (`AIEOS check affected --since-pass` shows which ones the changes reach;
+   the others reuse their path-fresh PASS; scoped runs are never reused); record genuinely inapplicable mandatory categories with a reason;
    `state set VERIFYING`. Start real failures on **failure-recovery** (`ai-eos:failure-recovery`) at once; they do not
    wait for the reviewers.
 4. As the reviewers report: `AIEOS finding list`; confirm every blocker/major against the code. Resolve non-blocker
@@ -71,7 +77,7 @@ Reviewers write no code, so they never change what the checks test. Do not wait 
 ## 3. Verify (as /ai-eos:verify)
 
 After the last correction, `AIEOS check run-many <every mandatory and task CHK>... --if-stale` re-runs exactly what the
-corrections made stale and reuses the rest. Failures → **failure-recovery**. A correction after the reviewers marked
+corrections made stale (a check with `paths` only when a correction touched them) and reuses the rest. Failures → **failure-recovery**. A correction after the reviewers marked
 their tasks re-lists them in `review pending`: review that delta (section 2 steps 1–2, smaller scope) before the gate. Then
 `AIEOS gate --complete`, `AIEOS trace`, `AIEOS completion-report`.
 
@@ -111,7 +117,9 @@ A second overrun → `AIEOS task set <TASK> BLOCKED --reason …`, or a re-plan 
    ownership overlaps, reviews waiting for checks) and how to widen it next time (shards, planner fan-out, narrower
    ownership, splitting critical-path tasks, a higher `max_parallel_agents`).
 4. Next: `/ai-eos:release <version>` when you want to ship it, or `/ai-eos:analyze <next request>` for the next
-   feature (it archives this workflow first). This command never releases or deploys.
+   feature (it archives this workflow first). This command never releases or deploys. In a feature worktree
+   (`AIEOS worktree list` in the main checkout lists it), the developer merges its branch back and then removes it
+   from the main checkout with `AIEOS worktree remove <name>` (see the developer guide, Worktrees).
 
 ## Never
 

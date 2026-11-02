@@ -30,7 +30,12 @@ acceptance, or refused it. Run `AIEOS finding list`, report the finding's status
 
 ## 2. Dispatch reviewers (read-only, in one message)
 
-Task IDs use reserved prefixes; NNN is the next number not present in `engineering/.ai-eos/reports/`.
+Task IDs use reserved prefixes; NNN is the next number not present in `engineering/.ai-eos/reports/`. Reserve each
+reviewer's ID before the dispatch message, one call each: `AIEOS lock reserve REVIEW-NNN --agent code-reviewer`,
+`AIEOS lock reserve SEC-NNN --agent security-engineer`, `AIEOS lock reserve ARCHREV-NNN --agent architecture-analyst`
+(a refused reservation means the ID is taken: use the next number). Start each reviewer's prompt with
+"Run `aieos claim <ID>` first." (AIEOS path spelled out), so the hook binds it to its reservation. Reservations take
+no parallel slot and are released when the agent stops.
 
 - `ai-eos:code-reviewer` (`REVIEW-NNN`): changed files (or the `review pending --kind code` list), base, related tasks with
   acceptance criteria and report summaries.
@@ -64,7 +69,9 @@ For each confirmed blocker/major inside an existing task's ownership:
 2. `AIEOS lock acquire <TASK>` and `AIEOS task packet <TASK>`.
 3. Append a **Correction** section to the packet: finding ID, location, failing scenario, recommendation.
    Dispatch the task's agent with it, with `model` from `AIEOS task packet <TASK> --json`.
-4. After the agent reports: `AIEOS check run-many <the task's CHK IDs>`, then `AIEOS task done <TASK>`.
+4. After the agent reports: verify it as `/ai-eos:run` does (a check with a `scoped_command`:
+   `AIEOS check run <CHK> --files <the task's test files>`; otherwise `AIEOS check run-many <the task's CHK IDs>
+   --if-stale`), then `AIEOS task done <TASK>`.
 5. `AIEOS finding resolve F-NNN --note "<what changed>" --evidence EV-NNNN`, citing the PASS evidence of that run.
 
 Corrections owned by different tasks with disjoint ownership run in parallel: lock each, dispatch them in one message,

@@ -23,3 +23,16 @@
 
 A regression test reproduces the reported failure first (it fails on the old code), then passes after the fix.
 Name it after the defect or requirement (`test_bulk_discount_at_threshold_REQ_001`).
+
+## Scoped commands (`scoped_command`, `{files}` = the task's test files)
+
+| Runner | `scoped_command` | Notes |
+|---|---|---|
+| node:test | `node --test {files}` | |
+| Vitest | `npx vitest run {files}` | |
+| Jest | `npx jest {files}` | Pass test files, not source files (`--findRelatedTests` would widen the run) |
+| Mocha | `npx mocha {files}` | |
+| pytest | `python -m pytest {files}` | Test files or `file::test` node IDs |
+| PHPUnit | `vendor/bin/phpunit {files}` | Versions before 10 take a single path: leave the check unscoped there |
+| Flutter | `flutter test {files}` | |
+| Go, Java (Maven/Gradle), .NET, compiled C/C++ | none | Selection is by package, class or filter, not by file: declare `paths` only |

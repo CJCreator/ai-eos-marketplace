@@ -48,6 +48,19 @@
       "description": "Ownership globs left out of scoped_fingerprint.",
       "type": "array", "items": { "type": "string" }
     },
+    "paths": {
+      "description": "The check's declared paths (sorted) when the run started; a changed declaration invalidates paths_fingerprint.",
+      "type": "array", "items": { "type": "string" }
+    },
+    "paths_fingerprint": {
+      "description": "Content fingerprint of only the files matching `paths` (impact-based freshness).",
+      "type": "string"
+    },
+    "scope": {
+      "description": "A scoped run (`check run --files`): the files substituted into scoped_command. Counts only for `task done`.",
+      "type": "object", "required": ["files"], "additionalProperties": false,
+      "properties": { "files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } }
+    },
     "concurrent": {
       "description": "A non-PASS taken while other tasks were running: re-run after they report; never a recovery attempt.",
       "type": "boolean"

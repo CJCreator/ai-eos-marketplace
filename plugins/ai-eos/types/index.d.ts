@@ -109,6 +109,15 @@ export type Board = {
   review?: { events: number; reviewer: string | null; at: number | null; security_events?: number }
   /** Background reviewer subagents running that are not bound to a task. */
   reviewers_running?: number
+  /** Other features' workflows (`aieos worktree`), read from the main checkout's registry; absent or empty when none. */
+  features?: FeatureRow[]
+}
+
+/** Another worktree's workflow, as the band shows it (`auth 64%`). */
+export type FeatureRow = {
+  name: string           // the worktree name, or `main` for the main checkout seen from a worktree
+  state: string | null   // its workflow state
+  percent: number        // 0..100
 }
 
 export type Milestone = {

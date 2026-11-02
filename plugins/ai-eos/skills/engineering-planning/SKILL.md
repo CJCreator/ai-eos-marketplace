@@ -51,11 +51,19 @@ parallel without touching the same files, each with objective validation.
    with real project commands. Mark a check that writes shared outputs (a build into `dist/`, code generation) with
    `"serial": true` so `check run-many` never runs it alongside the others. Prefer **task-scoped commands** (e.g. `node --test test/api-health.test.js`) with
    distinct check IDs, so one task's check does not run another task's half-finished work. The same `check_id`
-   must use the same command everywhere. Acceptance criteria that cannot be automated go in
+   must use the same command everywhere. **Impact scope:** give every check `paths`, root-anchored globs of the
+   code and tests it covers (`["src/server/**", "tests/server/**"]`), so a change elsewhere reuses its PASS instead
+   of re-running it; and, when the runner takes test files as arguments, a `scoped_command` with a `{files}`
+   placeholder (`npx vitest run {files}`, `python -m pytest {files}`, `node --test {files}`), so the task is verified
+   on its own test files. A check that covers everything (a build, a whole-repo lint) gets no `paths`: it is always
+   affected. Paths too narrow make a stale PASS look fresh, so include every source file the tests import.
+   Acceptance criteria that cannot be automated go in
    `validation_waiver` (≥ 10 characters describing the manual verification), never into `validation`.
 7. **Project-wide gates.** For each mandatory category (`config.mandatory_categories`) that **applies**, register
    one real check: `aieos check add <ID> --name … --command … --category … --mandatory` (skip IDs already listed by
-   `aieos check list`). Also register `aieos check add CHK-SECRETS --name "secret scan" --command "aieos scan secrets
+   `aieos check list`), and set its `paths` and `scoped_command` in `checks[]` of `engineering/ai-eos.config.json`
+   where step 6 says they apply (a full-suite unit check usually has a scoped command; build and lint usually
+   neither). Also register `aieos check add CHK-SECRETS --name "secret scan" --command "aieos scan secrets
    --fail-on-findings" --category security --mandatory`. Do **not** register a check for a category that does not
    apply (e.g. typecheck for plain JavaScript), and never register placeholder commands such as `echo` or `true`.
    Note the category in plan.md's Test strategy; it is recorded as NOT APPLICABLE at verification.
@@ -96,6 +104,8 @@ parallel without touching the same files, each with objective validation.
 - `aieos plan check` exits 0: dependencies exist and are acyclic, requirements exist and are covered, ownership is
   present and non-overlapping within waves, and every task has validation or a waiver.
 - No ownership-overlap warning is left unexplained; the critical path has no XL task.
+- Every test check either declares `paths` (and `scoped_command` where the runner supports file arguments) or is
+  deliberately whole-repo; `aieos check affected --files <a file of the task>` lists the checks you expect.
 
 ## Failure handling
 

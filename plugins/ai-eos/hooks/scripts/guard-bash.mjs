@@ -1,6 +1,8 @@
 // PreToolUse(Bash|PowerShell): destructive/secret/deploy/P2 command guard, read-only agent
-// enforcement, shell-write ownership checks, and agent->task binding for `aieos claim`.
+// enforcement, shell-write ownership checks, and agent->task binding for `aieos claim` (a task lock for
+// implementation agents, or an ad-hoc reservation in adhoc.json for analysts, planners and reviewers).
 // The evaluation itself lives in scripts/lib/guardctx.mjs, shared with `aieos guard explain`.
+import { adhocAgentFor, bindReservation, loadReservations } from '../../scripts/lib/adhoc.mjs';
 import { applyConcernPolicy, explainCommand } from '../../scripts/lib/guardctx.mjs';
 import { emit, hookRoot, preToolDecision, runHook } from '../../scripts/lib/hookio.mjs';
 import { bindAgent } from '../../scripts/lib/locks.mjs';
@@ -14,9 +16,16 @@ runHook('guard-bash', async (input) => {
   const evaluated = explainCommand(root, command, { actor, toolName: input.tool_name });
   const { context } = evaluated;
 
-  if (evaluated.claim && evaluated.decision !== 'deny' && actor.kind === 'aieos-impl') {
+  if (evaluated.claim && evaluated.decision !== 'deny' && (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly')) {
     if (!context.ws) return preToolDecision('deny', 'AI-EOS guard: no AI-EOS workspace in this project; nothing to claim.');
-    const bound = bindAgent(root, evaluated.claim, actor.agentId, actor.agentType);
+    // A reserved ad-hoc ID binds the reservation; otherwise an implementation agent binds its task lock.
+    const reserved = loadReservations(root).some((r) => r.id === evaluated.claim);
+    let bound;
+    if (reserved || (actor.kind === 'aieos-readonly') || (adhocAgentFor(evaluated.claim) && !context.locks.some((l) => l.task_id === evaluated.claim))) {
+      bound = bindReservation(root, evaluated.claim, actor.agentId, actor.agentType);
+    } else {
+      bound = bindAgent(root, evaluated.claim, actor.agentId, actor.agentType);
+    }
     if (!bound.ok) return preToolDecision('deny', `AI-EOS guard: claim refused: ${bound.reason}`);
   }
   const result = applyConcernPolicy(evaluated, { config: context.config, permissionMode: input.permission_mode });

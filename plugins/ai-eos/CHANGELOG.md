@@ -4,6 +4,52 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.7.0] - 2026-11-02
+
+Checks were the long pole once agents ran in parallel: each task and every integration round re-ran whole suites
+even when a change touched one module. 1.7.0 re-runs only what a change can affect. It also lets several features
+run at once, each in its own git worktree, and binds every analyst, planner and reviewer to the ID it writes under.
+
+### Added
+- **Impact-based checks:** catalog entries (config `checks[]`, task `validation[]`) may declare `paths` (globs of the
+  code the check covers) and `scoped_command` (a command with a `{files}` placeholder). A check with `paths` records
+  `paths_fingerprint`; its PASS stays valid for `--if-stale` reuse, `task done` and `gate --complete` while either
+  the full or the path fingerprint matches. Checks without `paths` keep the strict full-tree rule.
+- `aieos check affected [--task T | --files a,b | --since-pass] [--json]`: the checks whose `paths` meet the changed
+  files, plus those with no `paths`; JSON `{ affected, unaffected: [{ check_id, reusable_evidence }], changed_files }`.
+- `aieos check run <CHK> --files a,b`: runs `scoped_command` on the given files (shell-quoted; refused without a
+  `scoped_command`), evidence `scope: { files }`. `task done` accepts it when the files cover the task's changed
+  files under the check's `paths`; `--if-stale` and `gate --complete` never accept scoped evidence.
+- Config `impact: { enabled: true }`; `false` restores strict full-tree freshness everywhere.
+- **Worktrees:** `aieos worktree new <name> [--base <ref>]` creates a git worktree on branch `ai-eos/<name>`,
+  initializes its workspace, copies the shared engineering inputs and registers it in the main checkout's
+  `engineering/.ai-eos/worktrees.json`; `aieos worktree list` shows each one's branch, state, progress, ETA and path;
+  `aieos worktree remove <name> [--force]` refuses an unfinished, unmerged workflow and never deletes the branch.
+  The live view band lists the other features in progress.
+- **Ad-hoc reservations:** `aieos lock reserve <ID> --agent <type>` (`REPO-`, `REQAN-`, `ARCHAN-`, `PLANDR-`,
+  `REVIEW-`, `SEC-`, `ARCHREV-`, `QAREV-`) records a reservation in `engineering/.ai-eos/adhoc.json`; the agent's
+  `aieos claim <ID>` binds its `agent_id`. An analyst or planner may write only the fragment or draft of its own
+  bound ID; an unbound one is denied ("run `aieos claim <ID>` first"). Released on SubagentStop, cleared on archive.
+  New `reservation` event.
+
+### Changed
+- `engineering-planning`, `test-strategy` and `/ai-eos:plan`: declare `paths` for every check and `scoped_command`
+  where the runner takes test files (a table of scoped commands per runner in `test-levels-by-stack`).
+- `run`, `ship`, `review`, `multi-agent-execution` and its dispatch protocol: a task is verified with
+  `check run <CHK> --files <its test files>` when the check has a scoped command, otherwise
+  `check run-many … --if-stale`. Integration, `/ai-eos:verify` and `quality-assurance` use
+  `check affected --since-pass` to see what must re-run; `run-many --if-stale` reuses path-fresh PASSes, and the
+  gate accepts path-fresh PASSes but never scoped runs.
+- `/ai-eos:analyze`, `/ai-eos:plan`, `/ai-eos:review`, `/ai-eos:verify`, `/ai-eos:run` and `/ai-eos:ship` reserve
+  every ad-hoc agent's ID before the dispatch message, and each prompt starts with the `claim`.
+- Agents: `repository-analyst`, `requirement-analyst`, `architecture-analyst` and `task-planner` claim their ID
+  first (`requirement-analyst` and `task-planner` gain Bash for that command only); `code-reviewer`,
+  `security-engineer` and the `qa-engineer` coverage review claim theirs too.
+- `/ai-eos:analyze` offers a worktree when a different feature is requested while one runs; `/ai-eos:status` lists
+  the features in other worktrees; `/ai-eos:ship` names `worktree remove` after the merge.
+- Docs: developer guide sections Impact-based checks, Worktrees (with what merges cleanly and what is merged by hand)
+  and Ad-hoc reservations; new troubleshooting rows.
+
 ## [1.6.0] - 2026-11-02
 
 Parallel development everywhere. A 1.5.0 run waited at four barriers: dispatch took whole waves, verification

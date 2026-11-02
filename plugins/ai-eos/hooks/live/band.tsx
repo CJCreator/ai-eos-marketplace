@@ -73,6 +73,13 @@ export function totalTokens(b: Board): number {
   return u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
 }
 
+/** `+2 features: auth 64% · billing 20%`: the other worktrees' workflows (plan Q2), or null when there are none. */
+export function featuresText(b: Board): string | null {
+  const rows = b.features ?? []
+  if (rows.length === 0) return null
+  return `+${rows.length} feature${rows.length === 1 ? '' : 's'}: ${rows.map(f => `${f.name} ${Math.round(f.percent)}%`).join(' · ')}`
+}
+
 export function elapsedSince(b: Board, now: number): number {
   return b.state_since === null ? 0 : Math.max(0, now - b.state_since)
 }
@@ -105,6 +112,7 @@ export function registerBand(on: On): void {
     const open = wave.filter(t => t.state !== 'VERIFIED')
     const freshVerified = verified.filter(t => flash(t.changed_at, now, 2000))
     const ctx = b.context_percent
+    const others = featuresText(b)
     const right = `⏱ ${fmtElapsed(elapsedSince(b, now))}   ⬡ ${fmtTokens(totalTokens(b))} tok · ${fmtCost(b.usage.workflow.cost_usd)}`
 
     return (
@@ -124,6 +132,7 @@ export function registerBand(on: On): void {
           )}
         </Box>
         <Text dimColor wrap="truncate-end">{right}</Text>
+        {others !== null && <Text dimColor wrap="truncate-end">{others}</Text>}
         {ctx !== null && (
           <Text color={contextColor(ctx)} dimColor={contextColor(ctx) === undefined} wrap="truncate-end">
             ctx {Math.round(ctx)} %

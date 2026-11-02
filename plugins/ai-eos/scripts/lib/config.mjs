@@ -20,6 +20,9 @@ export const DEFAULTS = Object.freeze({
   // "rolling": verify each task as it reports (PASS evidence scoped to exclude running tasks' ownership).
   // "wave": 1.5.0 behaviour, verify only on a quiet tree (no locks held).
   verification: 'rolling',
+  // Impact-based checks: a check that declares `paths` keeps its PASS fresh while the files under those paths are
+  // unchanged, and `check run --files` runs its scoped_command for task verification. false = strict full-tree rule.
+  impact: { enabled: true },
   // Checks `aieos check run-many` runs at the same time: "auto" = max(2, min(8, cpus - 1)); a number wins.
   parallel_checks: 'auto',
   // A lock older than this with no file activity from its agent counts as stale (agent died silently).
@@ -82,7 +85,7 @@ export function loadConfig(root) {
   const config = structuredClone(DEFAULTS);
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') continue;
-    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates'].includes(key)) {
+    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates', 'impact'].includes(key)) {
       config[key] = { ...config[key], ...value };
     } else {
       config[key] = value;

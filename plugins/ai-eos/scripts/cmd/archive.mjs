@@ -23,7 +23,9 @@ export async function run({ root, args, flags, out }) {
       `Requirements marked implemented: ${result.implemented.join(', ') || 'none'}`,
       `Kept for the next feature: ${result.kept.join(', ')} and ai-eos.config.json (checks included)`,
       `Reset: ${result.reset.join(', ')}`,
-      `New workflow ${result.new_workflow_id} is DRAFT. Next: /ai-eos:analyze <request>.`,
+      result.worktree
+        ? `Worktree ${result.worktree.name}: live workspace restored to base ${String(result.worktree.base).slice(0, 12)}. Commit, merge ${result.worktree.branch}, then \`aieos worktree remove ${result.worktree.name}\` from the main checkout.`
+        : `New workflow ${result.new_workflow_id} is DRAFT. Next: /ai-eos:analyze <request>.`,
     ].join('\n'),
     { ok: true, ...result },
   );

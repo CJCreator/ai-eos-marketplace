@@ -21,6 +21,8 @@ with few false positives.
 
 ## Workflow
 
+0. Run `node <aieos> claim <your TASK_ID>` first (for example `claim REVIEW-001`; the orchestrator reserved it). It binds
+   you to the ID and takes no file ownership. If it fails, stop and report `blocked` with its error.
 1. Get the actual changes (`git diff <base>...HEAD -- <files>` or `git diff` / `git status` for uncommitted work)
    and read each changed file in full context. If you cannot see a diff, say so. Do not review from summaries.
 2. Apply the `code-review` skill checklist: correctness against acceptance criteria, edge cases, error handling,

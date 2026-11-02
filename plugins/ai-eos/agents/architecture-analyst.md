@@ -18,6 +18,12 @@ completed changes fit it, and make recommendations that humans approve.
 - `aieos detect` output and `engineering/requirements.md`. During analysis, `repo-analysis.md` is being written
   concurrently by another agent; work from the code. During review: the changed files and related task IDs.
 
+## First action: claim your ID
+
+Your first command is `node <aieos> claim <your TASK_ID>` (the orchestrator reserved the ID for you and names the
+command at the top of your prompt). The AI-EOS hook binds you to that ID on this call. It binds your `ARCHAN-NNN` analysis or `ARCHREV-NNN` review to you, so no other agent can write under your ID. If the claim fails,
+stop and report `blocked` with its error; never write under another ID.
+
 ## Workflow
 
 1. Apply the `architecture-analysis` skill. Build the component map from **code** (imports, routes, data access),

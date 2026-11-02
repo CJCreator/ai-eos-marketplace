@@ -60,8 +60,7 @@ function isArtifact(rel) {
   return ARTIFACT_EXT.test(rel) || rel.split('/').some((seg) => EXCLUDE_DIRS.has(seg));
 }
 
-function walkFingerprint(root, skip) {
-  const hash = crypto.createHash('sha256');
+function walkFingerprintFiles(root, skip) {
   const files = [];
   const walk = (dir) => {
     let entries;
@@ -80,16 +79,53 @@ function walkFingerprint(root, skip) {
     }
   };
   walk(root);
-  hashFiles(root, files, hash);
+  return files;
+}
+
+function walkFingerprint(root, skip) {
+  const hash = crypto.createHash('sha256');
+  hashFiles(root, walkFingerprintFiles(root, skip), hash);
   return `fs:${hash.digest('hex')}`;
+}
+
+/**
+ * Fingerprint of only the files matching `include` (anchored globs): every tracked and untracked (non-ignored) file
+ * is hashed by content, without HEAD, so a commit or an edit elsewhere leaves it unchanged. Used for path-scoped
+ * check freshness (a check's declared `paths`).
+ */
+function includeFingerprint(root, keep, skip) {
+  const ls = spawnSync(
+    'git',
+    ['ls-files', '-co', '--exclude-standard', '-z', '--', '.', ':(exclude)engineering'],
+    { cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (ls.status === 0) {
+    const files = [...new Set(ls.stdout.split('\0').filter(Boolean).map(toPosix))]
+      .filter((rel) => !rel.endsWith('/') && !isArtifact(rel) && keep(rel) && !(skip && skip(rel)))
+      // Deleted tracked files stay listed until staged; a missing file and an absent one must hash the same.
+      .filter((rel) => fs.existsSync(path.join(root, rel)));
+    const hash = crypto.createHash('sha256');
+    hash.update('include\n');
+    hashFiles(root, files, hash);
+    return `git-paths:${hash.digest('hex')}`;
+  }
+  const hash = crypto.createHash('sha256');
+  hash.update('include\n');
+  const walked = walkFingerprintFiles(root, (rel) => !keep(rel) || (skip && skip(rel)));
+  hashFiles(root, walked, hash);
+  return `fs-paths:${hash.digest('hex')}`;
 }
 
 /**
  * Fingerprint of the working tree. `exclude` lists ownership globs (matched anchored, as locks are) whose files are
  * left out: the scoped fingerprint of a check run while other tasks were still editing their owned files.
- * With no `exclude` the result is identical to the unscoped fingerprint, so older evidence stays comparable.
+ * `include` (anchored globs) restricts the fingerprint to matching files' contents: the paths fingerprint of a check
+ * that declares `paths`. With neither the result is identical to the unscoped fingerprint, so older evidence stays
+ * comparable.
  */
-export function treeFingerprint(root, { exclude } = {}) {
+export function treeFingerprint(root, { exclude, include } = {}) {
   const skip = excluder(exclude);
+  const globs = (include || []).filter(Boolean);
+  if (globs.length) return includeFingerprint(root, (rel) => matchAny(rel, globs, ANCHORED), skip);
   return gitFingerprint(root, skip) || walkFingerprint(root, skip);
 }

@@ -39,7 +39,7 @@ const SECRET_SAMPLES = [
 export const ENGINE_PROTECTED = [
   'engineering/.ai-eos/approvals.json', 'engineering/.ai-eos/state.json', 'engineering/.ai-eos/locks.json',
   'engineering/.ai-eos/recovery.json', 'engineering/.ai-eos/findings.json', 'engineering/.ai-eos/touched.json',
-  'engineering/.ai-eos/prompts.jsonl',
+  'engineering/.ai-eos/prompts.jsonl', 'engineering/.ai-eos/adhoc.json',
   'engineering/.ai-eos/evidence/**', 'engineering/.ai-eos/reports/**', 'engineering/.ai-eos/checkpoints/**',
   'engineering/checks.md', 'engineering/recovery-log.md',
 ];
@@ -51,9 +51,10 @@ const AGENT_ENGINEERING_FILES = {
   'release-engineer': ['engineering/release-notes.md'],
 };
 // Fan-out fragments (P11/P12): an analyst writes its survey/requirements fragment, a task planner its
-// draft, named after its own task ID. The guard cannot tell which ad-hoc task ID an agent instance was
-// given (read-only agents claim no lock), so it binds the agent type to its task-ID prefix: a repository
-// analyst may write analysis/REPO-NNN.md but not REQAN-NNN.md, a planner only drafts/PLANDR-NNN.json.
+// draft, named after its own ad-hoc ID. The agent type is bound to its ID prefix (a repository analyst
+// may write analysis/REPO-NNN.md but never REQAN-NNN.md, a planner only drafts/PLANDR-NNN.json), and
+// (Q3) the ID itself must be the reservation bound to the calling agent_id: the orchestrator reserves it
+// (`aieos lock reserve <ID> --agent <type>`, adhoc.json) and the agent's `aieos claim <ID>` binds it.
 const AGENT_FRAGMENTS = {
   'repository-analyst': /^engineering\/\.ai-eos\/analysis\/REPO-[0-9]{3,}\.md$/,
   'requirement-analyst': /^engineering\/\.ai-eos\/analysis\/REQAN-[0-9]{3,}\.md$/,
@@ -175,6 +176,28 @@ export function isOwnFragment(agent, rel) {
   return re.test(NOCASE ? r.replace(/^engineering\/\.ai-eos\/(analysis|drafts)\//i, (m) => m.toLowerCase()) : r);
 }
 
+/** The ad-hoc ID a fragment path is named after (analysis/<ID>.md, drafts/<ID>.json), or null. */
+export function fragmentIdOf(rel) {
+  const m = /^engineering\/\.ai-eos\/(?:analysis|drafts)\/([A-Za-z]+-[0-9]{3,})\.(?:md|json)$/i.exec(toPosix(String(rel ?? '')));
+  return m ? m[1] : null;
+}
+
+/**
+ * Q3: a fragment write needs the reservation bound to this agent instance, for exactly the path's ID.
+ * Returns a deny decision, or null when the write is the agent's own bound fragment.
+ */
+function fragmentBindingDecision(actor, rel, reservations) {
+  const id = fragmentIdOf(rel);
+  const own = (reservations || []).find((r) => r && r.agent_id === actor.agentId);
+  if (!own) {
+    return { decision: 'deny', reason: `This ${actor.agentType} instance is not bound to ${id}: run \`aieos claim ${id}\` first (the orchestrator reserves it with \`aieos lock reserve ${id} --agent ${actor.agent}\`).` };
+  }
+  if (own.id !== id) {
+    return { decision: 'deny', reason: `${rel} belongs to ${id}, but this ${actor.agentType} instance is bound to ${own.id}; write only your own fragment.` };
+  }
+  return null;
+}
+
 function agentMayWriteEngineering(actor, rel) {
   if (isOwnFragment(actor.agent, rel)) return true;
   const allowed = [...(AGENT_ENGINEERING_FILES[actor.agent] || []), 'engineering/notes/**'];
@@ -183,7 +206,7 @@ function agentMayWriteEngineering(actor, rel) {
 
 /**
  * Decide on a Write/Edit to `abs`.
- * ctx: { rel, abs, actor, hasWorkspace, config, workflowState, planApprovalValid, locks, unc,
+ * ctx: { rel, abs, actor, hasWorkspace, config, workflowState, planApprovalValid, locks, reservations (adhoc.json), unc,
  *        planFiles (all approved tasks' files_owned), autoAllow (config.auto_allow with a workspace) }
  *
  * With autoAllow, a write the guard has no objection to is returned as 'allow' (no permission
@@ -234,6 +257,8 @@ function baseWriteDecision(ctx) {
     return { decision: 'deny', reason: `${rel ?? abs} looks like a secret/credential file; AI-EOS never writes secrets. Edit it yourself if needed.` };
   }
   if (rel === null) {
+    // Another AI-EOS feature runs in a sibling worktree: its files belong to that session, for everyone.
+    if (ctx.sibling) return { decision: 'deny', reason: `${abs} is inside the AI-EOS worktree "${ctx.sibling.name}" (${ctx.sibling.path}); work on that feature in a session started there.` };
     if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') {
       return { decision: 'deny', reason: `AI-EOS agents may only write inside the project (${abs} is outside it).` };
     }
@@ -254,6 +279,7 @@ function baseWriteDecision(ctx) {
   const lockOwning = (ctx.locks || []).find((l) => matchAny(rel, l.files_owned, opts({ anchored: true })));
 
   if (actor.kind === 'aieos-readonly' || (actor.kind === 'aieos-impl' && inEngineering)) {
+    if (inEngineering && isOwnFragment(actor.agent, rel)) return fragmentBindingDecision(actor, rel, ctx.reservations) || { decision: null };
     if (inEngineering && agentMayWriteEngineering(actor, rel)) return { decision: null };
     if (actor.kind === 'aieos-readonly') {
       return { decision: 'deny', reason: `${actor.agentType} is read-only for application code and may write only its own engineering artifact (blocked: ${rel}).` };
@@ -346,7 +372,7 @@ const SECRET_VAR = /\$(?:env:)?\{?[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|PWD
 const SECRET_NAME = /^[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|DATABASE_URL|CONNECTION_?STRING|DSN)[A-Za-z0-9_]*$/i;
 const PROD = /(^|[^a-z])(prod|production|prd|live)([^a-z]|$)/i;
 const NON_PROD = /(^|[^a-z])(staging|stage|preview|dev|development|test|qa|sandbox|local|kind|minikube|docker-desktop|k3d|rancher-desktop)([^a-z]|$)/i;
-const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
+const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched|adhoc)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
 const ENV_ACCESS_TEXT = /process\.env|os\.environ|getenv\s*\(|ENV\[|\$env:|\[environment\]::getenvironmentvariable/i;
 const WRITE_API_TEXT = /writeFile|appendFile|createWriteStream|\.write\(|open\([^)]*,\s*['"][wax+]|unlink|rmSync|rmdirSync|renameSync|copyFile|remove\(|rmtree|write_text|write_bytes|shutil\.|os\.rename|os\.replace|fs\.rm\b|mkdirSync|Set-Content|Out-File|Add-Content|Remove-Item|\[(system\.)?io\.file\]::/i;
 // Tools that write files the guard cannot enumerate (bulk writers): only Write/Edit keep agents inside ownership.
@@ -450,7 +476,7 @@ const SUBAGENT_AIEOS = (p, args) => {
   if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
   if (a === 'gate') return !args.includes('--complete');
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
-  const ro = { analyze: ['shards'], state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
+  const ro = { analyze: ['shards'], state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list', 'affected'], worktree: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
 };
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).
@@ -458,7 +484,7 @@ const ORCHESTRATOR_AIEOS = (p) => {
   const [a, b] = p;
   if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive'].includes(a)) return true;
   const ops = {
-    analyze: ['shards', 'merge'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release'], check: ['record', 'add'],
+    analyze: ['shards', 'merge'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
     recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark'],
   };
   return a === 'gate' || Boolean(ops[a]?.includes(b));
@@ -946,6 +972,12 @@ export function evaluateCommand(command, ctx = {}) {
         aieosOnly = false;
         continue;
       }
+      if (p[0] === 'worktree' && p[1] === 'remove' && !sub) {
+        // The engine refuses an unfinished workflow; removing a working directory still asks.
+        removal('Removing an AI-EOS worktree deletes its working directory; confirm it.');
+        aieosOnly = false;
+        continue;
+      }
       if (p[0] === 'archive' && !sub && flags.includes('--force')) {
         push('ask', 'Archiving an unfinished workflow closes it (its records move to engineering/archive/); confirm it.', 'governance');
         aieosOnly = false;
@@ -1274,6 +1306,10 @@ export function evaluateCommand(command, ctx = {}) {
       }
       let relPath = r.rel;
       const absPath = r.abs ?? null;
+      if ((relPath === null || relPath === undefined) && absPath && ctx.siblingWorktree?.(absPath)) {
+        push('deny', `${r.display} is inside another AI-EOS worktree; work on it in a session started there.`);
+        continue;
+      }
       // A symlink inside the owned tree must not reach outside it: check the real path too.
       if (relPath && ctx.root) {
         const real = realRel(ctx.root, relPath);

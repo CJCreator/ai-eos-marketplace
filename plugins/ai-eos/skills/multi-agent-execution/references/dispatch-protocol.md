@@ -11,14 +11,17 @@ on each completion (do not wait for the others):
     aieos state get                   # stop if AWAITING_APPROVAL or BLOCKED
     aieos task show T                 # REPORTED | BLOCKED | FAILED | IN_PROGRESS (report_invalid)
     REPORTED  -> review the report and the diff
-                 aieos check run-many <T's CHKs> --if-stale
+                 per CHK with a scoped_command: aieos check run <CHK> --files <T's test files>
+                 the other CHKs:                aieos check run-many <CHKs> --if-stale
                  PASS               -> aieos task done T
                  FAIL (concurrent)  -> re-run after the listed tasks report; no recovery, no attempt
                  FAIL               -> failure-recovery skill
     BLOCKED   -> read blockers; resolve with the developer or re-plan
     FAILED    -> re-dispatch once with its blockers/output (lock release + lock acquire), else BLOCKED
     invalid   -> aieos lock release T; aieos lock acquire T; re-dispatch once with the error; else BLOCKED
-    every ~3 VERIFIED: ONE message, background, one slot each, skip a reviewer with an empty list:
+    every ~3 VERIFIED: aieos lock reserve REVIEW-NNN --agent code-reviewer   (and SEC-NNN --agent security-engineer)
+                 then ONE message, background, one slot each, skip a reviewer with an empty list,
+                 each prompt starting "Run `aieos claim <ID>` first.":
                  code-reviewer     on `aieos review pending --kind code --json`
                  security-engineer on `aieos review pending --kind security --json`
                  after its findings are handled: aieos review mark <T...> --kind code|security --reviewer REVIEW-NNN|SEC-NNN
@@ -34,10 +37,26 @@ on each completion (do not wait for the others):
 A check run records the tasks holding locks when it starts (`concurrent_tasks`) and a fingerprint that leaves their
 owned files out. `task done` accepts that PASS while only their files changed. A FAIL with concurrent tasks may come
 from their half-finished work, so it is labelled `FAIL (concurrent)` and opens nothing. `--if-stale` reuse and
-`gate --complete` still need the full tree, and integration runs every mandatory check with no lock held.
+`gate --complete` never accept this scoped fingerprint (they need the full tree, or a path-fresh PASS for a check with
+`paths`), and integration runs every mandatory check with no lock held.
 
 `blocked_by_overlap` in `tasks ready --json` names ready tasks held back because a running task owns overlapping
 files. Frequent entries mean the plan's ownership is too broad.
+
+## Impact-based verification
+
+A catalog check may declare `paths` (globs of the code it covers) and a `scoped_command` with a `{files}` placeholder.
+
+- **Verifying one task:** `aieos check run <CHK> --files a,b` runs `scoped_command` on those files (shell-quoted; refused
+  when the check has none). The evidence records `scope: { files }`. `task done` accepts it when the files cover every
+  changed file of the task that matches the check's `paths`. Pass the task's own test files; a refusal names what is
+  missing.
+- **Integration and verify:** `aieos check affected --since-pass --json` lists `affected[]` (a changed file meets the
+  check's `paths`, or it has none) and `unaffected[]` with the reusable evidence. `aieos check run-many … --if-stale`
+  re-runs the affected checks with their full command and reuses a PASS that is path-fresh (nothing under its
+  `paths` changed) or full-tree fresh.
+- A scoped PASS is never reused by `--if-stale` and never satisfies `gate --complete`: integration runs the full
+  commands. `impact.enabled: false` in the config restores strict full-tree freshness.
 
 ## Wave mode (`verification: "wave"` or `scheduling: "waves"`)
 
@@ -49,7 +68,7 @@ the wave's CHKs in one `check run-many` and `task done` each. Every FAIL goes to
 1. `git diff -- <files_owned>` (or `git status` + read new files). Compare with `files_created`/`files_modified`.
 2. Read the changed code. Confirm each acceptance criterion is addressed.
 3. Confirm tests exist for the criteria and that `tests_executed` matches tests that exist.
-4. Run validation checks through `aieos check run-many`. Never treat the agent's own test claims as evidence.
+4. Run validation checks through `aieos check run <CHK> --files …` (scoped) or `aieos check run-many`. Never treat the agent's own test claims as evidence.
 
 ## Correction dispatch
 

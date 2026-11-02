@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.6.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.7.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -58,7 +58,8 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Evidence-only verdicts:** PASS/FAIL come from real exit codes; logs are redacted and hashed; evidence is
   write-protected; stale evidence (code changed afterwards) is rejected.
 - **Safe parallelism:** non-overlapping file ownership per task, locks, agent-instance binding (`claim`), and a hook
-  that blocks every edit outside the claimed task's files.
+  that blocks every edit outside the claimed task's files. Analysts, planners and reviewers are bound too: each
+  claims an ID reserved for it (`aieos lock reserve`), and may write only the fragment or draft of that ID.
 - **Parallel everywhere:** a rolling scheduler refills each free agent slot as soon as a task is verified, critical
   path first, from any wave; each task is verified as it reports (a check run alongside other agents is scoped to
   leave out their files); background code and security reviewers review verified tasks during the run; independent
@@ -79,6 +80,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   escalating after a failed fix.
 - **Fast verification:** checks run in parallel (`check run-many`, one per CPU up to 8 by default), and a PASS is reused while the code it tested is
   unchanged (`--if-stale`). `aieos report timing` shows where the time went.
+- **Impact-based checks:** a check that declares `paths` keeps its PASS while nothing under those paths changes, so a
+  change re-runs only the checks it can affect (`aieos check affected`); a check with a `scoped_command` verifies a
+  task on its own test files (`check run <CHK> --files …`). The completion gate still needs full-command runs.
+- **Several features at once:** `aieos worktree new <name>` opens a git worktree on branch `ai-eos/<name>` with its
+  own workflow; run the normal commands in a session there. `aieos worktree list` shows every feature's state and
+  progress; `worktree remove` after the merge. See [docs/developer-guide.md](docs/developer-guide.md#worktrees-17).
 - **No prompt fatigue:** with `auto_allow` (default) the guards approve every in-plan call themselves; you are asked only
   for deletions the plan does not list (`files_deleted`), changes outside the approved plan, unplanned P2 changes,
   scripts modified during the run, and write targets the guard cannot resolve. Built for Claude Code's **auto mode**:
@@ -200,7 +207,8 @@ Every transition is validated by the engine and appended to `engineering/.ai-eos
 | `syntax_checks` | `true` | Fast JSON/JavaScript/Python syntax check after every edit |
 | `regulated` | `false` | Adds privacy/audit review (e.g. healthcare). Never implies compliance |
 | `mandatory_categories` | build, lint, typecheck, unit | Each needs a fresh PASS or a justified NOT APPLICABLE |
-| `checks` | `[]` | Project-wide checks (`aieos check add …`) |
+| `checks` | `[]` | Project-wide checks (`aieos check add …`); each may declare `paths` (globs it covers) and `scoped_command` (`{files}` placeholder) |
+| `impact.enabled` | `true` | A check with `paths` reuses a PASS while nothing under its paths changed; `false` makes every reuse strict (whole tree) |
 | `guards.*` | — | Extra protected/secret/sensitive paths and commands, exemptions, protected branches |
 | `format` | disabled | Per-glob formatter run on edited files |
 | `deploy` | — | Deploy commands and post-deploy checks |
@@ -220,11 +228,12 @@ to switch your user settings to auto mode. See [docs/security.md](docs/security.
 /ai-eos:run --dry-run
 /ai-eos:ship              # run → review → verify in one go
 /ai-eos:status            # any time
+node <plugin>/scripts/aieos.mjs worktree new billing   # a second feature in its own worktree
 /ai-eos-live toggle       # the live view pane
 /ai-eos:run               # or step by step
 /ai-eos:verify
 /ai-eos:review --security
-/ai-eos:release 1.6.0
+/ai-eos:release 1.7.0
 /ai-eos:release approve
 /ai-eos:release deploy
 ```
@@ -256,6 +265,9 @@ Full list: [docs/security.md](docs/security.md#known-limitations).
 | "plan is not approved" | Review `engineering/plan.md`, then type `/ai-eos:plan approve` yourself |
 | "outside … file ownership" | The plan's ownership is wrong for the change. Re-plan rather than editing around it |
 | Gate says evidence is "stale" | Code changed after the check ran. Re-run the check |
+| A check was reused although your change should have re-run it | Its `paths` miss a file its tests depend on: widen them, then re-run it (`aieos check affected --files <file>` confirms) |
+| "run `aieos claim <ID>` first" | An analyst or planner wrote before claiming its reserved ID: the orchestrator reserves the ID (`aieos lock reserve`) and re-dispatches with the claim first |
+| `aieos worktree remove` refused | That feature's workflow is not finished and archived, and its branch is not merged: finish or merge it (`--force` overrides) |
 | `FAIL (concurrent)` | The check ran while other agents were editing. Not a failure yet: re-run it after they report |
 | Agent slots idle | Ready tasks overlap a running task's files (`aieos tasks ready --json` → `blocked_by_overlap`); narrow ownership at the next plan |
 | Workflow `BLOCKED` | Investigate `engineering/recovery-log.md`, then type `/ai-eos:verify reopen REC-NNN <reason>` |

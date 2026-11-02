@@ -22,9 +22,13 @@ command, exit code, output log and hash.
 
 ## Execution workflow
 
-1. `aieos check list` → each check's latest verdict.
+1. `aieos check list` → each check's latest verdict. `aieos check affected --since-pass --json` → which checks the
+   changes since their last PASS reach (`affected[]`), and which can reuse it (`unaffected[]`, with the evidence).
 2. Run every mandatory check and every task check that is not freshly PASS, on a quiet tree (no locks), in one call:
-   `aieos check run-many <CHK>... --if-stale` (or `aieos check run <CHK>`). The runner
+   `aieos check run-many <CHK>... --if-stale` (or `aieos check run <CHK>`). `--if-stale` re-runs a check unless its
+   last full-command PASS is fresh: the whole tree unchanged, or, for a check that declares `paths`, nothing under
+   those paths changed (path-fresh). A scoped PASS (`check run <CHK> --files …`, used to verify one task) is never
+   reused here. The runner
    executes the real command (CI=1, sanitized environment), records PASS/FAIL from the exit code, redacts secrets in
    the log and regenerates `engineering/checks.md`. Do not run post-deployment checks here.
 3. **Categories without a registered check.** For a mandatory *category* that genuinely does not apply and has no
@@ -35,8 +39,11 @@ command, exit code, output log and hash.
    blocks completion. See [references/check-catalog-by-stack.md](references/check-catalog-by-stack.md).
 4. Any FAIL → `failure-recovery` skill (independent failures of disjoint tasks are corrected in parallel). With `--no-recover`, still `aieos recovery open` each failure (so it is
    recorded) but make no correction attempts.
-5. After any code change, re-run **all** mandatory checks. Evidence older than the code is stale and the gate rejects it.
-6. `aieos gate --complete`. Only this sets `COMPLETED`. If it fails, report every unmet item verbatim.
+5. After any code change, re-run **all** mandatory checks with `--if-stale`: it re-runs every check the change
+   reaches and reuses only path-fresh PASSes. Evidence older than the code it covers is stale and the gate rejects it.
+6. `aieos gate --complete`. Only this sets `COMPLETED`. It accepts a full-command PASS that is fresh for the whole
+   tree or path-fresh for a check with `paths`; it never accepts a scoped (`--files`) run. If it fails, report every
+   unmet item verbatim.
 7. `aieos trace` and `aieos completion-report` for the requirement → evidence → verdict summary.
 
 ## Rules and constraints
@@ -45,6 +52,10 @@ command, exit code, output log and hash.
 - PASS/FAIL cannot be recorded by hand. Never edit evidence or `checks.md` (both are write-protected).
 - Never weaken acceptance criteria, delete tests, add skips, lower thresholds, or register placeholder commands.
 - NOT APPLICABLE is only for categories without a registered check, always with a specific reason.
+- Never narrow a check's `paths` or swap in a scoped run to avoid a re-run. A PASS reused after a change it should
+  have caught means the `paths` are wrong: widen them (in `checks[]` of the config; a task check needs a re-plan) and
+  re-run it.
+- `impact.enabled: false` in the config makes every reuse strict (full tree) again.
 
 ## Expected outputs
 

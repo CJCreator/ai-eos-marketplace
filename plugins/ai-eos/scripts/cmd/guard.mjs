@@ -2,6 +2,7 @@
 // for a given actor, using exactly the hooks' evaluation. Read-only; works without a workspace.
 import { UsageError } from '../lib/errors.mjs';
 import { explainCommand, guardContext } from '../lib/guardctx.mjs';
+import { loadReservations } from '../lib/adhoc.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { canonicalPath, hasWorkspace, relToRoot } from '../lib/paths.mjs';
 import { actorOf } from '../lib/policy.mjs';
@@ -15,12 +16,15 @@ function resolveActor(root, flags) {
   let agentId = 'explain';
   let note = `${agentType} (not bound to any task)`;
   if (flags.task && hasWorkspace(root)) {
-    const lock = loadLocks(root).locks.find((l) => l.task_id === flags.task);
+    // A planned task binds through its lock; an ad-hoc ID (REPO-, PLANDR-, …) through its reservation.
+    const lock = loadLocks(root).locks.find((l) => l.task_id === flags.task)
+      || loadReservations(root).find((r) => r.id === flags.task);
+    const kind = lock && !lock.task_id ? 'reserved' : 'locked';
     if (lock?.agent_id) {
       agentId = lock.agent_id;
       note = `${agentType} bound to ${flags.task}`;
     } else {
-      note = `${agentType}; ${flags.task} is ${lock ? 'locked but unclaimed' : 'not locked'}, so the agent counts as unbound`;
+      note = `${agentType}; ${flags.task} is ${lock ? `${kind} but unclaimed` : 'neither locked nor reserved'}, so the agent counts as unbound`;
     }
   }
   return { actor: actorOf(agentType, agentId), note };

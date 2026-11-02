@@ -1,0 +1,109 @@
+// The always-visible band above the prompt (plan §1.4): one row that never leaves the screen, pane
+// open or not. Yields (draws nothing) outside a workspace, under `live.enabled: false` and while the
+// engine's own survey holds the band. Collapses to its first 40 columns under 80 body columns.
+import { atom, read } from 'claude-code'
+import type { On } from 'claude-code'
+
+import { STATE_GLYPH } from './contract'
+import type { Board, TaskRow } from './contract'
+import { fmtCost, fmtElapsed, fmtTokens, truncate } from './format'
+import { barText, flash, spinner } from './motion'
+import { BOARD_SHAPE, INITIAL_BOARD, INITIAL_MOTION, MOTION_SHAPE, getConfig } from './state'
+
+// The atoms this file reads, declared here because the validator's scan reads only this file (see state.ts).
+const board = atom({ plugin: 'ai-eos', key: 'board' } as const, INITIAL_BOARD, { shape: BOARD_SHAPE })
+const motion = atom({ plugin: 'ai-eos', key: 'motion' } as const, INITIAL_MOTION, { shape: MOTION_SHAPE })
+
+export const BAND_BAR_WIDTH = 10
+export const NARROW_COLUMNS = 80
+export const COLLAPSED_COLUMNS = 40
+
+/** The context-window colour: amber from 70 %, red from 85 % (where /compact is worth typing). */
+export function contextColor(percent: number | null): 'warning' | 'error' | undefined {
+  if (percent === null) return undefined
+  if (percent >= 85) return 'error'
+  if (percent >= 70) return 'warning'
+  return undefined
+}
+
+/** The spinner cell: turning while anything runs, ◉ while a prompt waits, ✔ at COMPLETED, ◌ idle. */
+export function bandGlyph(b: Board, frame: number, isWorking: boolean): string {
+  if (b.prompt) return '◉'
+  if (b.state === 'COMPLETED') return '✔'
+  if (b.state === 'FAILED') return '✖'
+  const running = isWorking || b.tasks.some(t => t.state === 'IN_PROGRESS' || t.live === 'running')
+  return running ? spinner(frame) : '◌'
+}
+
+/** The tasks of the current wave (every non-pending task when the wave is unknown). */
+export function waveTasks(b: Board): TaskRow[] {
+  const current = b.wave?.current ?? null
+  const inWave = current === null ? b.tasks : b.tasks.filter(t => t.wave === current)
+  return inWave.filter(t => t.state !== 'PENDING')
+}
+
+export function totalTokens(b: Board): number {
+  const u = b.usage.workflow
+  return u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
+}
+
+export function elapsedSince(b: Board, now: number): number {
+  return b.state_since === null ? 0 : Math.max(0, now - b.state_since)
+}
+
+export function registerBand(on: On): void {
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const config = getConfig()
+    if (!config.enabled || e.props.hasSurvey) return next(e)
+    const b = await read($, board)
+    if (!b.has_workspace) return next(e)
+    const m = await read($, motion)
+    const now = m.now || b.updated_at
+
+    const { Box, Text } = $.ui.resolve(e)
+    const percent = Math.round(b.progress.percent)
+    const bar = barText(b.progress.percent, BAND_BAR_WIDTH, {
+      motion: config.motion, now, changedAt: b.progress.changed_at, previous: b.progress.previous, style: 'thin',
+    })
+    const head = `${bandGlyph(b, m.frame, e.props.isWorking)} AI-EOS  ${b.state ?? 'NO STATE'}  ${bar} ${percent} %`
+
+    if (e.props.bodyColumns < NARROW_COLUMNS) {
+      return (
+        <Box>
+          <Text wrap="truncate-end">{truncate(head, Math.min(COLLAPSED_COLUMNS, e.props.bodyColumns))}</Text>
+        </Box>
+      )
+    }
+
+    const wave = waveTasks(b)
+    const verified = wave.filter(t => t.state === 'VERIFIED')
+    const open = wave.filter(t => t.state !== 'VERIFIED')
+    const freshVerified = verified.filter(t => flash(t.changed_at, now, 2000))
+    const ctx = b.context_percent
+    const right = `⏱ ${fmtElapsed(elapsedSince(b, now))}   ⬡ ${fmtTokens(totalTokens(b))} tok · ${fmtCost(b.usage.workflow.cost_usd)}`
+
+    return (
+      <Box gap={1}>
+        <Text wrap="truncate-end">{head}</Text>
+        <Box gap={1}>
+          {open.map(t => (
+            <Text key={`wave:${t.task_id}`} wrap="truncate-end" bold={flash(t.changed_at, now, 2000) ? true : undefined}>
+              {STATE_GLYPH[t.state]}{t.task_id}
+            </Text>
+          ))}
+          {verified.length > 0 && (
+            <Text key="wave:verified" color="success" bold={freshVerified.length > 0 ? true : undefined} dimColor={freshVerified.length === 0}>
+              ✔{verified.length}
+            </Text>
+          )}
+        </Box>
+        <Text dimColor wrap="truncate-end">{right}</Text>
+        {ctx !== null && (
+          <Text color={contextColor(ctx)} dimColor={contextColor(ctx) === undefined} wrap="truncate-end">
+            ctx {Math.round(ctx)} %
+          </Text>
+        )}
+      </Box>
+    )
+  })
+}

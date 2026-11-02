@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.4.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.5.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -46,6 +46,7 @@ Developer ── /ai-eos:<command> ──► Main session = orchestrator (comman
                                project files ◄── guarded by hooks (PreToolUse/PostToolUse/SubagentStop/Notification/
                                                  Stop/PreCompact/SessionStart/UserPromptExpansion)
                                engineering/*.md  +  engineering/.ai-eos/*.json (schema-validated)
+                               engineering/.ai-eos/events.jsonl ──► live view (hooks module: pane + band)
 ```
 
 Details: [docs/architecture.md](docs/architecture.md).
@@ -74,6 +75,8 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Guardrails:** secrets never read or printed; catastrophic commands denied; P2 changes (dependencies, migrations,
   auth, CI) require confirmation; deployments denied until release approval. Guards fail closed.
 - **Report contract:** every agent ends with a schema-validated JSON report. Invalid reports are sent back automatically.
+- **Live view:** while a run is on, a pane beside the transcript and a band above the prompt show each agent's task,
+  progress, tokens and cost; `/ai-eos-live` opens and closes the pane (see [Live view](#live-view)).
 - **Zero dependencies:** Node.js standard library only; nothing to `npm install`.
 
 ## Prerequisites
@@ -113,6 +116,23 @@ Team auto-setup, upgrades, pinning and rollback: [docs/installation.md](docs/ins
 | `/ai-eos:release` | version · `approve` · `deploy` · `verify-deploy` | Stage 8: release preparation and gated deployment |
 
 All eight are developer-initiated (`disable-model-invocation`), so Claude cannot start a run or a release on its own.
+`/ai-eos-live open|close|toggle` is the live view pane's own command (display only).
+
+## Live view
+
+While a workflow runs, AI-EOS draws inside Claude Code, on every surface: a pane (`AI-EOS` tab, docked beside the
+transcript from 110 columns in fullscreen, inline above the prompt otherwise) with one row per task, and a band
+above the prompt that stays even when the pane is closed:
+
+```
+ ◐ AI-EOS  IN_PROGRESS  ▰▰▰▰▰▰▱▱▱▱ 62 %  ●BE-002 ●FE-002 ○BE-003 ✔3   ⏱ 04:12   ⬡ 41.2k tok · $0.38   ctx 31 %
+```
+
+State, completion bar, one glyph per task of the current wave (○ ready, ● running, ◐ reported, ✔ verified,
+✖ failed), elapsed, tokens and cost of the workflow, and the context-window fill of your conversation. Milestones
+(dispatch, verified, failed, blocked, completed) leave a one-row card in the transcript. Tokens and cost are written
+to `engineering/.ai-eos/usage.json` and shown by `aieos report timing --tokens`. The view reads and draws only; it
+cannot allow or deny a tool call. `/ai-eos-live open|close|toggle`; settings under `live` in the config.
 
 ## Agents
 
@@ -163,6 +183,7 @@ Every transition is validated by the engine and appended to `engineering/.ai-eos
 | `guards.*` | — | Extra protected/secret/sensitive paths and commands, exemptions, protected branches |
 | `format` | disabled | Per-glob formatter run on edited files |
 | `deploy` | — | Deploy commands and post-deploy checks |
+| `live` | enabled | Live view: `auto_open`, `motion` (`full`/`reduced`/`off`), `cards` (`all`/`milestones`/`off`), `notify`, `tick_ms`, `budget_usd` |
 
 Permissions and sandbox settings cannot be shipped by a plugin. Run `node <plugin>/scripts/aieos.mjs config install-settings`
 to merge [templates/claude-settings.project.json](templates/claude-settings.project.json) (allow list for read-only,
@@ -178,10 +199,11 @@ to switch your user settings to auto mode. See [docs/security.md](docs/security.
 /ai-eos:run --dry-run
 /ai-eos:ship              # run → review → verify in one go
 /ai-eos:status            # any time
+/ai-eos-live toggle       # the live view pane
 /ai-eos:run               # or step by step
 /ai-eos:verify
 /ai-eos:review --security
-/ai-eos:release 1.4.0
+/ai-eos:release 1.5.0
 /ai-eos:release approve
 /ai-eos:release deploy
 ```

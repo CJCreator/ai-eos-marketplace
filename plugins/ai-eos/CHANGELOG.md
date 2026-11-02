@@ -4,6 +4,46 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.5.0] - 2026-11-02
+
+A live view inside Claude Code: while a workflow runs, a pane beside the transcript and a band above the prompt
+show which agent is doing what, how far the run has come and what it has cost. No browser, no extra process.
+
+### Added
+- **Live view pane** (`AI-EOS` tab): workflow state, wave n of m, elapsed time, completion bar; one row per task with
+  glyph, agent, routed model, elapsed, title, last file written, tool-call count and last tool; footer with waiting
+  permission prompts, recovery attempts and the next command. With an agent transcript in view the pane shows that
+  agent's card alone. Opens automatically when a workspace is detected (`live.auto_open`).
+- **Band above the prompt** on every surface, pane open or closed: spinner, state, bar, one glyph per task of the
+  current wave, elapsed, tokens and cost, context-window fill (amber at 70 %, red at 85 %).
+- **Step cards** in the transcript on dispatch, verified, failed, blocked and completed (`live.cards`).
+- **Token and cost tracking** per workflow, agent, task and phase, written to `engineering/.ai-eos/usage.json` and
+  shown by `aieos report timing --tokens`; an optional `live.budget_usd` colours the bar at 80 % of budget.
+- `engineering/.ai-eos/events.jsonl`: append-only event log written by the engine and the hooks (state, task, dispatch,
+  report, lock, check, recovery, prompt, tool, progress, archive, usage); `aieos events [tail|list]` reads it;
+  rotated at 5 MB; ignored by git.
+- Progress model: `state.json.progress` (`percent`, weighted by task complexity and state, 100 only at COMPLETED),
+  shown by `aieos state get`, `/ai-eos:status` and `progress.md`.
+- `/ai-eos-live open|close|toggle`: the pane's slash command.
+- `live.*` config keys: `enabled`, `auto_open`, `motion` (`full`, `reduced`, `off`), `cards` (`all`, `milestones`,
+  `off`), `notify`, `tick_ms`, `budget_usd`.
+- Status line under the prompt (`AI-EOS IN_PROGRESS · 2 running · 62 % · 1 prompt waiting`) and OS notifications
+  for a prompt waiting over 10 s, BLOCKED, COMPLETED and DEPLOYED (`live.notify`).
+
+### Changed
+- `hooks/hooks.json` now also names a hooks module (`"modules": ["./register.tsx"]`) next to the command hooks.
+  The module reads and draws; the command hooks still make every allow/deny decision.
+- `aieos state get` shows the progress percent and phase.
+- `report timing` reads `events.jsonl` and, with `--tokens`, `usage.json`.
+- Settings template pins `v1.5.0`.
+
+### Notes
+- The pane docks beside the transcript in fullscreen from 110 columns; narrower, or outside fullscreen, it is drawn
+  inline above the prompt. The band is always there.
+- A mod written by Claude during a session is loaded only after the person turns mods on for the workspace.
+- Nothing in the module can allow or deny a tool call: it never hooks `tool.call`, `tool.check` or `agent.spawn`.
+  Under `claude -p` the module loads, draws nothing, and the event log still feeds `report timing`.
+
 ## [1.4.0] - 2026-11-01
 
 Built for unattended use in Claude Code's auto mode. An adversarial review of 1.1–1.4 (seven reviewer lenses,

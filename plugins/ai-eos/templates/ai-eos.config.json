@@ -33,5 +33,6 @@
   },
   "format": { "enabled": false, "commands": {}, "timeout_s": 15 },
   "syntax_checks": true,
-  "deploy": { "commands": [], "post_deploy_checks": [] }
+  "deploy": { "commands": [], "post_deploy_checks": [] },
+  "live": { "enabled": true, "auto_open": true, "motion": "full", "cards": "milestones", "notify": true, "tick_ms": 1000, "budget_usd": null }
 }

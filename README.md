@@ -16,6 +16,18 @@ claude plugin install ai-eos@ai-eos-marketplace --scope user
 | `tests/` | Self-tests: unit, hook contracts, structure, integration (two stacks), installation, live scenarios |
 | `engineering/` | This plugin's own build plan, progress, decisions and validation reports |
 
+## Live view
+
+While a workflow runs, the plugin draws a pane beside the transcript and a band above the prompt inside Claude Code,
+with each agent's task, progress, tokens and cost:
+
+```
+ ◐ AI-EOS  IN_PROGRESS  ▰▰▰▰▰▰▱▱▱▱ 62 %  ●BE-002 ●FE-002 ○BE-003 ✔3   ⏱ 04:12   ⬡ 41.2k tok · $0.38   ctx 31 %
+```
+
+`/ai-eos-live open|close|toggle` controls the pane; `live.*` in `engineering/ai-eos.config.json` tunes motion, cards
+and notifications. Details: [plugins/ai-eos/docs/hooks-guide.md](plugins/ai-eos/docs/hooks-guide.md#hooks-module-live-view).
+
 ## Development
 
 Requirements: Node.js 18+, git, Claude Code 2.1.314+. There are no npm dependencies to install.
@@ -25,6 +37,7 @@ npm test               # unit, hooks, structure, integration, install suites
 npm run validate       # claude plugin validate --strict for the plugin and the marketplace
 npm run test:e2e       # live scenarios A–G and P (spends model tokens; budget-capped per run); AIEOS_E2E_MODE=auto runs P in auto mode
 claude --plugin-dir ./plugins/ai-eos   # try the working copy in any project
+claude plugin test plugins/ai-eos      # the live view module against the engine's test kit
 ```
 
 Releasing a new plugin version: [plugins/ai-eos/docs/release-management.md](plugins/ai-eos/docs/release-management.md).

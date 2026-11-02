@@ -25,6 +25,10 @@
 | A run feels slow | Unknown where time goes | `node <plugin>/scripts/aieos.mjs report timing`: time per stage, per agent (with model), per check, and prompts you answered |
 | Too many permission prompts | `auto_allow` off, no workspace yet, or the change is outside the plan | Keep `"auto_allow": true`; run `aieos config install-settings`; give the P2 file to a task in the plan instead of editing it ad hoc; or tune `guards.exempt_paths` |
 | Stop hook blocks with "has no recovery record" | A mandatory check failed and was not recorded | `aieos recovery open --check <CHK> --category <c>` or report the workflow as not complete |
+| Live view pane not shown | Terminal narrower than 110 columns in fullscreen (the pane is then drawn inline above the prompt), the pane was closed, mods disabled by policy, or an untrusted workspace | Widen the terminal or look above the prompt; `/ai-eos-live open`; check that mods are enabled for the workspace (a mod written by Claude in a session needs you to turn mods on); `claude --debug` prints `ai-eos: ui.render hook skipped …` with the reason |
+| No tokens or cost in the band | Usage comes from `turn.complete`, which fires once a turn ends; `claude -p` runs have no surface and draw nothing | Wait for the first completed turn; in headless runs read `aieos report timing --tokens` instead |
+| Animations are distracting | `live.motion` is `full` | Set `"live": { "motion": "reduced" }` (glyphs still change, nothing tweens) or `"off"` (static redraw on change) in `engineering/ai-eos.config.json` |
+| Too many cards in the transcript | `live.cards` is `all` | Set `live.cards` to `milestones` (default) or `off` |
 
 ## Diagnostics
 
@@ -33,6 +37,7 @@ node <aieos> state get --json            # full status
 node <aieos> config validate             # config errors (defaults are used when invalid)
 node <aieos> approval status             # why an approval is (in)valid
 node <aieos> lock list                   # running tasks and bindings
+node <aieos> events tail                 # the last events of the log the live view reads
 claude --debug --plugin-dir ./plugins/ai-eos   # hook execution details
 ```
 

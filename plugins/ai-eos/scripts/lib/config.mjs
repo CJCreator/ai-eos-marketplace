@@ -45,6 +45,10 @@ export const DEFAULTS = Object.freeze({
   deploy: { commands: [], post_deploy_checks: [] },
   // Model routing per agent and task complexity (scripts/lib/models.mjs).
   models: structuredClone(MODEL_DEFAULTS),
+  // Live view inside Claude Code (hooks/register.tsx): the pane and the band above the prompt.
+  // motion: full | reduced (no tweens or marquee) | off (static redraw on change). cards: all |
+  // milestones (dispatch, verified, failed, blocked, completed) | off. budget_usd is informational.
+  live: { enabled: true, auto_open: true, motion: 'full', cards: 'milestones', notify: true, tick_ms: 1000, budget_usd: null },
 });
 
 /**
@@ -65,7 +69,7 @@ export function loadConfig(root) {
   const config = structuredClone(DEFAULTS);
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') continue;
-    if (['guards', 'format', 'deploy', 'models'].includes(key)) {
+    if (['guards', 'format', 'deploy', 'models', 'live'].includes(key)) {
       config[key] = { ...config[key], ...value };
     } else {
       config[key] = value;

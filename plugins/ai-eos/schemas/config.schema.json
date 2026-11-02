@@ -97,6 +97,20 @@
         "commands": { "$ref": "#/$defs/stringList" },
         "post_deploy_checks": { "type": "array", "items": { "type": "string", "pattern": "^CHK-[A-Z0-9][A-Z0-9-]{1,40}$" } }
       }
+    },
+    "live": {
+      "description": "Live view inside Claude Code: the AI-EOS pane, the band above the prompt, step cards, notifications. Display only; nothing here changes what the guards allow or deny.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "description": "Load the live view at all.", "type": "boolean" },
+        "auto_open": { "description": "Open the pane when a workspace is detected.", "type": "boolean" },
+        "motion": { "description": "full: spinner, bar fill and counter tweens; reduced: state glyphs change, nothing tweens; off: static redraw on change only.", "enum": ["full", "reduced", "off"] },
+        "cards": { "description": "Step cards left in the transcript: all events, milestones only (dispatch, verified, failed, blocked, completed) or none.", "enum": ["all", "milestones", "off"] },
+        "notify": { "description": "OS notification when a permission prompt waits, the workflow blocks or completes, or a release is deployed.", "type": "boolean" },
+        "tick_ms": { "description": "Refresh interval of running rows while something runs (ms).", "type": "integer", "minimum": 100, "maximum": 10000 },
+        "budget_usd": { "description": "Optional cost budget for the bar and footer (amber at 80 %). Informational: the plugin never stops a run on cost.", "type": ["number", "null"], "minimum": 0 }
+      }
     }
   },
   "$defs": {

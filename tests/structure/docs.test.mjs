@@ -48,6 +48,27 @@ test('relative links in Markdown resolve', () => {
   assert.deepEqual(broken, []);
 });
 
+test('CHANGELOG top entry is the plugin version and the live view is documented', () => {
+  const version = JSON.parse(fs.readFileSync(path.join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+  const changelog = fs.readFileSync(path.join(PLUGIN, 'CHANGELOG.md'), 'utf8');
+  const top = /^## \[(\d+\.\d+\.\d+)\]/m.exec(changelog);
+  assert.equal(top?.[1], version, 'the first CHANGELOG entry is the shipped version');
+  const docs = (name) => fs.readFileSync(path.join(PLUGIN, 'docs', `${name}.md`), 'utf8');
+  assert.match(docs('hooks-guide'), /^## Hooks module \(live view\)/m);
+  for (const hook of ['ui.render', 'turn.complete', 'command.run', 'ui.close', 'tool.call']) assert.ok(docs('hooks-guide').includes(hook), `hooks guide mentions ${hook}`);
+  assert.match(docs('troubleshooting'), /\/ai-eos-live open/);
+  assert.match(docs('troubleshooting'), /live\.motion/);
+  assert.match(docs('developer-guide'), /claude plugin test/);
+  for (const t of ['state', 'task', 'dispatch', 'report', 'lock', 'check', 'recovery', 'prompt', 'tool', 'progress', 'archive', 'usage']) {
+    assert.match(docs('developer-guide'), new RegExp(`^\\| \`${t}\` \\|`, 'm'), `developer guide lists the ${t} event`);
+  }
+  for (const file of [path.join(PLUGIN, 'README.md'), path.join(REPO, 'README.md')]) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.match(text, /^## Live view/m, `${path.relative(REPO, file)} has a Live view section`);
+    assert.ok(text.includes('/ai-eos-live'), `${path.relative(REPO, file)} names /ai-eos-live`);
+  }
+});
+
 test('documented CLI commands exist in the engine', () => {
   const help = fs.readFileSync(path.join(PLUGIN, 'scripts', 'lib', 'cli.mjs'), 'utf8');
   const guide = fs.readFileSync(path.join(PLUGIN, 'docs', 'developer-guide.md'), 'utf8');

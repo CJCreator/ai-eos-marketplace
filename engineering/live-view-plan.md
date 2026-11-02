@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **AWAITING_APPROVAL** |
+| Status | **IMPLEMENTED** (2026-11-02, branch ccr-f772a247-7l8ta0; live scenario P re-run pending) |
 | Date | 2026-11-02 |
 | Goal | A pane beside the chat that shows, while a workflow runs, which agent is doing what and how far the run has come. No browser, no extra process. |
 | Builds on | 1.4.0 (`engineering/.ai-eos/*.json`, hooks, `aieos report timing`) |
@@ -241,7 +241,24 @@ five waves of up to four agents; estimated five working sessions.
 | LV-AC-9 | Per-task tokens in the pane equal the sum of that agent's `turn.complete` usages; workflow totals match `usage.json` and `report timing --tokens` | hook test feeding synthetic `turn.complete` events |
 | LV-AC-10 | Every milestone of scenario P leaves one card in the transcript under `live.cards: milestones`; none under `off` | test-kit `Placed` renders |
 
-## 7. Out of scope (later)
+## 7. Implementation notes (what differs from the plan above)
+
+- One plugin carries both the command hooks and the hooks module (`hooks/hooks.json` has `hooks` and `modules`);
+  no companion plugin was needed (LV-000).
+- The validator accepts `read`/`update` only on atoms declared with `atom(...)` in the same file, so
+  `hooks/live/state.ts` exports the shapes and initial values and each drawing file re-declares the atoms it reads.
+- The completion bar is a `Raster` repainted by the motion atom's redraw at 8 frames a second (125 ms ticks) while a
+  tween runs, not a 30 fps `$.ui.blit` loop: the same smooth fill at a lower cost, and one code path for all surfaces.
+- `waited_ms` on prompt events is not recorded (the Notification hook has no resolution signal); the board clears a
+  prompt on the next tool or report event and the pane shows "waiting since".
+- Tool events are logged for the main session too (`agent_type: main`), not only for lock-holding agents.
+- Non-COMPLETED phases are capped at 99.9 % so the bar reaches 100 only at COMPLETED.
+- `nextCommand`: READY → `/ai-eos:ship`, IN_PROGRESS → `/ai-eos:status`, INTEGRATING → `/ai-eos:review`.
+- Per-task cost is an estimate: the session cost (authoritative) multiplied by the task's token share.
+- Tests: 165 engine/hook/structure/integration tests and 17 module tests (`claude plugin test`), all passing;
+  `claude plugin validate --strict` passes for plugin and marketplace with no gating `tool.call`/`tool.check` hooks.
+
+## 8. Out of scope (later)
 
 Browser dashboard, GitHub PR summary comment, archived HTML run report, sound cues, images in the pane
 (the `Image` element exists but needs a terminal that draws them).

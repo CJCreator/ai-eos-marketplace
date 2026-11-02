@@ -4,6 +4,128 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.4.0] - 2026-11-01
+
+Built for unattended use in Claude Code's auto mode. An adversarial review of 1.1–1.4 (seven reviewer lenses,
+findings verified) closed the guard bypasses listed under Security.
+
+### Security
+- A write target the guard cannot resolve (`$VAR`, `$(…)`, after `cd -` or `cd $DIR`) is never auto-allowed: denied
+  for agents, asked for the orchestrator. Previously such writes reached outside ownership, `.env` and `.claude/`.
+- Writes through a symlink are checked against the real path; `cp -t`, `sort -o`, `curl -o`, `wget -O`, `sponge`
+  targets are checked; `… | xargs rm`, `rimraf`, `mv` out of the project ask; inline/heredoc scripts that write
+  (`node -e`, `python -c`, `python -` …) are denied for agents and ask for the orchestrator; bulk writers the guard
+  cannot enumerate (`git apply|am|cherry-pick|merge|pull|stash pop`, `patch`, `tar x`, `unzip`) likewise.
+- The engine auto-allow applies only to a bare `node` from PATH; a wrapped or non-standard invocation of a
+  state-changing subcommand asks. `sort -o` after a pipe is not a read-only filter.
+- Modified-script rule covers stdin (`node < x.js`), preload flags (`-r`, `--import`), directory entry points, scripts
+  in temp directories and case-insensitive paths; test files and validation commands are exempt.
+
+### Added
+- `aieos archive`: closes a finished workflow (records copied to `engineering/archive/<workflow_id>/`, verified
+  requirements marked `implemented`, workspace reset; repository-level artifacts and the config kept).
+  `/ai-eos:analyze` runs it from `COMPLETED`. `implemented`/`verified` requirements are closed for planning.
+- `/ai-eos:status`: read-only status command.
+- `aieos guard explain <command> | --write <path> [--agent <a>] [--task <T>]`: the guards' decision and reason.
+- Modified-script rule: running a file written during the workflow (`node x.js`, `bash x.sh`, `./x.sh` …) asks,
+  unless it is a validation command or a test run.
+- Plan-definition rule: orchestrator edits to `tasks.json`/`plan.md` while the plan runs ask in every mode.
+- Before a plan exists (`ANALYZING`, `PLANNING`), orchestrator source edits ask.
+- `guards.concerns = "classifier"`: in auto mode, removal/unplanned-P2/off-plan concerns go to Claude Code's
+  classifier (reason passed as context) instead of prompting; governance, plan changes and modified scripts still ask.
+- Stale locks: `aieos lock list` reports idle time and `STALE` (`stale_lock_minutes`, default 45);
+  `aieos lock release --stale`; status shows it; skills re-dispatch once.
+- Task packets include the dependencies' reports (summary, files, handoff, risks).
+- `serial: true` on a check (config or task validation; `check add --serial`): runs alone after the parallel batch.
+- `plan check` warns when an ownership glob's directory does not exist (typo that would block every edit).
+- `commit_on_ship` (default false): `/ai-eos:ship` commits after a passing gate.
+- `config install-settings --auto` sets `permissions.defaultMode: "auto"` in user settings.
+- `aieos tasks dispatch`: locks every dispatchable task and returns packets and routed models in one call.
+- `aieos plan amend <TASK> --add-files …`: widen a task's ownership without a full re-plan (re-approval applies).
+- `/ai-eos:analyze --no-questions`; only plan-changing questions are asked otherwise.
+- `check run-many` skips checks whose open recovery item waits for an unreported fix task (no burned attempts).
+- `/ai-eos:verify reopen|unblock` return the tasks they blocked to READY; a shared check's failure blocks only tasks that ran.
+- A late report from a replaced (stale) agent no longer takes over the task.
+- Shell writes into build/scratch directories (`dist/`, `coverage/`, `tmp/` …) need no ownership.
+- Orchestrator dependency/migration exemptions follow tasks being worked, not every task of the plan.
+- Settings template drops bare `Write`/`Edit` and broad `cp`/`mv`/`mkdir`/`touch` allow rules (the guards decide those).
+- SessionStart context also on `fork`; recovery-log appends serialized; e2e runner removes its temp projects
+  (`AIEOS_E2E_KEEP=1` keeps them).
+- `init` ignores runtime churn (`locks.json`, `touched.json`, `prompts.jsonl`, `checkpoints/`, `evidence/logs/`)
+  via `engineering/.ai-eos/.gitignore`; evidence JSON and reports stay committed.
+
+### Changed
+- Agent files declare `model: inherit`; the orchestrator passes the routed model on every dispatch, so
+  `models.enabled: false` really uses the session model.
+- Plan coverage (P2 files, planned installs/migrations/deletions) also applies when `require_plan_approval` is false.
+- A dispatch after an invalid report or a `failed` report steps the model up one level.
+- `checks.md` rendering is serialized (parallel runs could lose a row).
+- Settings template: no `ask` rules (they prompt even in auto mode and even when the guard allows) and no wildcard
+  interpreter allow rules (auto mode drops them). Pin `v1.4.0`.
+- Guard hooks share one evaluation library (`scripts/lib/guardctx.mjs`) with `guard explain`.
+
+### Fixed
+- Agent guide listed Write/Edit tools for security-engineer; it has none.
+
+## [1.3.0] - 2026-11-01
+
+### Added
+- `/ai-eos:ship`: run → review → corrections → verify in one command after plan approval; resumable; stops only for
+  developer decisions; never releases.
+- `aieos check run-many <CHK>...` runs checks in parallel (`parallel_checks`, default 4; `--serial`), one evidence
+  record per check, in one tool call.
+- `--if-stale` on `check run`/`run-many`: reuses the latest PASS when the code fingerprint and command are unchanged,
+  no recovery item is open and it ran after the reports of the tasks using it. Skills use it everywhere.
+- `files_deleted` per task: deletions the approved plan lists run without a prompt and are shown in `plan.md`;
+  other deletions still ask.
+- Reviewer models sized by the diff (`aieos config models --review [--base <ref>]`): small diffs without sensitive
+  files use `review_small_model` (sonnet); large or sensitive diffs use opus.
+- `aieos report timing`: time per workflow stage, per task (agent time, verification wait, routed model), per check,
+  and the permission prompts answered (new `Notification` hook logs them).
+
+### Changed
+- `/ai-eos:analyze` starts all three analysts in parallel; the repository analyst classifies the request's features
+  and the orchestrator maps them to REQ IDs.
+- Task packets and engineer agents: run only your own tests while other agents edit; full validation once at the end;
+  failures in other agents' files are reported, not debugged.
+- The settings template pins the marketplace to the current release tag (`v1.3.0`); a structure test keeps the pin
+  equal to the plugin version. Tag the release when it is merged.
+- Docs: signed approvals are no longer described as "planned for 1.1".
+
+## [1.2.0] - 2026-11-01
+
+### Added
+- Model routing (`scripts/lib/models.mjs`, `models` config): every agent dispatch runs on the model suited to the work.
+  code-reviewer, security-engineer and architecture-analyst use opus; requirement/repository analysts and the release
+  engineer use sonnet; implementation tasks are routed by complexity (XS haiku, S/M sonnet, L/XL opus); P2 and
+  critical tasks get at least opus; each failed correction escalates one step; `regulated` keeps reviews on opus.
+- `aieos tasks ready --json` returns `models` per dispatchable task; `aieos task packet --json` returns `model`;
+  `aieos config models` prints the routing table.
+
+### Changed
+- Agent frontmatter `model` is the per-agent default instead of `inherit`. Set `models.enabled: false` for the old
+  behavior (every agent on the session model).
+- Planning guidance: complexity now selects the implementing model, so tasks must be sized honestly.
+
+## [1.1.0] - 2026-11-01
+
+### Added
+- `auto_allow` config option (default `true`): in a project with a workspace, the guards approve every call they have no
+  objection to, so in-plan work runs without permission prompts. Deletions (`rm`, `unlink`, `git rm`, `git branch -d`,
+  `find -delete`, dependency removal, destructive migrations) and changes outside the approved plan still ask.
+- `aieos config install-settings [--local]`: merges the settings template into `.claude/settings.json` (adds rules only).
+- Settings template `permissions.allow` list for read-only, build and test commands of common stacks.
+- `plan.md` lists the P2 files each task owns ("Sensitive (P2) changes approved with this plan").
+- Live scenario P: runs `/ai-eos:run` and `/ai-eos:verify` with no pre-approved tools and fails on any permission prompt.
+
+### Changed
+- Default `max_parallel_agents` is 7 (was 3).
+- P2 files a task owns are covered by the plan approval: no second prompt when its agent edits them, or installs
+  dependencies / runs migrations its task owns.
+- `aieos check run` and `recovery attempt` are auto-allowed when the check comes from the config or approved plan and
+  its command passes the guard.
+- Engine commands keep their auto-allow when followed by a read-only pipe filter (`| head`, `| jq …`).
+
 ## [1.0.0] - 2026-10-30
 
 ### Added

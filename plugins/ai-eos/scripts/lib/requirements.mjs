@@ -4,7 +4,8 @@ import { readText } from './io.mjs';
 import { workspace } from './paths.mjs';
 
 const HEADING = /^(#{2,4})\s+(REQ-\d{3,})\s*(?:—|–|-|:)\s*(.+?)\s*$/;
-export const INACTIVE_STATUSES = new Set(['deferred', 'rejected']);
+// Closed requirements: not planned again. `implemented`/`verified` are set by `aieos archive` (or by hand).
+export const INACTIVE_STATUSES = new Set(['deferred', 'rejected', 'implemented', 'verified']);
 
 /** Remove fenced code blocks and HTML comments so examples are never parsed as requirements. */
 export function stripNonContent(text) {

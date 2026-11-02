@@ -1,5 +1,6 @@
 // Project configuration: engineering/ai-eos.config.json merged over safe defaults.
 import { readJson } from './io.mjs';
+import { MODEL_DEFAULTS } from './models.mjs';
 import { workspace } from './paths.mjs';
 import { validateWith } from './schema.mjs';
 
@@ -12,7 +13,16 @@ export const DEFAULTS = Object.freeze({
   schema_version: 1,
   require_plan_approval: true,
   max_recovery_attempts: 3,
-  max_parallel_agents: 3,
+  max_parallel_agents: 7,
+  // Checks `aieos check run-many` runs at the same time (1 = one after another).
+  parallel_checks: 4,
+  // A lock older than this with no file activity from its agent counts as stale (agent died silently).
+  stale_lock_minutes: 45,
+  // /ai-eos:ship commits the result when true.
+  commit_on_ship: false,
+  // Hooks auto-allow tool calls the guards have no objection to; deletions and changes outside
+  // the approved plan still ask, and deny rules always apply. Set false for prompts as usual.
+  auto_allow: true,
   regulated: false,
   mandatory_categories: ['build', 'lint', 'typecheck', 'unit'],
   checks: [],
@@ -26,10 +36,15 @@ export const DEFAULTS = Object.freeze({
     extra_deploy_commands: [],
     allow_commands: [],
     protected_branches: ['main', 'master', 'production', 'prod', 'release/*'],
+    // "ask": deletions, unplanned P2 and off-plan concerns prompt you. "classifier": in auto mode, leave
+    // them to Claude Code's classifier (governance/outward-facing/modified-script concerns still ask).
+    concerns: 'ask',
   },
   format: { enabled: false, commands: {}, timeout_s: 15 },
   syntax_checks: true,
   deploy: { commands: [], post_deploy_checks: [] },
+  // Model routing per agent and task complexity (scripts/lib/models.mjs).
+  models: structuredClone(MODEL_DEFAULTS),
 });
 
 /**
@@ -50,7 +65,7 @@ export function loadConfig(root) {
   const config = structuredClone(DEFAULTS);
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') continue;
-    if (['guards', 'format', 'deploy'].includes(key)) {
+    if (['guards', 'format', 'deploy', 'models'].includes(key)) {
       config[key] = { ...config[key], ...value };
     } else {
       config[key] = value;

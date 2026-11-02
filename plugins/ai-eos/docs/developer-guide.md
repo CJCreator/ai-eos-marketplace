@@ -22,11 +22,24 @@ preserve it across compaction.
 
 - **Plans** (`/ai-eos:plan approve`) before any implementation, if `require_plan_approval` is true (default).
 - **Releases** (`/ai-eos:release approve`) before any deployment. This is always required.
-- **P2 prompts** during execution: dependency changes, migrations, auth/security code, CI/infra files, governance config.
+- **P2 changes** are approved with the plan when a task owns them (`plan.md` lists them). During execution you are
+  asked only for deletions and for changes outside the approved plan (`auto_allow`, see docs/security.md).
 - **Recovery decisions** (typed by you; the model cannot trigger them):
   `/ai-eos:verify reopen REC-NNN <reason>` (new attempt budget for a BLOCKED failure),
   `/ai-eos:verify unblock RECOVERING|PLANNING|ANALYZING <reason>` (leave BLOCKED),
   `/ai-eos:review accept F-NNN <reason>` (accept a finding as a known risk).
+
+## The next feature
+
+A workflow ends `COMPLETED`. Type `/ai-eos:analyze <next request>`: it runs `aieos archive` first, which copies every
+record of the finished workflow (plan, evidence, logs, reports, approvals, state) to
+`engineering/archive/<workflow_id>/`, marks the requirements it verified `implemented` (closed: new work needs new
+`REQ-` IDs), resets the workflow-specific artifacts, and keeps `requirements.md`, `repo-analysis.md`,
+`architecture.md`, `risks.md`, `decisions.md` and the config with its checks. To change the finished feature instead,
+`/ai-eos:plan` re-plans the same workflow. `aieos archive --force --reason "<why>"` closes an unfinished one.
+
+`/ai-eos:status` shows where everything stands at any time; `aieos report timing` shows where the time went;
+`aieos guard explain <command>` explains a permission decision.
 
 ## The `aieos` CLI
 
@@ -35,6 +48,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
+| Added in 1.1–1.4 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing`, `archive`, `guard explain`, `lock release --stale`, `plan amend` |
 | Workspace | `init` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
 | Analysis | `detect` · `trace` · `scan secrets [--fail-on-findings]` |
 | Planning | `plan check [--submit]` · `plan render` · `plan hash` · `tasks ready` · `tasks waves` |

@@ -15,7 +15,9 @@ anyone changes it.
 ## Inputs you receive from the orchestrator
 
 - A task ID (for example `REPO-001`), the project root, the `aieos` CLI path, and the output of `aieos detect`.
-- The requirement IDs from `engineering/requirements.md` (if any).
+- The requirement IDs from `engineering/requirements.md` if they exist, otherwise the **request text**: you run in
+  parallel with the requirement analyst. Then classify the request's features (ID column `F1`, `F2`, …, named after
+  the feature); the orchestrator maps them to REQ IDs afterwards.
 
 ## Workflow
 
@@ -23,7 +25,7 @@ anyone changes it.
 2. Apply the `repository-intelligence` skill. Map stack and versions, entry points, modules and their dependencies,
    APIs (method, path, handler, auth), data access and migrations, authentication/authorization, tests (framework,
    command, rough count), configuration (variable **names** only), CI/CD.
-3. For every requirement, search for the implementation and read the logic. Classify it:
+3. For every requirement (or requested feature), search for the implementation and read the logic. Classify it:
    `COMPLETE` (implemented and evidenced), `PARTIAL` (some acceptance criteria unmet), `MISSING` (searched and not
    found; list what you searched), `UNVERIFIED` (code exists but behavior not confirmed). **Never infer status from
    file names.**

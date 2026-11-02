@@ -9,7 +9,7 @@ import { cleanup, decisionOf, FIXTURES, hook, HOOKS, PLUGIN, read, readJson, tem
 const dirs = [];
 after(() => dirs.forEach(cleanup));
 
-const HOOK_NAMES = ['session-start', 'prompt-expansion', 'guard-bash', 'guard-write', 'guard-read', 'post-write', 'post-bash', 'subagent-stop', 'stop', 'pre-compact'];
+const HOOK_NAMES = ['session-start', 'prompt-expansion', 'guard-bash', 'guard-write', 'guard-read', 'post-write', 'post-bash', 'subagent-stop', 'stop', 'pre-compact', 'notification'];
 const DOCUMENTED_EVENTS = new Set([
   'SessionStart', 'Setup', 'UserPromptSubmit', 'UserPromptExpansion', 'PreToolUse', 'PermissionRequest', 'PermissionDenied',
   'PostToolUse', 'PostToolUseFailure', 'PostToolBatch', 'Notification', 'MessageDisplay', 'SubagentStart', 'SubagentStop',
@@ -73,12 +73,26 @@ test('PreToolUse decision output shape matches the documented contract', () => {
   assert.equal(typeof r.json.hookSpecificOutput.permissionDecisionReason, 'string');
 });
 
-test('guards never emit allow for ordinary tool calls (user permissions stay in charge)', () => {
+test('auto_allow (default): guards allow clean calls and still ask for deletions', () => {
   const dir = tempProject('node-web');
   dirs.push(dir);
+  assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' } })), 'allow');
+  assert.equal(decisionOf(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'README.md') } })), 'allow');
+  assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'rm src/server/app.js' } })), 'ask');
+  assert.equal(hook('guard-read', { cwd: dir, tool_name: 'Read', tool_input: { file_path: path.join(dir, 'src', 'server', 'app.js') } }).stdout, '');
+});
+
+test('guards never emit allow for ordinary tool calls when auto_allow is off or there is no workspace', () => {
+  const dir = tempProject('node-web');
+  dirs.push(dir);
+  const cfgFile = path.join(dir, 'engineering', 'ai-eos.config.json');
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfgFile, 'utf8')), auto_allow: false }, null, 2));
   assert.equal(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' } }).stdout, '');
   assert.equal(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'README.md') } }).stdout, '');
-  assert.equal(hook('guard-read', { cwd: dir, tool_name: 'Read', tool_input: { file_path: path.join(dir, 'src', 'server', 'app.js') } }).stdout, '');
+  const bare = tempProject('node-web', { init: false });
+  dirs.push(bare);
+  assert.equal(hook('guard-bash', { cwd: bare, tool_name: 'Bash', tool_input: { command: 'npm test' } }).stdout, '');
+  assert.equal(hook('guard-write', { cwd: bare, tool_name: 'Write', tool_input: { file_path: path.join(bare, 'README.md') } }).stdout, '');
 });
 
 test('captured Windows subagent payload: backslash paths resolve and ownership applies', () => {

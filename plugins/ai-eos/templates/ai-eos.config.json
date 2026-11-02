@@ -2,7 +2,20 @@
   "schema_version": 1,
   "require_plan_approval": true,
   "max_recovery_attempts": 3,
-  "max_parallel_agents": 3,
+  "max_parallel_agents": 7,
+  "parallel_checks": 4,
+  "stale_lock_minutes": 45,
+  "commit_on_ship": false,
+  "auto_allow": true,
+  "models": {
+    "enabled": true,
+    "agents": {},
+    "by_complexity": { "XS": "haiku", "S": "sonnet", "M": "sonnet", "L": "opus", "XL": "opus" },
+    "sensitive_min": "opus",
+    "escalate_on_recovery": true,
+    "review_small_diff_lines": 150,
+    "review_small_model": "sonnet"
+  },
   "regulated": false,
   "mandatory_categories": ["build", "lint", "typecheck", "unit"],
   "checks": [],
@@ -15,7 +28,8 @@
     "extra_sensitive_commands": [],
     "extra_deploy_commands": [],
     "allow_commands": [],
-    "protected_branches": []
+    "protected_branches": [],
+    "concerns": "ask"
   },
   "format": { "enabled": false, "commands": {}, "timeout_s": 15 },
   "syntax_checks": true,

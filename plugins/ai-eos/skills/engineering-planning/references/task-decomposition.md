@@ -2,13 +2,17 @@
 
 ## Sizing
 
-| Complexity | Typical scope |
-|---|---|
-| XS | One function or config value plus a test |
-| S | One endpoint/component plus tests |
-| M | A feature slice across 3–6 files in one layer |
-| L | A cross-cutting change in one layer; consider splitting |
-| XL | Too big. Split it. |
+| Complexity | Typical scope | Model the agent runs on (default routing) |
+|---|---|---|
+| XS | One function or config value plus a test | haiku (fastest) |
+| S | One endpoint/component plus tests | sonnet |
+| M | A feature slice across 3–6 files in one layer | sonnet |
+| L | A cross-cutting change in one layer; consider splitting | opus |
+| XL | Too big. Split it. | opus |
+
+Complexity selects the implementing agent's model, so size honestly: underrating a task puts a weaker model on
+it, and overrating slows the run. `"permission_level": "P2"` and `"priority": "critical"` raise the model to opus.
+Small, well-specified tasks are the fastest path: they run on fast models and in parallel.
 
 ## Agent assignment
 

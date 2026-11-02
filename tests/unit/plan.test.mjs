@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { computeWaves } from '../../plugins/ai-eos/scripts/lib/plan.mjs';
-import { aieos, cleanup, tempProject, write } from '../helpers/env.mjs';
+import { aieos, cleanup, read, tempProject, write } from '../helpers/env.mjs';
 
 const dirs = [];
 after(() => dirs.forEach(cleanup));
@@ -74,4 +74,25 @@ test('overlapping ownership is serialized into later waves', () => {
   // C-001 (high) sorts before B-001 (low) within the second wave.
   assert.deepEqual(waves, [['A-001'], ['C-001', 'B-001']]);
   assert.deepEqual(serialized, [{ task: 'B-001', conflicts_with: 'A-001' }]);
+});
+
+test('files_deleted must stay inside the task ownership and is rendered in plan.md', () => {
+  const ONE = '# Requirements\n\n## REQ-001 — Health endpoint\n| Field | Value |\n|---|---|\n| Status | approved |\n';
+  const ok = check([task('BE-001', 'backend-engineer', { files_owned: ['src/server/**'], files_deleted: ['src/server/legacy.js'] })], ONE);
+  assert.equal(ok.ok, true, ok.errors.join('\n'));
+  const bad = check([task('BE-001', 'backend-engineer', { files_owned: ['src/server/**'], files_deleted: ['src/frontend/app.js'] })], ONE);
+  assert.ok(bad.errors.some((e) => /files_deleted src\/frontend\/app\.js is not inside/.test(e)), bad.errors.join('\n'));
+  const dir = project([task('BE-001', 'backend-engineer', { files_owned: ['src/server/**', 'package.json'], files_deleted: ['src/server/legacy.js'] })], ONE);
+  aieos(dir, ['plan', 'render']);
+  const md = read(dir, 'engineering/plan.md');
+  assert.match(md, /Deletions approved with this plan:\*\*\n- 🗑 BE-001 deletes `src\/server\/legacy\.js`/);
+  assert.match(md, /Sensitive \(P2\) changes approved with this plan:\*\*\n- ⚑ BE-001 changes `package\.json`/);
+});
+
+test('an ownership glob whose directory does not exist is a warning, not an error', () => {
+  const ONE = '# Requirements\n\n## REQ-001 — Health endpoint\n| Field | Value |\n|---|---|\n| Status | approved |\n';
+  const r = check([task('BE-001', 'backend-engineer', { files_owned: ['src/sever/**', 'src/server/**'] })], ONE);
+  assert.equal(r.ok, true);
+  assert.ok(r.warnings.some((w) => /src\/sever\/ does not exist yet/.test(w)), r.warnings.join('\n'));
+  assert.ok(!r.warnings.some((w) => /src\/server\//.test(w)));
 });

@@ -61,10 +61,20 @@ export function initWorkspace(root) {
     }
   }
 
+  // Runtime churn stays out of git; evidence JSON and agent reports are committed for traceability.
   const ignore = `${ws.dot}/.gitignore`;
+  const IGNORED = ['checkpoints/', '*.lock', '*.tmp', 'locks.json', 'touched.json', 'prompts.jsonl', 'evidence/logs/'];
   if (!exists(ignore)) {
-    atomicWrite(ignore, '# Local-only AI-EOS files\ncheckpoints/\n*.lock\n*.tmp\n');
+    atomicWrite(ignore, `# Local-only AI-EOS files (evidence/*.json and reports/ stay committed)\n${IGNORED.join('\n')}\n`);
     track(ignore, true);
+  } else {
+    const current = fs.readFileSync(ignore, 'utf8');
+    const have = new Set(current.split(/\r?\n/).map((l) => l.trim()));
+    const missing = IGNORED.filter((l) => !have.has(l));
+    if (missing.length) {
+      atomicWrite(ignore, `${current.replace(/\s*$/, '')}\n${missing.join('\n')}\n`);
+      track(ignore, true);
+    } else track(ignore, false);
   }
 
   return { root: ws.root, created, kept };

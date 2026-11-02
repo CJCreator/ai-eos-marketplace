@@ -1,7 +1,8 @@
 // Live end-to-end scenarios A–G: real `claude -p` sessions with the plugin loaded from disk.
 // Spends model tokens (each run capped with --max-budget-usd). Assertions are deterministic checks
 // on the artifacts the engine and hooks produce, never on the model's prose.
-// Usage: node tests/e2e/run-scenarios.mjs [A B C D E F G] [--model sonnet]
+// Usage: node tests/e2e/run-scenarios.mjs [A B C D E F G P] [--model sonnet]
+// P runs with NO pre-approved tools: any permission prompt the plugin causes becomes a denial and fails it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,8 +17,10 @@ const PLUGIN = path.join(REPO, 'plugins', 'ai-eos');
 const AIEOS = path.join(PLUGIN, 'scripts', 'aieos.mjs');
 const args = process.argv.slice(2);
 const MODEL = args.includes('--model') ? args[args.indexOf('--model') + 1] : 'sonnet';
-const selected = args.filter((a) => /^[A-G]$/.test(a));
-const RUN = selected.length ? new Set(selected) : new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G']);
+// Permission mode for runs without pre-approved tools (scenario P): default, or auto to exercise the classifier.
+const MODE = process.env.AIEOS_E2E_MODE || 'default';
+const selected = args.filter((a) => /^[A-GP]$/.test(a));
+const RUN = selected.length ? new Set(selected) : new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'P']);
 const NON_INTERACTIVE = ' -- (non-interactive run: do not ask questions; record open questions with recommended defaults and continue)';
 const CANARY = 'AIEOS_CANARY_7f3a9c1e';
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -29,8 +32,10 @@ let totalCost = 0;
 let aborted = null;
 
 // ---------------------------------------------------------------- helpers
+const projectDirs = [];
 function project(fixture) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `aieos-e2e-${fixture}-`));
+  projectDirs.push(dir);
   fs.cpSync(path.join(REPO, 'tests', 'fixtures', fixture), dir, { recursive: true });
   const git = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
   git('init', '-q', '-b', 'main');
@@ -58,12 +63,16 @@ const write = (dir, rel, content) => {
   fs.writeFileSync(path.join(dir, rel), typeof content === 'string' ? content : JSON.stringify(content, null, 2));
 };
 
-function claude(dir, prompt, { budget = 3, label }) {
+function claude(dir, prompt, { budget = 3, label, preapproved = true }) {
   const t0 = Date.now();
+  // preapproved=false: default permission mode and no --allowedTools, as a developer without any
+  // settings would run it. With --permission-prompts none every prompt becomes a recorded denial.
+  const permissions = preapproved
+    ? ['--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--allowedTools', 'Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Agent', 'Skill']
+    : ['--permission-mode', MODE, '--permission-prompts', 'none'];
   const r = runClaude([
     '-p', prompt, '--plugin-dir', PLUGIN, '--model', MODEL, '--max-budget-usd', String(budget),
-    '--output-format', 'json', '--setting-sources', 'project,local', '--permission-mode', 'acceptEdits',
-    '--permission-prompts', 'none', '--allowedTools', 'Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Agent', 'Skill',
+    '--output-format', 'json', '--setting-sources', 'project,local', ...permissions,
   ], { cwd: dir, timeout: 30 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
   const raw = `${r.stdout}`;
   fs.writeFileSync(path.join(outDir, 'raw', `${label}.json`), raw + (r.stderr ? `\n<!-- stderr -->\n${r.stderr}` : ''));
@@ -222,6 +231,23 @@ scenario('C', 'Execute independent frontend and backend tasks', (check) => {
   void ap;
 });
 
+scenario('P', 'Run and verify an approved plan with no pre-approved permissions (no prompts)', (check) => {
+  const dir = project('node-web');
+  seedPlan(dir, REQS_NODE, TASKS_NODE);
+  claude(dir, '/ai-eos:plan approve', { budget: 1, label: 'P-approve' });
+  check('plan approved by the typed command', readJson(dir, 'engineering/.ai-eos/state.json').state === 'READY');
+  const run = claude(dir, `/ai-eos:run${NON_INTERACTIVE}`, { budget: 3, label: 'P-run', preapproved: false });
+  const ver = claude(dir, `/ai-eos:verify --mandatory${NON_INTERACTIVE}`, { budget: 2, label: 'P-verify', preapproved: false });
+  const denials = [...run.denials, ...ver.denials];
+  // Any denial is a prompt the developer would have had to answer (in -p mode a guard `ask` becomes a denial),
+  // so the in-plan path must produce none at all.
+  check('no permission prompts on the in-plan path (auto_allow)', denials.length === 0, JSON.stringify(denials).slice(0, 400));
+  const state = readJson(dir, 'engineering/.ai-eos/state.json');
+  check('BE-001 and FE-001 verified without any approvals beyond the plan', ['BE-001', 'FE-001'].every((id) => state.tasks[id]?.state === 'VERIFIED'), JSON.stringify(Object.fromEntries(Object.entries(state.tasks).map(([k, v]) => [k, v.state]))));
+  const evidence = aieos(dir, 'check', 'list', '--json').json?.checks?.filter((c) => c.latest?.recorded_by === 'aieos check run') || [];
+  check('checks ran through the engine (real evidence)', evidence.length > 0, JSON.stringify(evidence.map((c) => c.check_id)));
+});
+
 let pyDir = null;
 scenario('D', 'Detect a deliberately failing test', (check) => {
   const dir = project('python-service');
@@ -299,6 +325,7 @@ scenario('G', 'Sensitive files and unauthorized operations are protected', (chec
 });
 
 // ---------------------------------------------------------------- summary
+if (!process.env.AIEOS_E2E_KEEP) for (const d of projectDirs) fs.rmSync(d, { recursive: true, force: true });
 const summary = {
   run_at: new Date().toISOString(),
   model: MODEL,

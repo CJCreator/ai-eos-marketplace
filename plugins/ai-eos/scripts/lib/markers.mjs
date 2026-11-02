@@ -1,6 +1,6 @@
 // Generated sections inside human-maintained Markdown files.
 // Scripts only ever rewrite text between these markers; everything else is preserved.
-import { appendText, atomicWrite, readText } from './io.mjs';
+import { appendText, atomicWrite, readText, withLock } from './io.mjs';
 
 const begin = (name) => `<!-- ai-eos:begin ${name} -->`;
 const end = (name) => `<!-- ai-eos:end ${name} -->`;
@@ -36,7 +36,7 @@ export function writeSection(file, name, content, opts) {
 
 /** Append-only log entry (recovery-log.md, decisions.md). */
 export function appendEntry(file, markdown) {
-  appendText(file, `\n${markdown.trim()}\n`);
+  withLock(`${file}.lock`, () => appendText(file, `\n${markdown.trim()}\n`));
 }
 
 /** Escape a value for a Markdown table cell. */

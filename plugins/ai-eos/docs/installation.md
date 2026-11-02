@@ -17,7 +17,7 @@ All commands below were exercised by `tests/install/install.test.mjs` against a 
 claude plugin marketplace add CJCreator/ai-eos-marketplace          # GitHub shorthand
 # or the full URL: claude plugin marketplace add https://github.com/CJCreator/ai-eos-marketplace.git
 claude plugin install ai-eos@ai-eos-marketplace --scope user
-claude plugin list                                                  # ai-eos@ai-eos-marketplace 1.0.0
+claude plugin list                                                  # ai-eos@ai-eos-marketplace <version>
 ```
 
 In a session: `/plugin marketplace add CJCreator/ai-eos-marketplace`, then `/plugin install ai-eos@ai-eos-marketplace`.
@@ -73,10 +73,11 @@ Third-party marketplaces do not auto-update by default. Enable it per marketplac
 Pin the marketplace to a release tag (`#ref`):
 
 ```bash
-claude plugin marketplace add CJCreator/ai-eos-marketplace#v1.0.0
+claude plugin marketplace add CJCreator/ai-eos-marketplace#v1.4.0
 ```
 
-or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v1.0.0" }`.
+or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v1.4.0" }`. The
+settings template pins the current release; the tag is created when the release is merged (see release management).
 Removing a marketplace uninstalls its plugins. To re-pin: `marketplace remove` → `marketplace add …#vX` → `install`.
 
 ## Rollback

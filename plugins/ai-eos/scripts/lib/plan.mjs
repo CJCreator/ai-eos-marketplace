@@ -1,5 +1,7 @@
 // Plan loading, hashing, validation and execution-wave computation.
-import { anyOverlap, matchAny } from './glob.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { anyOverlap, matchAny, staticPrefix } from './glob.mjs';
 import { readText, sha256Text } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { INACTIVE_STATUSES, loadRequirements } from './requirements.mjs';
@@ -148,7 +150,17 @@ export function planCheck(root, config) {
       const outside = owned.filter((g) => !String(g).replace(/^\.\//, '').startsWith('engineering/'));
       if (outside.length) errors.push(`${where}: ${t.agent} is read-only but owns ${outside.join(', ')}`);
     }
+    for (const d of t.files_deleted || []) {
+      if (!anyOverlap([d], owned, ANCHORED) || !matchAny(String(d).replace(/\*+/g, 'x'), owned, ANCHORED)) {
+        errors.push(`${where}: files_deleted ${d} is not inside the task's files_owned`);
+      }
+    }
     for (const g of owned) {
+      // A typo in an ownership glob means every edit by the agent is denied; catch it at planning time.
+      const prefix = staticPrefix(g);
+      if (prefix && !fs.existsSync(path.join(root, prefix))) {
+        warnings.push(`${where} owns ${g} but ${prefix} does not exist yet (fine if the task creates it; otherwise a typo that would block every edit)`);
+      }
       if (matchAny(String(g).replace(/\*+/g, 'x'), UNOWNABLE) || anyOverlap([g], ['engineering/.ai-eos/**', '.git/**'], ANCHORED)) {
         errors.push(`${where} claims protected path ${g}`);
       }

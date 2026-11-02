@@ -27,7 +27,8 @@ result verbatim, and stop. You cannot perform these actions yourself.
      - `--mandatory`: only checks marked mandatory;
      - `--all`: every check except post-deployment checks;
      - explicit CHK IDs: only those.
-   - Run each with `AIEOS check run <CHK>`. Report results exactly as recorded.
+   - Run them all in one call: `AIEOS check run-many <CHK>... --if-stale` (parallel). A reused PASS is evidence the
+     code has not changed since it ran; it counts like a new run. Report results exactly as recorded.
    - A mandatory *category* with **no registered check** that genuinely does not apply:
      `AIEOS check record CHK-<CATEGORY> --verdict "NOT APPLICABLE" --category <category> --reason "<specific reason>"`.
      Checks that cannot run: `--verdict BLOCKED` with the reason.
@@ -35,10 +36,10 @@ result verbatim, and stop. You cannot perform these actions yourself.
    The engine enforces the 3-attempt limit and escalates to BLOCKED.
    With `--no-recover`: still `AIEOS recovery open --check <CHK> --category <c>` for each FAIL (it must be recorded)
    but make no correction attempts.
-4. After any correction, re-run all mandatory checks. Stale evidence does not count.
+4. After any correction, re-run all mandatory checks (`check run-many … --if-stale` re-runs exactly the stale ones).
 5. Optional coverage review: if acceptance criteria lack tests, dispatch `ai-eos:qa-engineer` read-only with task
    `QAREV-NNN` (NNN = next number not present in `engineering/.ai-eos/reports/`). Its gaps come back as findings.
-   New tests require a planned task.
+   New tests require a planned task. Pass `model` from `AIEOS config models --json` (`agents.<name>`); omit it when the value is `inherit`.
 6. `AIEOS gate --complete`. Only a passing gate sets `COMPLETED`.
 7. `AIEOS trace` and `AIEOS completion-report`.
 

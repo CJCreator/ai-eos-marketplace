@@ -3,7 +3,7 @@ import { RuleError, UsageError } from './errors.mjs';
 import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
 
 const BOOLEAN_FLAGS = new Set([
-  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help',
+  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files',
 ]);
 
 export function parseArgs(argv) {
@@ -11,6 +11,11 @@ export function parseArgs(argv) {
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === '--') {
+      // Everything after `--` is positional (needed to pass a command with its own flags, e.g. guard explain).
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
     if (!arg.startsWith('--')) {
       positional.push(arg);
       continue;
@@ -53,19 +58,22 @@ const COMMANDS = {
   release: '../cmd/release.mjs',
   checkpoint: '../cmd/checkpoint.mjs',
   'completion-report': '../cmd/completion.mjs',
+  guard: '../cmd/guard.mjs',
+  archive: '../cmd/archive.mjs',
 };
 
-const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config']);
+const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard']);
 
 export const HELP = `aieos <command> [args] [--root <dir>] [--json]
 
-Workspace   init · state get | state set <STATE> --reason <text> · config validate | config settings-template
-Analysis    detect · trace · scan secrets [--fail-on-findings]
-Planning    plan check [--submit] · plan render · plan hash · tasks ready · tasks waves
+Workspace   init · state get | state set <STATE> --reason <text> · archive [--force --reason <text>]
+            config validate | config models [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto]
+Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
+Planning    plan check [--submit] · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
-            lock acquire|release <TASK> · lock list · claim <TASK> · report validate <file> · integrate check
-Quality     check list · check run <CHK> · check record <CHK> --verdict <V> --reason <text> [--category <c>]
-            check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…]
+            lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing · integrate check
+Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
+            check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial]
             gate [--for release] [--complete]
 Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>
             recovery attempt <REC> · recovery list · finding add|resolve|list

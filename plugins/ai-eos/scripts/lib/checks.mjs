@@ -29,6 +29,7 @@ export function buildCatalog(root) {
       return;
     }
     existing.mandatory = existing.mandatory || entry.mandatory;
+    existing.serial = existing.serial || entry.serial;
     existing.requirement_ids = [...new Set([...existing.requirement_ids, ...entry.requirement_ids])];
     existing.task_ids = [...new Set([...existing.task_ids, ...entry.task_ids])];
     existing.sources.push(source);
@@ -37,7 +38,7 @@ export function buildCatalog(root) {
     add({
       check_id: c.check_id, name: c.name, command: c.command, category: c.category,
       mandatory: Boolean(c.mandatory), requirement_ids: c.requirement_ids || [], task_ids: [],
-      timeout_s: c.timeout_s || DEFAULT_TIMEOUT_S,
+      timeout_s: c.timeout_s || DEFAULT_TIMEOUT_S, serial: Boolean(c.serial),
     }, 'config');
   }
   for (const t of plan?.tasks || []) {
@@ -45,7 +46,7 @@ export function buildCatalog(root) {
       add({
         check_id: v.check_id, name: v.name, command: v.command, category: v.category,
         mandatory: true, requirement_ids: t.requirement_ids || [], task_ids: [t.task_id],
-        timeout_s: v.timeout_s || DEFAULT_TIMEOUT_S,
+        timeout_s: v.timeout_s || DEFAULT_TIMEOUT_S, serial: Boolean(v.serial),
       }, t.task_id);
     }
   }
@@ -296,6 +297,11 @@ export function recordVerdict(root, checkId, verdict, reason, { category, name }
 
 /** Regenerate checks.md from evidence files (the only source of rows). */
 export function renderChecks(root) {
+  // Parallel check runs render concurrently: serialize the read-modify-write of checks.md.
+  return withLock(`${workspace(root).dot}/checks-md.lock`, () => renderChecksNow(root));
+}
+
+function renderChecksNow(root) {
   const evidence = listEvidence(root);
   const latest = latestByCheck(evidence);
   const catalog = buildCatalog(root);

@@ -16,7 +16,8 @@ that no two agents modify the same files.
 
 ## Required inputs
 
-- Workflow state `READY` (or a running state) and a **valid** plan approval (`aieos approval status plan`).
+- Workflow state `READY` (or a running state) and a **valid** plan approval (`aieos approval status plan`), unless
+  `require_plan_approval` is false.
 - `engineering/.ai-eos/tasks.json`, `ai-eos.config.json` (`max_parallel_agents`).
 
 ## Execution workflow
@@ -25,18 +26,21 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
 
 1. `aieos tasks ready --json` → `dispatchable` (filtered for dependencies, ownership overlap within the wave, and the
    free parallel slots after subtracting running locks).
-2. For each dispatchable task: `aieos lock acquire <TASK>`, then `aieos task packet <TASK>`.
-3. Launch every dispatchable task **in one message** with the Agent tool:
-   `subagent_type: "ai-eos:<agent>"`, `description: "<TASK>: <title>"`, `prompt: <the packet, verbatim>`.
+2. `aieos tasks dispatch --json`: locks every dispatchable task and returns `dispatches[]` (`subagent_type`,
+   `description`, `model`, `packet`). Manual equivalent: `lock acquire <TASK>` + `task packet <TASK>`.
+3. Launch every dispatch **in one message** with the Agent tool: the given `subagent_type`, `description`, `model`
+   (omit when `inherit`), `prompt: <the packet, verbatim>`.
 4. Agents may run in the background; wait for completion notifications rather than polling. The SubagentStop hook
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
 5. As each agent finishes: read its report (`aieos task show <TASK>`) and **inspect the actual diff** of its files.
-6. When **no agent of the wave is still running** (`aieos lock list` is empty): run each reported task's validation
-   checks with `aieos check run <CHK>`, then `aieos task done <TASK>`. A task is verified only by `task done`.
+6. If a completion notification never comes and `aieos lock list` marks the lock `STALE`: `aieos lock release --stale`
+   and re-dispatch once.
+7. When **no agent of the wave is still running** (`aieos lock list` is empty): run each reported task's validation
+   checks together with `aieos check run-many <CHK>... --if-stale`, then `aieos task done <TASK>`. A task is verified only by `task done`.
    An agent's "completed" is a claim, not proof.
-7. Failures: follow the `failure-recovery` skill. Blocked agents: read their blockers; resolve them with the
+8. Failures: follow the `failure-recovery` skill. Blocked agents: read their blockers; resolve them with the
    developer or re-plan (a plan change requires re-approval).
-8. Repeat until no tasks remain. Then `aieos integrate check`, `aieos state set INTEGRATING`, run every mandatory
+9. Repeat until no tasks remain. Then `aieos integrate check`, `aieos state set INTEGRATING`, run every mandatory
    check once, and `aieos state set VERIFYING`.
 
 ## Rules and constraints

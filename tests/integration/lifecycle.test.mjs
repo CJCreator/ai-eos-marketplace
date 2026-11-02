@@ -72,7 +72,7 @@ before(() => {
     tasks: [
       {
         task_id: 'BE-001', requirement_ids: ['REQ-001'], title: 'Add GET /api/health', description: 'Add a health endpoint returning status and version.',
-        agent: 'backend-engineer', priority: 'high', depends_on: [], files_owned: ['src/server/**', 'test/api*.test.js'],
+        agent: 'backend-engineer', priority: 'high', depends_on: [], files_owned: ['src/server/**', 'test/api*.test.js'], files_deleted: ['src/server/legacy.js'],
         acceptance_criteria: ['GET /api/health returns 200 with status ok and the package version'], validation: [unit],
         expected_outputs: ['route', 'unit test'], complexity: 'S', status: 'PENDING',
       },
@@ -123,6 +123,9 @@ describe('AI-EOS lifecycle on node-web', () => {
   });
 
   test('independent tasks are locked in parallel and claimed by their own agents', () => {
+    const ready = aieos(dir, ['tasks', 'ready', '--json']).json;
+    assert.deepEqual(Object.fromEntries(Object.entries(ready.models).map(([k, v]) => [k, v.model])), { 'BE-001': 'sonnet', 'FE-001': 'sonnet' }, 'complexity S routes to sonnet');
+    assert.equal(aieos(dir, ['task', 'packet', 'BE-001', '--json']).json.model, 'sonnet');
     assert.equal(aieos(dir, ['lock', 'acquire', 'BE-001']).code, 0);
     assert.equal(aieos(dir, ['lock', 'acquire', 'FE-001']).code, 0);
     assert.equal(aieos(dir, ['lock', 'acquire', 'BE-001']).code, 1, 'no double lock');
@@ -135,14 +138,28 @@ describe('AI-EOS lifecycle on node-web', () => {
   });
 
   test('file ownership prevents uncontrolled concurrent edits', () => {
-    assert.equal(writeGuard('src/server/app.js', BE), null);
-    assert.equal(writeGuard('test/api-health.test.js', BE), null);
+    assert.equal(writeGuard('src/server/app.js', BE), 'allow', 'in-plan edit: auto_allow');
+    assert.equal(writeGuard('test/api-health.test.js', BE), 'allow');
     assert.equal(writeGuard('src/frontend/render.js', BE), 'deny', 'backend cannot touch frontend files');
-    assert.equal(writeGuard('public/index.html', FE), null);
+    assert.equal(writeGuard('public/index.html', FE), 'allow');
     assert.equal(writeGuard('src/server/app.js', FE), 'deny');
     assert.equal(writeGuard('src/server/app.js'), 'deny', 'main session cannot edit a file a running agent owns');
     assert.equal(writeGuard('src/server/app.js', as('general-purpose', 'gp-1')), 'deny', 'non-AI-EOS subagents blocked too');
     assert.equal(writeGuard('package.json', BE), 'deny', 'outside ownership even if P2');
+  });
+
+  test('auto_allow during the run: in-plan work flows, deletions and off-plan changes ask', () => {
+    assert.equal(writeGuard('scripts/build.js'), 'ask', 'main session edit outside every task: off-plan');
+    assert.equal(writeGuard('engineering/notes/run.md'), 'allow');
+    assert.equal(decisionOf(bash(`node "${AIEOS}" check run CHK-NODE-UNIT`)), 'allow', 'planned check runs without a prompt');
+    assert.equal(decisionOf(bash(`node "${AIEOS}" tasks ready --json | head -40`)), 'allow');
+    assert.equal(decisionOf(bash('npm test', BE)), 'allow');
+    assert.equal(decisionOf(bash('git diff --stat', FE)), 'allow');
+    assert.equal(decisionOf(bash('rm src/server/store.js', BE)), 'ask', 'deleting a file the plan does not list asks');
+    assert.equal(decisionOf(bash('rm src/server/legacy.js', BE)), 'allow', 'deletion listed in files_deleted of the approved plan');
+    assert.equal(decisionOf(bash('rm src/server/legacy.js', FE)), 'deny', 'outside FE-001 ownership');
+    assert.equal(decisionOf(bash('npm install zod', BE)), 'ask', 'BE-001 does not own package.json: unplanned dependency');
+    assert.equal(decisionOf(bash('echo x > src/frontend/x.js', BE)), 'deny', 'shell writes respect ownership');
   });
 
   test('agents implement, post-write tracks changes, reports are validated and captured', () => {

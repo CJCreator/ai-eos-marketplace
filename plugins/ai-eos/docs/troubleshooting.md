@@ -19,7 +19,11 @@
 | Workflow `BLOCKED` | 3 failed correction attempts | Investigate `recovery-log.md`; then type `/ai-eos:verify reopen REC-NNN <reason>` and `/ai-eos:verify unblock RECOVERING <reason>` |
 | `npm test` check passes with 0 tests in CI | Inherited test-runner variables | The runner strips `NODE_TEST_CONTEXT`, `JEST_WORKER_ID`, `VITEST*`, `PYTEST_CURRENT_TEST`. Report other leaks |
 | Check commands behave differently on Windows | Commands run in Git Bash when available, otherwise `cmd.exe` | Install Git for Windows or set `CLAUDE_CODE_GIT_BASH_PATH` |
-| Too many P2 prompts | Default sensitive paths are conservative | Tune `guards.exempt_paths` in `ai-eos.config.json` (reviewed by the team) |
+| "Why did that prompt?" | A guard concern | `node <plugin>/scripts/aieos.mjs guard explain <command>` or `--write <path>` (add `--agent <name> --task <TASK>` to see it as that agent) |
+| An agent never reported; its task stays IN_PROGRESS | The subagent ended without a SubagentStop event | `aieos lock list` flags the lock `STALE` after `stale_lock_minutes`; `aieos lock release --stale`, then re-dispatch |
+| Second feature: `plan check` demands tasks for last feature's requirements | The finished workflow was not archived | `/ai-eos:analyze` archives it (`aieos archive`); verified requirements become `implemented` |
+| A run feels slow | Unknown where time goes | `node <plugin>/scripts/aieos.mjs report timing`: time per stage, per agent (with model), per check, and prompts you answered |
+| Too many permission prompts | `auto_allow` off, no workspace yet, or the change is outside the plan | Keep `"auto_allow": true`; run `aieos config install-settings`; give the P2 file to a task in the plan instead of editing it ad hoc; or tune `guards.exempt_paths` |
 | Stop hook blocks with "has no recovery record" | A mandatory check failed and was not recorded | `aieos recovery open --check <CHK> --category <c>` or report the workflow as not complete |
 
 ## Diagnostics

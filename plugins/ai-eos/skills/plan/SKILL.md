@@ -17,7 +17,7 @@ The developer typed this command. The AI-EOS hook has **already** recorded the a
 deterministically, before you read this. Your only job:
 
 1. Run `AIEOS approval status plan` and report its output verbatim (including any refusal reason).
-2. If approved, say that `/ai-eos:run` will execute the plan. Do not modify any file.
+2. If approved, say that `/ai-eos:ship` (run → review → verify) or `/ai-eos:run` executes the plan. Do not modify any file.
 
 Never try to record, repeat, simulate or work around an approval yourself.
 
@@ -30,7 +30,8 @@ Run `AIEOS approval status` and `AIEOS state get`; report; stop.
 1. `AIEOS state get`, then enter `PLANNING` legally:
    - `PLANNING`: continue. `DRAFT`: stop and ask the developer to run `/ai-eos:analyze` first (you cannot start it).
    - `AWAITING_APPROVAL` or `COMPLETED`: confirm with the developer (it invalidates any approval), then
-     `AIEOS state set PLANNING --reason "re-plan: <why>"`.
+     `AIEOS state set PLANNING --reason "re-plan: <why>"`. For a **new** feature after `COMPLETED`, use
+     `/ai-eos:analyze` instead: it archives the finished workflow first.
    - `READY`, `IN_PROGRESS`, `INTEGRATING`, `VERIFYING`, `RECOVERING`: confirm with the developer and check that
      `AIEOS lock list` shows no running tasks. Then `AIEOS state set AWAITING_APPROVAL --reason "re-plan"` followed
      by `state set PLANNING`.

@@ -1,7 +1,7 @@
 import { approvalStatus } from '../lib/approvals.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
-import { addLock, loadLocks, removeLock } from '../lib/locks.mjs';
+import { addLock, annotateLocks, loadLocks, removeLock } from '../lib/locks.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
 import { syncApprovalState } from '../lib/preconditions.mjs';
 import { loadState, setTaskState, setWorkflowState, taskState } from '../lib/state.mjs';
@@ -9,14 +9,27 @@ import { loadState, setTaskState, setWorkflowState, taskState } from '../lib/sta
 const RUNNABLE_WORKFLOW = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
 const LOCKABLE_TASK = ['PENDING', 'READY', 'FAILED', 'REPORTED', 'VERIFIED'];
 
-export async function run({ root, args, out }) {
+export async function run({ root, args, flags, out }) {
   const [sub, taskId] = args;
+  const { config } = loadConfig(root);
   if (sub === 'list') {
-    const { locks } = loadLocks(root);
-    out.print(locks.map((l) => `${l.task_id} ${l.agent_type} ${l.agent_id ? `bound ${l.agent_id}` : 'unclaimed'} owns ${l.files_owned.join(', ')}`).join('\n') || 'no active locks', { locks });
+    const locks = annotateLocks(root, { staleMinutes: config.stale_lock_minutes });
+    out.print(locks.map((l) => `${l.task_id} ${l.agent_type} ${l.agent_id ? `bound ${l.agent_id}` : 'unclaimed'} idle ${l.idle_minutes}m${l.stale ? ' STALE (no activity; release with `aieos lock release --stale` if its agent never reported)' : ''} owns ${l.files_owned.join(', ')}`).join('\n') || 'no active locks', { locks, stale: locks.filter((l) => l.stale).map((l) => l.task_id) });
     return 0;
   }
-  if (!taskId || !['acquire', 'release'].includes(sub)) throw new UsageError('Usage: aieos lock acquire|release <TASK> · aieos lock list');
+  if (sub === 'release' && flags.stale && !taskId) {
+    const stale = annotateLocks(root, { staleMinutes: config.stale_lock_minutes }).filter((l) => l.stale);
+    const released = [];
+    for (const l of stale) {
+      if (removeLock(root, l.task_id)) {
+        released.push(l.task_id);
+        if (taskState(loadState(root), l.task_id) === 'IN_PROGRESS') setTaskState(root, l.task_id, 'READY', { actor: 'orchestrator', reason: `stale lock released after ${l.idle_minutes} minutes without activity` });
+      }
+    }
+    out.print(released.length ? `Released stale locks: ${released.join(', ')} (tasks back to READY; re-dispatch them)` : 'No stale locks', { ok: true, released });
+    return 0;
+  }
+  if (!taskId || !['acquire', 'release'].includes(sub)) throw new UsageError('Usage: aieos lock acquire|release <TASK> · aieos lock release --stale · aieos lock list');
   const { plan } = loadPlan(root);
   const task = taskById(plan, taskId);
   if (!task) throw new RuleError(`Unknown task ${taskId}`);
@@ -31,9 +44,16 @@ export async function run({ root, args, out }) {
     return 0;
   }
 
+  const lock = acquireLock(root, task, { config });
+  out.print(`Locked ${taskId} for ${lock.agent_type}: ${lock.files_owned.join(', ')}`, { ok: true, lock });
+  return 0;
+}
+
+/** Lock a task for execution after checking the workflow, approval, task state and dependencies. */
+export function acquireLock(root, task, { config = loadConfig(root).config } = {}) {
   syncApprovalState(root);
-  const { config } = loadConfig(root);
   const state = loadState(root);
+  const taskId = task.task_id;
   const unmet = [];
   if (!RUNNABLE_WORKFLOW.includes(state.state)) unmet.push(`Workflow is ${state.state}; tasks run only in ${RUNNABLE_WORKFLOW.join(', ')}`);
   if (config.require_plan_approval) {
@@ -55,6 +75,5 @@ export async function run({ root, args, out }) {
   }
   setTaskState(root, taskId, 'IN_PROGRESS', { actor: 'orchestrator', reason: 'lock acquired' });
   if (state.state === 'READY') setWorkflowState(root, 'IN_PROGRESS', { actor: 'orchestrator', reason: `${taskId} dispatched` });
-  out.print(`Locked ${taskId} for ${lock.agent_type}: ${lock.files_owned.join(', ')}`, { ok: true, lock });
-  return 0;
+  return lock;
 }

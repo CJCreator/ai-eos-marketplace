@@ -1,8 +1,49 @@
 # Agent guide
 
-All agents are plugin subagents invoked as `ai-eos:<name>` with `model: inherit` (they use your session's model).
+All agents are plugin subagents invoked as `ai-eos:<name>`. Each runs on a model chosen for its work (see
+[Model routing](#model-routing)).
 None has the `Agent` tool, so orchestration stays in the main session. Plugin agents cannot carry their own hooks or
 permission modes; least privilege comes from their `tools` list plus the plugin's hooks.
+
+## Model routing
+
+Each dispatch runs on the model suited to the work, not on your session's model. The engine decides
+(`scripts/lib/models.mjs`), so the choice is deterministic; the orchestrator passes it as the Agent tool's `model`
+on every dispatch. Agent files declare `model: inherit`, so a dispatch without an explicit model (routing disabled)
+really runs on your session's model.
+
+| Work | Model | Why |
+|---|---|---|
+| code-reviewer, security-engineer, architecture-analyst | opus (sonnet for small, non-sensitive diffs) | Judgment and missed defects are expensive |
+| requirement-analyst, repository-analyst, release-engineer | sonnet | Structured extraction and writing over many files |
+| Implementation task, complexity XS | haiku | Small, fully specified change: fastest |
+| Implementation task, complexity S / M | sonnet | Strong, fast coding |
+| Implementation task, complexity L / XL | opus | Cross-cutting change |
+| P2 (`permission_level`) or `critical` task | at least opus | Auth, migrations, dependencies, CI |
+| Correction after a failed check | one step up per failed attempt (haiku → sonnet → opus) | The first model was not enough |
+| `regulated: true` | security-engineer and code-reviewer at least opus | |
+
+Your session model stays the orchestrator. See the table for a project with `aieos config models`. Override in
+`engineering/ai-eos.config.json`:
+
+```json
+"models": {
+  "enabled": true,
+  "agents": { "code-reviewer": "sonnet" },
+  "by_complexity": { "XS": "haiku", "S": "sonnet", "M": "sonnet", "L": "opus", "XL": "opus" },
+  "sensitive_min": "opus",
+  "escalate_on_recovery": true
+}
+```
+
+Reviews: `aieos config models --review` sizes the diff against the base. Up to `review_small_diff_lines` (150)
+changed lines with no sensitive (P2) file → reviewers run on `review_small_model` (sonnet); otherwise the table
+above. `regulated` keeps code and security review on opus.
+
+Values: `haiku`, `sonnet`, `opus`, `fable` or `inherit` (session model): the aliases the Agent tool's `model`
+parameter accepts. The recovery ladder (haiku → sonnet → opus) and the P2 floor only apply to ladder values. An `agents` entry wins over
+complexity routing. `"enabled": false` makes every agent use your session model. A dispatch after an invalid report
+or a `failed` report steps up one model, like a failed correction.
 
 ## Responsibility matrix
 
@@ -14,7 +55,7 @@ permission modes; least privilege comes from their `tools` list plus the plugin'
 | frontend-engineer | 3 | Read, Grep, Glob, Edit, Write, Bash | claimed task files (+ `engineering/*.md` notes) | test-strategy | edit outside ownership; bypass design system |
 | backend-engineer | 3 | Read, Grep, Glob, Edit, Write, Bash | claimed task files | test-strategy, security-assessment | unapproved P2 changes |
 | qa-engineer | 3, 5 | Read, Grep, Glob, Edit, Write, Bash | claimed test files | test-strategy, quality-assurance | report proposed tests as executed |
-| security-engineer | 4, 5 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**` | security-assessment | print secrets; claim compliance |
+| security-engineer | 4, 5 | Read, Grep, Glob, Bash | findings only | security-assessment | print secrets; claim compliance |
 | code-reviewer | 4 | Read, Grep, Glob, Bash | nothing | code-review | approve unread code |
 | release-engineer | 8 | Read, Grep, Glob, Bash, Write, Edit | `engineering/**`, claimed version files | release-management, documentation-management | deploy |
 

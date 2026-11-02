@@ -12,6 +12,43 @@
     "require_plan_approval": { "type": "boolean" },
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
     "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "models": {
+      "description": "Model routing for agent dispatches. Values: haiku, sonnet, opus, fable, inherit (session model) or a full model ID.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "agents": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
+        "by_complexity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "XS": { "type": "string", "minLength": 1 }, "S": { "type": "string", "minLength": 1 }, "M": { "type": "string", "minLength": 1 },
+            "L": { "type": "string", "minLength": 1 }, "XL": { "type": "string", "minLength": 1 }
+          }
+        },
+        "sensitive_min": { "type": ["string", "null"] },
+        "escalate_on_recovery": { "type": "boolean" },
+        "review_small_diff_lines": { "type": "integer", "minimum": 0 },
+        "review_small_model": { "type": "string", "minLength": 1 }
+      }
+    },
+    "parallel_checks": {
+      "description": "How many checks `aieos check run-many` runs at the same time (1 = serial).",
+      "type": "integer", "minimum": 1, "maximum": 16
+    },
+    "stale_lock_minutes": {
+      "description": "A task lock older than this with no file activity from its agent is reported as stale by `aieos lock list` and released by `aieos lock release --stale`.",
+      "type": "integer", "minimum": 5, "maximum": 1440
+    },
+    "commit_on_ship": {
+      "description": "When true, /ai-eos:ship ends a completed run with a git commit of the implementation and the engineering records.",
+      "type": "boolean"
+    },
+    "auto_allow": {
+      "description": "Hooks allow tool calls the AI-EOS guards have no objection to without a permission prompt. Deletions and changes outside the approved plan still ask; deny rules always apply.",
+      "type": "boolean"
+    },
     "regulated": {
       "description": "Enable additional privacy, auditability and data-handling review (e.g. healthcare). Never implies compliance.",
       "type": "boolean"
@@ -33,7 +70,11 @@
         "extra_sensitive_commands": { "$ref": "#/$defs/stringList" },
         "extra_deploy_commands": { "$ref": "#/$defs/stringList" },
         "allow_commands": { "$ref": "#/$defs/stringList" },
-        "protected_branches": { "$ref": "#/$defs/stringList" }
+        "protected_branches": { "$ref": "#/$defs/stringList" },
+        "concerns": {
+          "description": "What happens to the guards' ask-level concerns about deletions, unplanned P2 changes and off-plan edits: \"ask\" prompts you (every mode); \"classifier\" leaves them to Claude Code's auto-mode classifier when the session runs in auto mode. Governance, outward-facing and modified-script concerns always ask.",
+          "enum": ["ask", "classifier"]
+        }
       }
     },
     "format": {
@@ -74,7 +115,8 @@
         "category": { "$ref": "#/$defs/category" },
         "requirement_ids": { "type": "array", "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" } },
         "mandatory": { "type": "boolean" },
-        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 }
+        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "serial": { "description": "Run this check alone in `check run-many` (it writes shared outputs such as a build directory).", "type": "boolean" }
       }
     }
   }

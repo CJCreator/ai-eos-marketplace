@@ -14,6 +14,8 @@ import { loadState, newState } from './state.mjs';
 // Artifacts that describe the repository rather than one workflow: kept for the next feature.
 const KEPT_MARKDOWN = new Set(['requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md']);
 const RUNTIME_JSON = ['approvals', 'locks', 'recovery', 'findings', 'touched'];
+// Workflow records without a workspace() key (incremental code review).
+const RUNTIME_DOT_FILES = ['review.json'];
 
 /** Rewrite `| Status | <old> |` to `implemented` inside the sections of the given requirement IDs. */
 export function markRequirementsImplemented(text, ids) {
@@ -113,6 +115,7 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
     try { fs.rmSync(target, { recursive, force: true, maxRetries: 10, retryDelay: 50 }); } catch (err) { failed.push(`${path.relative(root, target)}: ${err.code || err.message}`); }
   };
   for (const key of RUNTIME_JSON) rm(ws[key]);
+  for (const name of RUNTIME_DOT_FILES) rm(`${ws.dot}/${name}`);
   for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, `${ws.dot}/events.1.jsonl`, `${ws.dot}/usage.json`]) rm(target);
   for (const d of [ws.reports, ws.evidence, ws.checkpoints]) rm(d, true);
   for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) rm(path.join(ws.dot, lock));
@@ -121,7 +124,7 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
   }
   atomicWriteJson(ws.state, newState());
   initWorkspace(root);
-  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, prompts, events, usage, reports, evidence, checkpoints)');
+  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, review, prompts, events, usage, reports, evidence, checkpoints)');
   const archiveDir = path.relative(root, dir).replace(/\\/g, '/');
   // The close-out is the first line of the new workspace's log so the live view sees it.
   appendEvent(root, 'archive', { workflow_id: id, archive_dir: archiveDir, final_state: state.state });

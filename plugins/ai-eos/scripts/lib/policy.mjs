@@ -430,7 +430,7 @@ const SUBAGENT_AIEOS = (p, args) => {
   if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
   if (a === 'gate') return !args.includes('--complete');
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
-  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
+  const ro = { state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
 };
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).
@@ -439,7 +439,7 @@ const ORCHESTRATOR_AIEOS = (p) => {
   if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive'].includes(a)) return true;
   const ops = {
     state: ['set'], plan: ['check', 'render', 'hash'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release'], check: ['record', 'add'],
-    recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined],
+    recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark'],
   };
   return a === 'gate' || Boolean(ops[a]?.includes(b));
 };

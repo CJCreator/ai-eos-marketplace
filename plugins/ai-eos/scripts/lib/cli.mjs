@@ -61,6 +61,7 @@ const COMMANDS = {
   guard: '../cmd/guard.mjs',
   archive: '../cmd/archive.mjs',
   events: '../cmd/events.mjs',
+  review: '../cmd/review.mjs',
 };
 
 const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard']);
@@ -77,6 +78,7 @@ Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <te
 Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial]
             gate [--for release] [--complete]
+            review pending [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] · review status
 Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>
             recovery attempt <REC> · recovery list · finding add|resolve|list
 Release     release prepare --version <v> · release status · release mark-deployed · release mark-validated

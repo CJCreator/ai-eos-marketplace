@@ -43,7 +43,7 @@ export function addLock(root, task) {
   return lock;
 }
 
-/** Remove a task's lock. `action` names the event written ('released', or 'stale' for a timed-out agent). */
+/** Remove a task's lock. `action` names the event written ('released', 'stale' for a timed-out agent, 'orphaned' for one of a dead session: lib/resume.mjs). */
 export function removeLock(root, taskId, { action = 'released' } = {}) {
   let agentId = null;
   const removed = updateJson(workspace(root).locks, EMPTY, (data) => {
@@ -88,6 +88,8 @@ export function bindAgent(root, taskId, agentId, agentType) {
  * writes files (stale is independent). Returns every lock annotated with idle_minutes, stale,
  * elapsed_minutes, estimate_ms (null when the task is not in the plan) and overdue.
  * `config` defaults to the project config; `minutes` (taskMinutes) and `plan` are loaded when not given.
+ * The stale rule is the fallback for locks whose session is unknown: `aieos resume` (lib/resume.mjs) frees
+ * locks of a previous, dead Claude Code session at once, using the session_id on each agent's start event.
  */
 export function annotateLocks(root, { staleMinutes = 45, now = Date.now(), config = null, overdueFactor, minutes = null, plan = null } = {}) {
   const { locks } = loadLocks(root);

@@ -1,18 +1,38 @@
-// SessionStart: inject the AI-EOS workflow state into context (inert without a workspace).
+// SessionStart: record the current session (engineering/.ai-eos/session.json, for `aieos resume`) and
+// inject the AI-EOS workflow state into context (inert without a workspace).
 import { latestCheckpoint } from '../../scripts/lib/checkpoint.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
 import { aieosScript, hasWorkspace } from '../../scripts/lib/paths.mjs';
+import { loadConfig } from '../../scripts/lib/config.mjs';
+import { recordSessionStart, resumeReport } from '../../scripts/lib/resume.mjs';
 import { buildStatus, renderStatus } from '../../scripts/lib/status.mjs';
 
 runHook('session-start', async (input) => {
   const root = hookRoot(input);
   if (!hasWorkspace(root)) return;
   const parts = ['## AI-EOS workflow context (engineering/)'];
+  let orphanNote = null;
+  try {
+    if (typeof input.session_id === 'string' && input.session_id) recordSessionStart(root, input.session_id);
+    let config = null;
+    try { config = loadConfig(root).config; } catch { config = null; }
+    const r = resumeReport(root, { staleMinutes: config?.stale_lock_minutes ?? 45, config });
+    if (r.actions.length) {
+      const what = [
+        r.orphans.length ? `locks ${r.orphans.map((o) => o.task_id).join(', ')}` : '',
+        r.reservations.length ? `reservations ${r.reservations.join(', ')}` : '',
+        r.tasks_in_progress_unlocked.length ? `IN_PROGRESS tasks without a lock ${r.tasks_in_progress_unlocked.join(', ')}` : '',
+      ].filter(Boolean).join('; ');
+      orphanNote = `A previous session left work behind (its subagents are gone): ${what}. ` +
+        'Run `aieos resume` to review and `aieos resume --apply` to release them and set their tasks back to READY before dispatching.';
+    }
+  } catch { /* session tracking is advisory: never block the session */ }
   try {
     parts.push(renderStatus(buildStatus(root)));
   } catch (err) {
     parts.push(`The AI-EOS workspace exists but its state could not be read: ${err.message}. Do not proceed with workflow actions until this is fixed.`);
   }
+  if (orphanNote) parts.push(orphanNote);
   if (input.source === 'compact' || input.source === 'resume') {
     const cp = latestCheckpoint(root);
     if (cp) parts.push(`Last checkpoint: ${cp.at}${cp.trigger ? ` (${cp.trigger})` : ''}. See engineering/progress.md.`);

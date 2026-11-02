@@ -8,8 +8,10 @@
 //   task      { task_id, from, to, actor, reason }
 //   dispatch  { task_id, agent, subagent_type, model, wave, rank, critical, scheduling, description }
 //   report    { task_id, agent_id, agent_type, status, valid, transition, superseded }
-//   lock      { task_id, action: 'acquired'|'bound'|'released'|'stale', agent_id }
-//   agent     { action: 'start'|'stop', agent_type, agent_id, task_id }  (AI-EOS subagent began/ended; SubagentStart/SubagentStop hooks; task_id on stop only, when known)
+//   lock      { task_id, action: 'acquired'|'bound'|'released'|'stale'|'orphaned', agent_id }  ('orphaned': freed by `aieos resume --apply`)
+//   agent     { action: 'start'|'stop', agent_type, agent_id, task_id, session_id }  (AI-EOS subagent began/ended; SubagentStart/SubagentStop hooks; task_id on stop only, when known; session_id on start only: the parent Claude Code session)
+//   reservation { id, action: 'reserved'|'bound'|'released'|'orphaned', agent_type, agent_id }  (ad-hoc IDs, lib/adhoc.mjs)
+//   resume    { session_id, released, reservations, tasks_ready }  (`aieos resume --apply` freed what a dead session left: lock task_ids, reservation ids, tasks set back to READY)
 //   check     { check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt, concurrent, concurrent_tasks }
 //   recovery  { id, check_id, action: 'opened'|'attempt'|'resolved'|'blocked'|'reopened'|'note', attempts, max_attempts }
 //   prompt    { tool, summary, agent_type, agent_id }        (a permission prompt the person must answer)

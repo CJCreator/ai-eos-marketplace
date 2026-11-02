@@ -21,6 +21,7 @@ test('subagent-start appends an agent start event for an AI-EOS agent and prints
   assert.equal(events[0].action, 'start');
   assert.equal(events[0].agent_type, 'ai-eos:backend-engineer');
   assert.equal(events[0].agent_id, 'agent-1');
+  assert.equal(events[0].session_id, 's', 'the parent session (aieos resume tells dead-session agents apart by it)');
 });
 
 test('subagent-start ignores non-AI-EOS agents', () => {

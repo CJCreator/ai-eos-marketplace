@@ -14,6 +14,12 @@ export const DEFAULTS = Object.freeze({
   require_plan_approval: true,
   max_recovery_attempts: 3,
   max_parallel_agents: 7,
+  // "rolling": dispatch any ready task from any wave, critical path first, as soon as a slot frees up.
+  // "waves": 1.5.0 behaviour, only tasks of the first wave that has a ready task.
+  scheduling: 'rolling',
+  // "rolling": verify each task as it reports (PASS evidence scoped to exclude running tasks' ownership).
+  // "wave": 1.5.0 behaviour, verify only on a quiet tree (no locks held).
+  verification: 'rolling',
   // Checks `aieos check run-many` runs at the same time (1 = one after another).
   parallel_checks: 4,
   // A lock older than this with no file activity from its agent counts as stale (agent died silently).

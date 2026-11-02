@@ -50,6 +50,11 @@ function renderPlan(root, check) {
   writeSection(file, 'waves', [...waves, ...(warn.length ? ['', ...warn] : []), ...p2Block].join('\n') || '_No waves (plan invalid)._');
 }
 
+/** One-line parallelism summary: width, critical path and the ideal speedup over running one at a time. */
+export function parallelismLine(p) {
+  return `parallelism: ${p.tasks} task(s), ${p.waves} wave(s), max width ${p.max_width}; critical path ${p.critical_path.join(' → ') || '—'} (weight ${p.critical_length} of ${p.total_weight}); speedup ×${p.speedup}`;
+}
+
 export async function run({ root, args, flags, out }) {
   const [sub = 'check'] = args;
   const { config } = loadConfig(root);
@@ -105,8 +110,9 @@ export async function run({ root, args, flags, out }) {
     ...check.errors.map((e) => `  error: ${e}`),
     ...check.warnings.map((w) => `  warning: ${w}`),
     ...check.waves.map((w, i) => `  wave ${i + 1}: ${w.join(', ')}`),
+    ...(check.ok && check.parallelism ? [`  ${parallelismLine(check.parallelism)}`] : []),
   ].join('\n');
-  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, hash: check.hash };
+  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, parallelism: check.parallelism, hash: check.hash };
 
   if (!check.ok) {
     out.print(report, data);

@@ -3,6 +3,8 @@
   "require_plan_approval": true,
   "max_recovery_attempts": 3,
   "max_parallel_agents": 7,
+  "scheduling": "rolling",
+  "verification": "rolling",
   "parallel_checks": 4,
   "stale_lock_minutes": 45,
   "commit_on_ship": false,

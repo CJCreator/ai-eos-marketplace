@@ -12,6 +12,14 @@
     "require_plan_approval": { "type": "boolean" },
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
     "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "scheduling": {
+      "description": "rolling (default): dispatch any ready task from any wave, critical path first, whenever a slot is free. waves: 1.5.0 behaviour, only the first wave with a ready task.",
+      "enum": ["rolling", "waves"]
+    },
+    "verification": {
+      "description": "rolling (default): verify each task as it reports; evidence taken while other tasks run is scoped to exclude their ownership, and a FAIL taken then opens no recovery. wave: 1.5.0 behaviour, verify on a quiet tree only.",
+      "enum": ["rolling", "wave"]
+    },
     "models": {
       "description": "Model routing for agent dispatches. Values: haiku, sonnet, opus, fable, inherit (session model) or a full model ID.",
       "type": "object",

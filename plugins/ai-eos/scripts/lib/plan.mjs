@@ -6,6 +6,7 @@ import { readText, sha256Text } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { INACTIVE_STATUSES, loadRequirements } from './requirements.mjs';
 import { validateWith } from './schema.mjs';
+import { overlappingGlobs, parallelism } from './schedule.mjs';
 
 import { IMPLEMENTATION_AGENTS, READ_ONLY_AGENTS } from './agents.mjs';
 
@@ -105,7 +106,7 @@ export function planCheck(root, config) {
   errors.push(...loadErrors);
   if (readText(ws.md('plan.md'), null) === null) errors.push('engineering/plan.md does not exist');
   if (!plan || !Array.isArray(plan.tasks)) {
-    return { ok: false, errors, warnings, waves: [], serialized: [], plan, hash: null };
+    return { ok: false, errors, warnings, waves: [], serialized: [], parallelism: null, plan, hash: null };
   }
   // Normalize so a schema-invalid task is reported, never crashes the analysis.
   const tasks = plan.tasks.filter((t) => t && typeof t.task_id === 'string').map((t) => ({
@@ -188,7 +189,10 @@ export function planCheck(root, config) {
   const { waves, serialized, cycle } = computeWaves(tasks);
   if (cycle) errors.push(`Dependency cycle among: ${cycle.join(', ')}`);
   for (const s of serialized) {
-    warnings.push(`${s.task} serialized after ${s.conflicts_with} (file ownership may overlap)`);
+    // Name the overlapping globs so the planner can narrow ownership and get the pair running in parallel.
+    const globs = overlappingGlobs(ids.get(s.task)?.files_owned, ids.get(s.conflicts_with)?.files_owned)
+      .map(([a, b]) => (a === b ? `\`${a}\`` : `\`${a}\` ↔ \`${b}\``));
+    warnings.push(`${s.task} serialized after ${s.conflicts_with} (file ownership may overlap${globs.length ? `: ${globs.join(', ')}` : ''})`);
   }
 
   const unique = [...new Set(errors)];
@@ -199,6 +203,7 @@ export function planCheck(root, config) {
     warnings: [...new Set(warnings)],
     waves,
     serialized,
+    parallelism: parallelism({ tasks }, waves),
     plan,
     hash: planHash(root),
   };

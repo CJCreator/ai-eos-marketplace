@@ -89,7 +89,9 @@ describe('AP-4: guard asks under a valid autopilot policy', () => {
     assert.match(reason(w), /parked as D-002/);
     const it = items(dir)[0];
     assert.equal(it.kind, 'permission');
-    assert.deepEqual(it.options, ['allow', 'deny']);
+    assert.deepEqual(it.options, ['allow', 'allow-similar', 'deny'], 'a dependency ask offers allow-similar');
+    assert.deepEqual(it.similar, { category: 'p2:dependency_add', scope: { ecosystem: 'npm' } });
+    assert.deepEqual(items(dir)[1].options, ['allow', 'deny'], 'a path in forbidden_paths: no allow-similar');
     assert.equal(it.status, 'open');
     assert.ok(it.created_at && Array.isArray(it.blocks));
   });
@@ -121,7 +123,7 @@ describe('AP-4: guard asks under a valid autopilot policy', () => {
     assert.equal(decisionOf(writeGuard(dir, 'src/generated/api.js')), 'deny', 'a denied item grants nothing');
     assert.match(message(decide(dir, 'D-001 allow')), /already answered/);
     assert.match(message(decide(dir, 'D-999 allow')), /no such inbox item/);
-    assert.match(message(decide(dir, 'D-004 maybe')), /options are allow \| deny/);
+    assert.match(message(decide(dir, 'D-004 maybe')), /options are allow \| allow-similar \| deny/);
   });
 
   test('AP-5: the scheduler skips tasks blocked by open items and keeps the others running', () => {

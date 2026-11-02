@@ -3,7 +3,15 @@
 // There is no CLI path to answer an item; `aieos inbox` only lists.
 //
 // engineering/.ai-eos/inbox.json: { "items": [ { id, kind, summary, detail, options[], recommended, blocks[], key,
-//   category (questions), created_at, status: "open" | "answered", answer: { option, text, by, at } | null, grant: { key, used_at } | null } ] }
+//   category (questions), similar (permission: { category, scope } | null), workflow_id, created_at,
+//   status: "open" | "answered", answer: { option, text, by, at } | null, grant: { key, used_at } | null } ],
+//   "grants": [ { id: "G-NNN", from_item, category, scope, workflow_id, created_at, uses, last_used_at } ] }
+//
+// allow-similar (feature-scoped grants): a parked permission item whose concern has a `similar` descriptor
+// offers a third option, allow-similar. Answering it records a grant in grants[] that allows later asks of the
+// same category and scope (dependency: same ecosystem, any package; off_plan/removal: inside the same
+// directory; command categories: the same first two words) while the workflow_id is unchanged, so it expires
+// when the workflow is archived or a new one starts. Every use is counted and logged (event grant_used).
 //
 // kinds: permission (a parked guard ask; answering "allow" grants a one-shot allow for the exact command/path),
 //        plan (approve records the plan approval), recovery (reopen gives a new attempt budget),
@@ -12,7 +20,7 @@ import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 
-const EMPTY = { items: [] };
+const EMPTY = { items: [], grants: [] };
 export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'other'];
 export const DEFAULT_OPTIONS = {
   permission: ['allow', 'deny'],
@@ -23,7 +31,14 @@ export const DEFAULT_OPTIONS = {
   other: ['ok'],
 };
 // Options of a permission item that grant the one-shot allow.
-const GRANTING = new Set(['allow', 'approve', 'yes']);
+const GRANTING = new Set(['allow', 'approve', 'yes', 'allow-similar']);
+export const SIMILAR_OPTION = 'allow-similar';
+// Categories that never get a `similar` descriptor (allow/deny only): plan changes, unclassified asks,
+// migrations and bulk or irreversible deletions, where "the same kind again" is not a safe generalisation.
+export const NO_SIMILAR = new Set([
+  'other', 'replan', 'p2:migration', 'migration_destructive', 'shred', 'bulk_delete', 'bulk_write', 'pipe_delete',
+  'rsync_delete',
+]);
 export const ITEM_ID = /^D-[0-9]{3,}$/;
 
 export function inboxPath(root) {
@@ -33,7 +48,7 @@ export function inboxPath(root) {
 export function loadInbox(root) {
   try {
     const data = readJson(inboxPath(root), structuredClone(EMPTY));
-    return { items: Array.isArray(data?.items) ? data.items : [] };
+    return { items: Array.isArray(data?.items) ? data.items : [], grants: Array.isArray(data?.grants) ? data.grants : [] };
   } catch {
     return structuredClone(EMPTY);
   }
@@ -61,7 +76,7 @@ function event(root, type, fields) {
  * that parks the same command twice does not flood the inbox. Returns the item (with `reused: true`
  * when it already existed).
  */
-export function openItem(root, { kind = 'other', summary, detail = null, options, recommended = null, blocks = [], key = null, category = null } = {}) {
+export function openItem(root, { kind = 'other', summary, detail = null, options, recommended = null, blocks = [], key = null, category = null, similar = null, workflowId = null } = {}) {
   if (!INBOX_KINDS.includes(kind)) throw new Error(`Unknown inbox item kind "${kind}" (${INBOX_KINDS.join(', ')})`);
   if (!summary || typeof summary !== 'string') throw new Error('An inbox item needs a summary');
   const opts = Array.isArray(options) && options.length ? options.map(String) : DEFAULT_OPTIONS[kind];
@@ -82,6 +97,9 @@ export function openItem(root, { kind = 'other', summary, detail = null, options
     // A question's category (security | data_loss | scope_conflict): autopilot's evaluatePlan treats an open
     // question whose category is in autopilot.questions.ask as blocking plan auto-approval.
     if (category) item.category = String(category);
+    // allow-similar: the descriptor a feature-scoped grant is built from, and the workflow it was parked in.
+    if (similar) item.similar = structuredClone(similar);
+    if (workflowId) item.workflow_id = String(workflowId);
     data.items.push(item);
     return { item: structuredClone(item), reused: false };
   });
@@ -91,9 +109,11 @@ export function openItem(root, { kind = 'other', summary, detail = null, options
 
 /**
  * Answer an open item. `option` must be one of its options, except for a question (free text is the answer).
- * A permission item answered with allow records a one-shot grant for its key. Returns the answered item.
+ * A permission item answered with allow records a one-shot grant for its key; allow-similar also records a
+ * feature-scoped grant (grants[]) from the item's `similar` descriptor, bound to `workflowId` (the current
+ * workflow). Returns the answered item (with `feature_grant` when one was recorded).
  */
-export function answerItem(root, id, option, { by = null, text = null } = {}) {
+export function answerItem(root, id, option, { by = null, text = null, workflowId = null } = {}) {
   const item = updateJson(inboxPath(root), EMPTY, (data) => {
     const it = (data.items || []).find((i) => i.id === id);
     if (!it) throw new Error(`Unknown inbox item ${id}`);
@@ -102,12 +122,25 @@ export function answerItem(root, id, option, { by = null, text = null } = {}) {
     if (!chosen) throw new Error(`${id} needs an answer (${(it.options || []).join(' | ') || 'free text'})`);
     const match = (it.options || []).find((o) => o.toLowerCase() === chosen.toLowerCase());
     if (!match && it.kind !== 'question') throw new Error(`${id} options are ${(it.options || []).join(' | ')} (got "${chosen}")`);
+    let featureGrant = null;
+    if (it.kind === 'permission' && String(match || '').toLowerCase() === SIMILAR_OPTION) {
+      if (!it.similar?.category || !it.similar?.scope) throw new Error(`${id} has no similar-kind descriptor; answer allow or deny`);
+      if (!workflowId) throw new Error(`${id}: there is no current workflow to scope allow-similar to; answer allow or deny`);
+      if (it.workflow_id && it.workflow_id !== String(workflowId)) throw new Error(`${id} was parked in workflow ${it.workflow_id}, not the current ${workflowId}; answer allow or deny`);
+      if (!Array.isArray(data.grants)) data.grants = [];
+      featureGrant = {
+        id: nextGrantId(data.grants), from_item: id, category: it.similar.category, scope: structuredClone(it.similar.scope),
+        workflow_id: String(workflowId), created_at: nowIso(), uses: 0, last_used_at: null,
+      };
+      data.grants.push(featureGrant);
+    }
     it.status = 'answered';
     it.answer = { option: match || chosen, text: text ?? null, by, at: nowIso() };
     if (it.kind === 'permission' && it.key && GRANTING.has(String(match || '').toLowerCase())) it.grant = { key: it.key, used_at: null };
-    return structuredClone(it);
+    if (featureGrant) it.feature_grant = featureGrant.id;
+    return { ...structuredClone(it), feature_grant: featureGrant ? structuredClone(featureGrant) : null };
   });
-  event(root, 'inbox_answer', { id, kind: item.kind, option: item.answer.option, by });
+  event(root, 'inbox_answer', { id, kind: item.kind, option: item.answer.option, by, ...(item.feature_grant ? { grant_id: item.feature_grant.id } : {}) });
   return item;
 }
 
@@ -127,6 +160,140 @@ export function consumeGrant(root, key) {
     it.grant.used_at = nowIso();
     return it.id;
   });
+}
+
+function nextGrantId(grants) {
+  const max = grants.reduce((m, g) => Math.max(m, Number(/^G-(\d+)$/.exec(g.id || '')?.[1] || 0)), 0);
+  return `G-${String(max + 1).padStart(3, '0')}`;
+}
+
+// ---------------------------------------------------------------- allow-similar
+
+/**
+ * The first two words of a command: leading `VAR=value` assignments and `cd <dir> &&|;` prefixes are
+ * skipped, so `cd web && npm run build` has the head "npm run". Returns null for an empty command.
+ */
+export function commandHead(command) {
+  let words = String(command ?? '').trim().split(/\s+/).filter(Boolean);
+  for (;;) {
+    while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words = words.slice(1);
+    if (words[0] === 'cd' && words.length > 2 && ['&&', ';'].includes(words[2])) { words = words.slice(3); continue; }
+    if (words[0] === 'cd' && words.length > 1 && /(&&|;)$/.test(words[1])) { words = words.slice(2); continue; }
+    break;
+  }
+  const head = words.slice(0, 2).map((w) => w.replace(/(&&|;|\|)+$/, '')).filter(Boolean);
+  return head.length ? head.join(' ') : null;
+}
+
+function cleanRel(p) {
+  const rel = String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!rel || rel.startsWith('/') || /^[A-Za-z]:/.test(rel) || rel.split('/').includes('..') || /[*?[{]/.test(rel)) return null;
+  return rel;
+}
+
+/** The deepest directory holding every path ('' for the project root), or null for an unusable path. */
+function commonDir(paths) {
+  const dirs = [];
+  for (const p of paths) {
+    const rel = cleanRel(p);
+    if (!rel) return null;
+    dirs.push(rel.split('/').slice(0, -1));
+  }
+  if (!dirs.length) return null;
+  let common = dirs[0];
+  for (const d of dirs.slice(1)) {
+    let i = 0;
+    while (i < common.length && i < d.length && common[i] === d[i]) i += 1;
+    common = common.slice(0, i);
+  }
+  return common.join('/');
+}
+
+const PATH_CATEGORIES = new Set(['off_plan', 'removal']);
+
+/**
+ * The `similar` descriptor of one ask concern ({ category, reason, paths, packages, ecosystem }), or null:
+ *   - p2:dependency_* with a known ecosystem → { category, scope: { ecosystem } };
+ *   - off_plan / removal with paths under one directory below the root → { category, scope: { dir: 'src/server/**' } };
+ *   - any other command category (modified_script, pipe_exec, process_kill, …) → { category, scope: { head: '<first two words>' } }.
+ * Categories in NO_SIMILAR, other P2 kinds, and the never-list (passed as `never`) get none.
+ */
+export function similarOf(concern, { command = null, never = null } = {}) {
+  const category = String(concern?.category || '');
+  if (!category || NO_SIMILAR.has(category)) return null;
+  if (never && (never.has(category) || never.has(category.split(':')[0]))) return null;
+  if (category.startsWith('p2:dependency_')) {
+    return concern.ecosystem ? { category, scope: { ecosystem: String(concern.ecosystem).toLowerCase() } } : null;
+  }
+  if (category.startsWith('p2:')) return null;
+  if (PATH_CATEGORIES.has(category)) {
+    const dir = Array.isArray(concern.paths) && concern.paths.length ? commonDir(concern.paths) : null;
+    return dir ? { category, scope: { dir: `${dir}/**` } } : null;
+  }
+  const head = command ? commandHead(command) : null;
+  return head ? { category, scope: { head } } : null;
+}
+
+/** Does a feature grant cover one concern? (same category and workflow, and the scope matches) */
+export function grantMatches(grant, concern, { command = null, workflowId = null, nocase = false } = {}) {
+  if (!grant || !concern || !workflowId || grant.workflow_id !== String(workflowId)) return false;
+  if (grant.category !== concern.category) return false;
+  const scope = grant.scope || {};
+  if (scope.ecosystem) return Boolean(concern.ecosystem) && String(concern.ecosystem).toLowerCase() === scope.ecosystem;
+  if (scope.dir) {
+    const base = String(scope.dir).replace(/\/\*\*$/, '');
+    const fold = (x) => (nocase ? x.toLowerCase() : x);
+    const paths = Array.isArray(concern.paths) ? concern.paths : [];
+    return paths.length > 0 && paths.every((p) => {
+      const rel = cleanRel(p);
+      return Boolean(rel) && fold(rel).startsWith(`${fold(base)}/`);
+    });
+  }
+  if (scope.head) return Boolean(command) && commandHead(command) === scope.head;
+  return false;
+}
+
+/**
+ * Use the feature grants (allow-similar) of the current workflow for a set of concerns: every concern must
+ * be covered by some grant. On a match each grant used has its `uses` counted and a `grant_used` event is
+ * logged. Returns the ids of the grants used, or null when the concerns are not all covered.
+ */
+export function useFeatureGrants(root, concerns, { command = null, workflowId = null, nocase = false, key = null } = {}) {
+  if (!workflowId || !Array.isArray(concerns) || !concerns.length) return null;
+  const find = (grants) => {
+    const used = [];
+    for (const c of concerns) {
+      const g = grants.find((x) => grantMatches(x, c, { command, workflowId, nocase }));
+      if (!g) return null;
+      if (!used.includes(g)) used.push(g);
+    }
+    return used;
+  };
+  // Cheap read first: most guard calls have no feature grant and must not take the lock.
+  if (!find(loadInbox(root).grants)) return null;
+  const used = updateJson(inboxPath(root), EMPTY, (data) => {
+    const hit = find(Array.isArray(data.grants) ? data.grants : []);
+    if (!hit) return null;
+    const at = nowIso();
+    for (const g of hit) { g.uses = (Number(g.uses) || 0) + 1; g.last_used_at = at; }
+    return hit.map((g) => structuredClone(g));
+  });
+  if (!used) return null;
+  for (const g of used) event(root, 'grant_used', { grant_id: g.id, from_item: g.from_item, category: g.category, scope: g.scope, uses: g.uses, key });
+  return used.map((g) => g.id);
+}
+
+/** The feature grants of a workflow (all of them when workflowId is omitted). */
+export function featureGrants(root, workflowId = undefined) {
+  const { grants } = loadInbox(root);
+  return workflowId === undefined ? grants : grants.filter((g) => g.workflow_id === workflowId);
+}
+
+/** One line describing a descriptor's scope, for messages. */
+export function describeSimilar(similar) {
+  const s = similar?.scope || {};
+  const what = s.ecosystem ? `any ${s.ecosystem} package` : s.dir ? `writes inside ${s.dir}` : s.head ? `commands starting \`${s.head}\`` : 'the same kind';
+  return `${similar?.category || '?'} · ${what}`;
 }
 
 /** Tasks held back by open items: { task_id: [D-NNN, ...] }. */

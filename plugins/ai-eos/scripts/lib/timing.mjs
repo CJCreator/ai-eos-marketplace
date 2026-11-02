@@ -359,13 +359,63 @@ export function projectAllowRules(root) {
 
 const CORRELATE_MS = 15 * 60 * 1000;
 
+// ---- One ask, one prompt row -----------------------------------------------------------------
+// A guard ask is logged twice: once by the guard itself (source 'guard', with tool, command and tag) and
+// once by the Notification hook when Claude Code shows the prompt (only the tool is known, from the
+// message). From 1.9.0 the Notification hook skips its line when it can pair it with a recent guard ask;
+// the report pairs older logs the same way, and the guard line wins.
+
+/** How far apart a guard ask and the Notification line for the same prompt may be. */
+export const GUARD_PAIR_MS = 10 * 1000;
+
+/** A guard line that made Claude Code prompt (a park is a denial, not a prompt). */
+export const isGuardAsk = (p) => Boolean(p) && p.source === 'guard' && p.decision !== 'park';
+
+/** A Notification-hook line (no command of its own; the tool is named in the message). */
+export const isNotificationLine = (p) => Boolean(p) && p.source !== 'guard' && typeof p.command !== 'string' && typeof p.tool !== 'string';
+
+/**
+ * Could this Notification line be the prompt of this guard ask? Same tool, at most GUARD_PAIR_MS apart,
+ * and the same actor when the Notification names one (a main-session line names none).
+ */
+export function pairsWithGuard(guard, note, { tool = null } = {}) {
+  const noteTool = tool || promptTool(note?.message);
+  if (!isGuardAsk(guard) || !noteTool || guard.tool !== noteTool) return false;
+  const dt = Math.abs(Date.parse(note.at) - Date.parse(guard.at));
+  if (!Number.isFinite(dt) || dt > GUARD_PAIR_MS) return false;
+  if (!note.agent_type) return true;
+  return (guard.agent_type || 'main') === note.agent_type;
+}
+
+/**
+ * Drop the Notification lines that duplicate a guard ask: each guard ask is paired with the nearest unpaired
+ * Notification line it pairs with. Returns { prompts, duplicates } (prompts in their original order).
+ */
+export function dedupePrompts(log) {
+  const dropped = new Set();
+  const notes = log.map((p, i) => ({ p, i })).filter(({ p }) => isNotificationLine(p));
+  for (const g of log) {
+    if (!isGuardAsk(g)) continue;
+    const t = Date.parse(g.at);
+    let best = null;
+    for (const n of notes) {
+      if (dropped.has(n.i) || !pairsWithGuard(g, n.p)) continue;
+      const d = Math.abs(Date.parse(n.p.at) - t);
+      if (!best || d < best.d) best = { i: n.i, d };
+    }
+    if (best) dropped.add(best.i);
+  }
+  return { prompts: log.filter((_, i) => !dropped.has(i)), duplicates: dropped.size };
+}
+
 /**
  * `aieos report prompts`: prompts grouped by tool + command head + tag, with counts, last seen and
  * a suggested allow rule for the read-only ones. Shape:
- * { count, groups: [{ key, tool, head, tag, count, last_seen, actors, samples, rule, reason, already_allowed }], suggested: [rule] }
+ * { count, duplicates, groups: [{ key, tool, head, tag, count, last_seen, actors, samples, rule, reason, already_allowed }], suggested: [rule] }
+ * A Notification line that duplicates a guard ask (dedupePrompts) is not counted: `duplicates` says how many.
  */
 export function buildPromptsReport(root, { prompts = null, events = null, allowed = null } = {}) {
-  const log = prompts ?? promptLog(root);
+  const { prompts: log, duplicates } = dedupePrompts(prompts ?? promptLog(root));
   let tools = events;
   if (tools === null) {
     try { tools = readEvents(root, { types: ['tool'] }); } catch { tools = []; }
@@ -400,12 +450,13 @@ export function buildPromptsReport(root, { prompts = null, events = null, allowe
     return { ...g, rule, reason, already_allowed: rule !== null && have.has(rule) };
   }).sort((a, b) => b.count - a.count || String(b.last_seen).localeCompare(String(a.last_seen)));
   const suggested = [...new Set(rows.filter((r) => r.rule && !r.already_allowed).map((r) => r.rule))];
-  return { count: log.length, groups: rows, suggested };
+  return { count: log.length, duplicates, groups: rows, suggested };
 }
 
 export function renderPromptsReport(r) {
   if (!r.count) return 'Permission prompts: none recorded.';
-  const lines = [`Permission prompts: ${r.count}, in ${r.groups.length} group(s) (tool · command · guard tag):`];
+  const dup = r.duplicates ? ` (${r.duplicates} duplicate Notification line(s) of guard asks not counted)` : '';
+  const lines = [`Permission prompts: ${r.count}, in ${r.groups.length} group(s) (tool · command · guard tag)${dup}:`];
   for (const g of r.groups) {
     const what = [g.tool || '?', g.head, g.tag ? `[${g.tag}]` : null].filter(Boolean).join(' · ');
     const note = g.rule ? (g.already_allowed ? `allowed already: ${g.rule}` : `suggest allow ${g.rule}`) : g.reason;

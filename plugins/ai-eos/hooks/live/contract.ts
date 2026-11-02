@@ -1,0 +1,41 @@
+// Shared constants of the AI-EOS live view. The types are in types/index.d.ts (the plugin's $.state
+// contract, which must stay self-contained); every file under hooks/live/ imports both from here.
+// Nothing here imports from the engine: the module runs inside Claude Code, with no Node.
+import type { Board, LiveConfig, Usage } from '../../types'
+
+export type {
+  AgentUsage, Board, LiveConfig, LogEvent, Milestone, Motion, PromptWaiting, RecoveryRow, TaskRow, TaskState, Usage, WorkflowState,
+} from '../../types'
+
+export const EMPTY_USAGE: Usage = {
+  input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cost_usd: 0, turns: 0,
+}
+
+export const EMPTY_BOARD: Board = {
+  has_workspace: false, workflow_id: null, state: null, state_since: null, wave: null, tasks: [], prompt: null,
+  recoveries: [], checks: { pass: 0, fail: 0, total: 0 },
+  progress: { percent: 0, phase: 'none', previous: 0, changed_at: 0 },
+  usage: { workflow: { ...EMPTY_USAGE }, by_phase: {} }, context_percent: null, rate_limits: [], budget_usd: null,
+  last_event_seq: 0, updated_at: 0, pending_cards: [],
+}
+
+export const DEFAULT_LIVE_CONFIG: LiveConfig = {
+  enabled: true, auto_open: true, motion: 'full', cards: 'milestones', notify: true, tick_ms: 1000, budget_usd: null,
+}
+
+export const PANE_ID = 'ai-eos'
+export const PANE_TITLE = 'AI-EOS'
+export const WORKSPACE_DIR = 'engineering/.ai-eos'
+export const EVENTS_FILE = `${WORKSPACE_DIR}/events.jsonl`
+export const USAGE_FILE = `${WORKSPACE_DIR}/usage.json`
+export const CONFIG_FILE = 'engineering/ai-eos.config.json'
+
+/** Glyphs by task state, the same in every drawing so the person learns them once. */
+export const STATE_GLYPH: Record<TaskState, string> = {
+  PENDING: '·', READY: '○', IN_PROGRESS: '●', REPORTED: '◐', VERIFIED: '✔', BLOCKED: '⏸', FAILED: '✖',
+}
+
+export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
+
+/** Task weight by complexity, mirrored from scripts/lib/progress.mjs. */
+export const COMPLEXITY_WEIGHT = { XS: 1, S: 2, M: 3, L: 5, XL: 8 } as const

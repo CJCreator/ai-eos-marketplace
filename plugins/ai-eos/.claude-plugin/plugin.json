@@ -8,5 +8,13 @@
     "email": "saravanakumar@techgramam.com"
   },
   "license": "MIT",
-  "keywords": ["workflow", "multi-agent", "quality-gates", "governance", "traceability", "sdlc"]
+  "keywords": [
+    "workflow",
+    "multi-agent",
+    "quality-gates",
+    "governance",
+    "traceability",
+    "sdlc"
+  ],
+  "types": "./types/index.d.ts"
 }

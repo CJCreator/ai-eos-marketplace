@@ -1,0 +1,127 @@
+// Type contract of the AI-EOS hooks module: the shapes of its $.state values and of everything
+// hooks/live/*.ts share. Self-contained by rule (claude plugin validate refuses an import here);
+// the constants that go with these types live in hooks/live/contract.ts.
+/** One line of engineering/.ai-eos/events.jsonl (see scripts/lib/events.mjs for the field list). */
+export type LogEvent = {
+  ts: string
+  seq: number
+  type:
+    | 'state' | 'task' | 'dispatch' | 'report' | 'lock' | 'check' | 'recovery'
+    | 'prompt' | 'tool' | 'progress' | 'archive' | 'usage'
+  [field: string]: unknown
+}
+
+export type WorkflowState =
+  | 'DRAFT' | 'ANALYZING' | 'PLANNING' | 'AWAITING_APPROVAL' | 'READY' | 'IN_PROGRESS'
+  | 'INTEGRATING' | 'VERIFYING' | 'RECOVERING' | 'BLOCKED' | 'COMPLETED' | 'FAILED'
+
+export type TaskState = 'PENDING' | 'READY' | 'IN_PROGRESS' | 'REPORTED' | 'VERIFIED' | 'BLOCKED' | 'FAILED'
+
+/** Token and cost figures, summed over whatever scope holds them. */
+export type Usage = {
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+  cost_usd: number
+  turns: number
+}
+
+
+/** One task of the plan as the pane draws it. */
+export type TaskRow = {
+  task_id: string
+  title: string
+  agent: string            // backend-engineer, frontend-engineer, …
+  model: string | null     // routed model of the latest dispatch
+  state: TaskState
+  complexity: 'XS' | 'S' | 'M' | 'L' | 'XL'
+  wave: number | null
+  agent_id: string | null  // the running subagent's id (from the lock / dispatch), if any
+  started_at: number | null   // ms since epoch of the latest dispatch
+  finished_at: number | null  // ms of the latest report or verification
+  tool_calls: number
+  last_tool: string | null    // "Edit src/server/auth.js", "Bash npm test"
+  last_tool_at: number | null
+  last_file: string | null
+  checks: { check_id: string; verdict: string | null }[]
+  usage: Usage
+  /** Live status of the subagent from $.agent.list(), when it is known. */
+  live: 'pending' | 'running' | 'waiting' | 'idle' | 'completed' | 'failed' | 'killed' | null
+  /** ms when the row last changed state: drives the flash / fade animations. */
+  changed_at: number
+}
+
+export type PromptWaiting = {
+  tool: string | null
+  summary: string
+  agent_type: string | null
+  since: number           // ms
+}
+
+export type RecoveryRow = { id: string; check_id: string; status: string; attempts: number; max_attempts: number }
+
+/** The whole board: the one value the pane, band, cards and status line read. */
+export type Board = {
+  has_workspace: boolean
+  workflow_id: string | null
+  state: WorkflowState | null
+  state_since: number | null     // ms the current state was entered
+  wave: { current: number; total: number } | null
+  tasks: TaskRow[]
+  prompt: PromptWaiting | null   // a permission prompt waiting on the person
+  recoveries: RecoveryRow[]
+  checks: { pass: number; fail: number; total: number }
+  progress: { percent: number; phase: string; previous: number; changed_at: number }
+  usage: { workflow: Usage; by_phase: Record<string, Usage> }
+  context_percent: number | null // the main conversation's context-window fill
+  rate_limits: { name: string; used_percent: number; resets_at: number | null }[]
+  budget_usd: number | null
+  last_event_seq: number
+  updated_at: number
+  /** Milestones not yet turned into transcript cards (drained by cards.tsx). */
+  pending_cards: Milestone[]
+}
+
+export type Milestone = {
+  id: string                                   // unique, e.g. `dispatch:2:BE-002`
+  kind: 'dispatch' | 'verified' | 'failed' | 'blocked' | 'completed' | 'prompt' | 'recovery' | 'archive'
+  at: number
+  text: string                                 // one-row summary
+  detail: string[]                             // the expanded rows
+}
+
+
+/** Settings read from engineering/ai-eos.config.json `live` (defaults in scripts/lib/config.mjs). */
+export type LiveConfig = {
+  enabled: boolean
+  auto_open: boolean
+  motion: 'full' | 'reduced' | 'off'
+  cards: 'all' | 'milestones' | 'off'
+  notify: boolean
+  tick_ms: number
+  budget_usd: number | null
+}
+
+
+export type AgentUsage = Usage & { model: string | null }
+
+/** The frame clock the animations read: advanced by motion.ts only while something moves. */
+export type Motion = {
+  now: number          // ms of the last tick
+  frame: number        // increments per tick
+  running: boolean     // true while a timer is armed
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'ai-eos': {
+      board: Shaped<Board>
+      motion: Shaped<Motion>
+      /** Usage per subagent id, accumulated from turn.complete until a task claims it. */
+      agentUsage: Shaped<Record<string, AgentUsage>>
+      /** Whether the person closed the pane this session (do not reopen it on every event). */
+      paneClosed: Shaped<boolean>
+    }
+  }
+}

@@ -20,10 +20,17 @@ export const DEFAULTS = Object.freeze({
   // "rolling": verify each task as it reports (PASS evidence scoped to exclude running tasks' ownership).
   // "wave": 1.5.0 behaviour, verify only on a quiet tree (no locks held).
   verification: 'rolling',
-  // Checks `aieos check run-many` runs at the same time (1 = one after another).
-  parallel_checks: 4,
+  // Checks `aieos check run-many` runs at the same time: "auto" = max(2, min(8, cpus - 1)); a number wins.
+  parallel_checks: 'auto',
   // A lock older than this with no file activity from its agent counts as stale (agent died silently).
   stale_lock_minutes: 45,
+  // Minutes of agent work per task complexity when fewer than 3 earlier durations are recorded for it,
+  // plus a fixed verification cost per task (scripts/lib/estimate.mjs).
+  estimates: { XS: 5, S: 10, M: 20, L: 35, XL: 60, verify_minutes: 2 },
+  // `plan check` warns (and names the L/XL critical-path tasks to split) when the rolling estimate exceeds this.
+  time_budget_minutes: null,
+  // A running task past overdue_factor × its estimate is OVERDUE (`lock list`, `tasks ready`, status).
+  overdue_factor: 2,
   // /ai-eos:ship commits the result when true.
   commit_on_ship: false,
   // Hooks auto-allow tool calls the guards have no objection to; deletions and changes outside
@@ -75,7 +82,7 @@ export function loadConfig(root) {
   const config = structuredClone(DEFAULTS);
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') continue;
-    if (['guards', 'format', 'deploy', 'models', 'live'].includes(key)) {
+    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates'].includes(key)) {
       config[key] = { ...config[key], ...value };
     } else {
       config[key] = value;

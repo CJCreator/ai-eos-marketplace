@@ -4,6 +4,8 @@
 // the status skill and the live view. This module never imports state.mjs (state.mjs calls into it).
 import { appendEvent } from './events.mjs';
 import { buildCatalog, latestByCheck, listEvidence } from './checks.mjs';
+import { loadConfig } from './config.mjs';
+import { simulate, taskMinutes } from './estimate.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
@@ -86,8 +88,26 @@ function uniqueCheckIds(plan, withEvidence) {
 }
 
 /**
- * Recompute progress from the workspace, store it in state.json (`progress`), append a `progress`
- * event when the integer percent changed, and return it. Never throws: progress is an observer.
+ * Remaining run time in ms: the simulated makespan from `now` with the current task states and running
+ * locks (lib/estimate.mjs). 0 at COMPLETED, null without a plan. Never throws.
+ */
+export function estimateEta(root, { plan, state, now = Date.now() } = {}) {
+  if (state?.state === 'COMPLETED') return 0;
+  if (!plan?.tasks?.length) return null;
+  try {
+    const { config } = loadConfig(root);
+    const locks = readJson(workspace(root).locks, { locks: [] }) || { locks: [] };
+    const est = taskMinutes(root, config);
+    const scheduling = config.scheduling === 'waves' ? 'waves' : 'rolling';
+    return simulate({ plan, minutes: est.minutes, verify_minutes: est.verify_minutes, slots: config.max_parallel_agents, scheduling, state, locks, now }).makespan_ms;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Recompute progress from the workspace, store it in state.json (`progress`, with `eta_ms`), append a
+ * `progress` event when the integer percent changed, and return it. Never throws: progress is an observer.
  */
 export function refreshProgress(root) {
   const ws = workspace(root);
@@ -102,11 +122,12 @@ export function refreshProgress(root) {
       if (!state) return null;
       const previous = state.progress || null;
       const next = computeProgress({ plan, state, latestEvidence, previous, catalog });
+      const eta = estimateEta(root, { plan, state });
       changed = !previous || Math.floor(previous.percent) !== Math.floor(next.percent);
-      state.progress = { ...next, at: nowIso() };
+      state.progress = { ...next, at: nowIso(), eta_ms: eta };
       return state.progress;
     });
-    if (progress && changed) appendEvent(root, 'progress', { percent: progress.percent, phase: progress.phase });
+    if (progress && changed) appendEvent(root, 'progress', { percent: progress.percent, phase: progress.phase, eta_ms: progress.eta_ms });
     return progress;
   } catch {
     return null;

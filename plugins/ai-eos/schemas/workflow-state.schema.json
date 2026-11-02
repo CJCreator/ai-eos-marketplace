@@ -85,7 +85,11 @@
             }
           }
         },
-        "at": { "type": "string" }
+        "at": { "type": "string" },
+        "eta_ms": {
+          "description": "Simulated remaining run time from `at` (current states and running locks); 0 at COMPLETED, null without a plan.",
+          "type": ["number", "null"], "minimum": 0
+        }
       }
     }
   },

@@ -1,10 +1,12 @@
 // Task locks: file ownership for running tasks, and agent_id -> task binding.
 // Hooks consult these to allow or deny each Write/Edit made by an AI-EOS agent.
+import { loadConfig } from './config.mjs';
+import { taskEstimateMs, taskMinutes } from './estimate.mjs';
 import { appendEvent } from './events.mjs';
 import { anyOverlap, matchAny } from './glob.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
-import { PLUGIN_PREFIX } from './plan.mjs';
+import { loadPlan, PLUGIN_PREFIX } from './plan.mjs';
 
 const EMPTY = { locks: [] };
 const ANCHORED = { anchored: true };
@@ -81,11 +83,26 @@ export function bindAgent(root, taskId, agentId, agentType) {
 /**
  * Locks whose agent shows no activity for longer than `staleMinutes`: the agent most likely ended
  * without a SubagentStop event (API error, kill). Activity = lock acquisition, claim, or any file the
- * agent touched (touched.json). Returns every lock annotated with idle_minutes and stale.
+ * agent touched (touched.json). Every lock is also checked against its duration estimate: one that has
+ * run (since acquired_at) longer than `overdueFactor` × its estimate is `overdue`, even while it still
+ * writes files (stale is independent). Returns every lock annotated with idle_minutes, stale,
+ * elapsed_minutes, estimate_ms (null when the task is not in the plan) and overdue.
+ * `config` defaults to the project config; `minutes` (taskMinutes) and `plan` are loaded when not given.
  */
-export function annotateLocks(root, { staleMinutes = 45, now = Date.now() } = {}) {
+export function annotateLocks(root, { staleMinutes = 45, now = Date.now(), config = null, overdueFactor, minutes = null, plan = null } = {}) {
   const { locks } = loadLocks(root);
   const touched = readJson(workspace(root).touched, { entries: [] })?.entries || [];
+  let factor = overdueFactor;
+  let byTask = new Map();
+  if (locks.length) {
+    try {
+      const cfg = config || loadConfig(root).config;
+      factor = factor ?? cfg.overdue_factor ?? 2;
+      const est = minutes || taskMinutes(root, cfg);
+      const p = plan || loadPlan(root).plan;
+      byTask = new Map((p?.tasks || []).filter((t) => t?.task_id).map((t) => [t.task_id, taskEstimateMs(t, est)]));
+    } catch { /* estimates are advisory: without them nothing is overdue */ }
+  }
   return locks.map((l) => {
     let last = Date.parse(l.bound_at || l.acquired_at) || now;
     for (const e of touched) {
@@ -95,7 +112,10 @@ export function annotateLocks(root, { staleMinutes = 45, now = Date.now() } = {}
       }
     }
     const idle = Math.max(0, Math.round((now - last) / 60000));
-    return { ...l, idle_minutes: idle, stale: idle >= staleMinutes };
+    const elapsedMs = Math.max(0, now - (Date.parse(l.acquired_at) || now));
+    const estimate = byTask.has(l.task_id) ? byTask.get(l.task_id) : null;
+    const overdue = Boolean(estimate && Number.isFinite(factor) && elapsedMs > factor * estimate);
+    return { ...l, idle_minutes: idle, stale: idle >= staleMinutes, elapsed_minutes: Math.round(elapsedMs / 60000), estimate_ms: estimate, overdue };
   });
 }
 

@@ -76,7 +76,8 @@ test('refreshProgress writes state.progress and appends one progress event per i
   });
   fs.rmSync(eventsPath(dir), { force: true });
   const p1 = refreshProgress(dir);
-  assert.deepEqual(Object.keys(p1).sort(), ['at', 'percent', 'phase', 'tasks']);
+  assert.deepEqual(Object.keys(p1).sort(), ['at', 'eta_ms', 'percent', 'phase', 'tasks']);
+  assert.equal(p1.eta_ms, 62 * 60000, 'one XL task: 60 min work + 2 min verification');
   assert.deepEqual(p1.tasks, { 'BE-001': { weight: 8, progress: 0 } });
   assert.equal(p1.percent, 0);
   const stored = readJson(dir, 'engineering/.ai-eos/state.json').progress;

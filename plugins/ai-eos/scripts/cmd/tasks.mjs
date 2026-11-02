@@ -1,7 +1,8 @@
 import { loadConfig } from '../lib/config.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
-import { loadLocks } from '../lib/locks.mjs';
+import { taskEstimateMs, taskMinutes } from '../lib/estimate.mjs';
+import { annotateLocks, loadLocks } from '../lib/locks.mjs';
 import { renderPacket } from '../lib/packet.mjs';
 import { acquireLock } from './lock.mjs';
 import { recoveryLevel, resolveModel } from '../lib/models.mjs';
@@ -62,11 +63,17 @@ export async function run({ root, args, flags, out }) {
       return [id, resolveModel(config, { agent: task?.agent, task, recoveryLevel: recoveryLevel(recovery, id, state) })];
     }));
     const routing = dispatchable.map((id) => `${id}→${models[id].model}`).join(', ');
+    // Running tasks past overdue_factor × their estimate: the orchestrator looks at those agents.
+    const annotated = locks.locks.length ? annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config, plan: check.plan }) : [];
+    const overdue = annotated.filter((l) => l.overdue).map((l) => l.task_id);
+    const overdueText = overdue.length
+      ? `. OVERDUE: ${annotated.filter((l) => l.overdue).map((l) => `${l.task_id} (running ${l.elapsed_minutes}m, estimate ${Math.round(l.estimate_ms / 60000)}m)`).join(', ')}`
+      : '';
     out.print(
-      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots, ${sel.scheduling}): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}${overlapText(sel.blocked_by_overlap)}`,
+      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots, ${sel.scheduling}): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}${overlapText(sel.blocked_by_overlap)}${overdueText}`,
       {
         state: state.state, ready, running: locks.locks.map((l) => l.task_id), free_slots: freeSlots, dispatchable, models, max_parallel_agents: config.max_parallel_agents,
-        scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap,
+        scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, overdue,
       },
     );
     return 0;
@@ -79,6 +86,7 @@ export async function run({ root, args, flags, out }) {
     const sel = schedule({ check, state, locks, config, max });
     const { ready, dispatchable, free_slots: freeSlots } = sel;
     const recovery = loadRecovery(root);
+    const minutes = dispatchable.length ? taskMinutes(root, config) : null;
     const dispatches = [];
     const errors = [];
     for (const id of dispatchable) {
@@ -90,7 +98,7 @@ export async function run({ root, args, flags, out }) {
         continue;
       }
       const { model, reason } = resolveModel(config, { agent: task.agent, task, recoveryLevel: recoveryLevel(recovery, id, loadState(root)) });
-      const dispatch = { task_id: id, agent: task.agent, subagent_type: `ai-eos:${task.agent}`, model, wave: waveOf(check, id), rank: sel.rank[id] ?? 0, critical: sel.critical_path.includes(id), description: `${id}: ${task.title}` };
+      const dispatch = { task_id: id, agent: task.agent, subagent_type: `ai-eos:${task.agent}`, model, wave: waveOf(check, id), rank: sel.rank[id] ?? 0, critical: sel.critical_path.includes(id), estimate_ms: taskEstimateMs(task, minutes), description: `${id}: ${task.title}` };
       appendEvent(root, 'dispatch', { ...dispatch, scheduling: sel.scheduling });
       dispatches.push({ ...dispatch, model_reason: reason, packet: renderPacket(root, task) });
     }

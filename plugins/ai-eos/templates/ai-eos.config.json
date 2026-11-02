@@ -5,8 +5,11 @@
   "max_parallel_agents": 7,
   "scheduling": "rolling",
   "verification": "rolling",
-  "parallel_checks": 4,
+  "parallel_checks": "auto",
   "stale_lock_minutes": 45,
+  "estimates": { "XS": 5, "S": 10, "M": 20, "L": 35, "XL": 60, "verify_minutes": 2 },
+  "time_budget_minutes": null,
+  "overdue_factor": 2,
   "commit_on_ship": false,
   "auto_allow": true,
   "models": {

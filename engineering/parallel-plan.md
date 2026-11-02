@@ -1,6 +1,6 @@
 # AI-EOS 1.6.0: parallel development everywhere
 
-Status: IMPLEMENTED (engine, skills, docs, live view; full suite green). Not yet exercised on a live multi-hour run.
+Status: IMPLEMENTED, rounds 1 and 2 (engine, skills, docs, live view; full suite green). Not yet exercised on a live multi-hour run.
 
 ## Why runs take hours
 

@@ -13,12 +13,17 @@ export async function run({ root, args, flags, out }) {
   const [sub, taskId] = args;
   const { config } = loadConfig(root);
   if (sub === 'list') {
-    const locks = annotateLocks(root, { staleMinutes: config.stale_lock_minutes });
-    out.print(locks.map((l) => `${l.task_id} ${l.agent_type} ${l.agent_id ? `bound ${l.agent_id}` : 'unclaimed'} idle ${l.idle_minutes}m${l.stale ? ' STALE (no activity; release with `aieos lock release --stale` if its agent never reported)' : ''} owns ${l.files_owned.join(', ')}`).join('\n') || 'no active locks', { locks, stale: locks.filter((l) => l.stale).map((l) => l.task_id) });
+    const locks = annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config });
+    const overdueText = (l) => (l.overdue
+      ? ` OVERDUE (running ${l.elapsed_minutes}m, estimate ${Math.round(l.estimate_ms / 60000)}m × ${config.overdue_factor}; look at the agent: if it is looping, stop it, release the lock and re-dispatch narrower or split the task)`
+      : '');
+    out.print(locks.map((l) => `${l.task_id} ${l.agent_type} ${l.agent_id ? `bound ${l.agent_id}` : 'unclaimed'} idle ${l.idle_minutes}m${l.stale ? ' STALE (no activity; release with `aieos lock release --stale` if its agent never reported)' : ''}${overdueText(l)} owns ${l.files_owned.join(', ')}`).join('\n') || 'no active locks', {
+      locks, stale: locks.filter((l) => l.stale).map((l) => l.task_id), overdue: locks.filter((l) => l.overdue).map((l) => l.task_id),
+    });
     return 0;
   }
   if (sub === 'release' && flags.stale && !taskId) {
-    const stale = annotateLocks(root, { staleMinutes: config.stale_lock_minutes }).filter((l) => l.stale);
+    const stale = annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config }).filter((l) => l.stale);
     const released = [];
     for (const l of stale) {
       if (removeLock(root, l.task_id, { action: 'stale' })) {

@@ -1,0 +1,257 @@
+// Duration estimates (1.6.0, P7/P8): minutes per task complexity learned from earlier workflows, and a
+// list-scheduling simulation of the real scheduler (lib/schedule.mjs) that turns a plan into a makespan.
+// Used by `plan check` (estimate and time budget), `tasks dispatch` (estimate_ms per task), refreshProgress
+// (progress.eta_ms) and annotateLocks (overdue). Everything except taskMinutes is pure.
+//
+// Import cycle note: progress.mjs -> estimate.mjs -> schedule.mjs -> state.mjs -> progress.mjs. Nothing here
+// uses an import at load time, so the cycle is safe.
+import fs from 'node:fs';
+import path from 'node:path';
+import { readJson } from './io.mjs';
+import { workspace } from './paths.mjs';
+import { computeWaves } from './plan.mjs';
+import { selectDispatchable } from './schedule.mjs';
+
+export const COMPLEXITIES = ['XS', 'S', 'M', 'L', 'XL'];
+export const ESTIMATE_DEFAULTS = Object.freeze({ XS: 5, S: 10, M: 20, L: 35, XL: 60, verify_minutes: 2 });
+export const MIN_SAMPLES = 3;
+const MINUTE = 60000;
+
+function median(values) {
+  const v = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(v.length / 2);
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+
+function safeJson(file) {
+  try {
+    return readJson(file, null);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Work durations (ms) of one workflow's tasks: every IN_PROGRESS -> REPORTED span in a task's state
+ * history, keyed by the task's complexity in that workflow's tasks.json. Pure over (state, plan).
+ */
+export function durationSamples(state, plan) {
+  const complexity = new Map((plan?.tasks || []).filter((t) => t?.task_id).map((t) => [t.task_id, t.complexity]));
+  const out = [];
+  for (const [id, rec] of Object.entries(state?.tasks || {})) {
+    const c = complexity.get(id);
+    if (!COMPLEXITIES.includes(c)) continue;
+    let started = null;
+    for (const h of Array.isArray(rec?.history) ? rec.history : []) {
+      const at = Date.parse(h?.at);
+      if (!Number.isFinite(at)) continue;
+      if (h.to === 'IN_PROGRESS') {
+        started = at;
+        continue;
+      }
+      if (h.to === 'REPORTED' && started !== null && at >= started) out.push({ task_id: id, complexity: c, ms: at - started });
+      started = null;
+    }
+  }
+  return out;
+}
+
+/** State and plan of the current workflow plus every archived one (engineering/archive/<id>/.ai-eos/). */
+function workflowRecords(root) {
+  const ws = workspace(root);
+  const records = [{ state: safeJson(ws.state), plan: safeJson(ws.tasks) }];
+  const archive = path.join(ws.eng, 'archive');
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(archive, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch { /* no archive yet */ }
+  for (const name of dirs.sort()) {
+    const dot = path.join(archive, name, '.ai-eos');
+    records.push({ state: safeJson(path.join(dot, 'state.json')), plan: safeJson(path.join(dot, 'tasks.json')) });
+  }
+  return records.filter((r) => r.state && r.plan);
+}
+
+/**
+ * Minutes of agent work per complexity. A complexity with at least 3 recorded IN_PROGRESS -> REPORTED
+ * durations (this workflow and the archived ones) uses their median; the others use config.estimates.
+ * Returns { minutes: {XS..XL}, verify_minutes, source: 'history'|'defaults', samples, by_complexity:
+ * {XS: {minutes, source, samples}} }. source is 'history' when any complexity comes from history.
+ */
+export function taskMinutes(root, config = {}) {
+  const defaults = { ...ESTIMATE_DEFAULTS, ...(config?.estimates || {}) };
+  const byC = Object.fromEntries(COMPLEXITIES.map((c) => [c, []]));
+  try {
+    for (const r of workflowRecords(root)) for (const s of durationSamples(r.state, r.plan)) byC[s.complexity].push(s.ms);
+  } catch { /* history is a refinement; defaults always work */ }
+  return minutesFromSamples(byC, defaults);
+}
+
+/** Pure core of taskMinutes: { XS: [ms...], ... } plus defaults -> the estimate record. */
+export function minutesFromSamples(byC, defaults = ESTIMATE_DEFAULTS) {
+  const minutes = {};
+  const by = {};
+  let total = 0;
+  let fromHistory = false;
+  for (const c of COMPLEXITIES) {
+    const list = byC?.[c] || [];
+    total += list.length;
+    if (list.length >= MIN_SAMPLES) {
+      minutes[c] = Math.round((median(list) / MINUTE) * 10) / 10;
+      by[c] = { minutes: minutes[c], source: 'history', samples: list.length };
+      fromHistory = true;
+    } else {
+      minutes[c] = Number(defaults[c] ?? ESTIMATE_DEFAULTS[c]);
+      by[c] = { minutes: minutes[c], source: 'defaults', samples: list.length };
+    }
+  }
+  return {
+    minutes,
+    verify_minutes: Number(defaults.verify_minutes ?? ESTIMATE_DEFAULTS.verify_minutes),
+    source: fromHistory ? 'history' : 'defaults',
+    samples: total,
+    by_complexity: by,
+  };
+}
+
+/** Agent work (no verification) for one task in ms. `minutes` is taskMinutes().minutes or a plain map. */
+export function taskEstimateMs(task, minutes) {
+  const m = minutes?.minutes || minutes || ESTIMATE_DEFAULTS;
+  const v = m[task?.complexity] ?? m.M ?? ESTIMATE_DEFAULTS.M;
+  return Math.round(Number(v) * MINUTE);
+}
+
+function normalize(plan) {
+  return (plan?.tasks || []).filter((t) => t && typeof t.task_id === 'string').map((t) => ({
+    ...t,
+    depends_on: Array.isArray(t.depends_on) ? t.depends_on : [],
+    files_owned: Array.isArray(t.files_owned) ? t.files_owned : [],
+  }));
+}
+
+/**
+ * Remaining work per task (ms, verification included) from the current state and running locks:
+ * VERIFIED 0 (done); REPORTED verification only; IN_PROGRESS with a lock its work minus elapsed time
+ * (never below 0) plus verification, already running; anything else the full duration.
+ */
+function initialWork({ tasks, minutes, verifyMs, state, locks, now }) {
+  const lockById = new Map((locks?.locks || locks || []).map((l) => [l.task_id, l]));
+  const work = new Map();
+  const done = new Set();
+  const inflight = [];
+  for (const t of tasks) {
+    const full = taskEstimateMs(t, minutes) + verifyMs;
+    const s = state?.tasks?.[t.task_id]?.state || 'PENDING';
+    const lock = lockById.get(t.task_id);
+    if (s === 'VERIFIED') done.add(t.task_id);
+    else if (s === 'REPORTED' && !lock) inflight.push({ id: t.task_id, end: verifyMs, slot: false });
+    else if (lock) {
+      const elapsed = Math.max(0, now - (Date.parse(lock.acquired_at) || now));
+      inflight.push({ id: t.task_id, end: Math.max(0, taskEstimateMs(t, minutes) - elapsed) + verifyMs, slot: true });
+    }
+    work.set(t.task_id, full);
+  }
+  return { work, done, inflight };
+}
+
+/**
+ * Simulate the scheduler and return { makespan_ms, by_task: { id: { start_ms, end_ms } } } (times from now).
+ * - rolling: event-driven list scheduling through selectDispatchable itself (critical path first, ownership
+ *   overlap with running and picked tasks, `slots` agents);
+ * - waves: computeWaves, a barrier after each wave, up to `slots` tasks of a wave at a time (wave order);
+ * - serial: one agent, the sum of every task's remaining duration.
+ * Each task takes minutes[complexity] plus `verify_minutes`. With `state` and `locks`, VERIFIED tasks are
+ * done, REPORTED tasks only need verification and locked tasks keep running (elapsed time from acquired_at).
+ * Tasks that can never start (cycle, unknown dependency) are left out of by_task.
+ */
+export function simulate({ plan, minutes, slots = 1, scheduling = 'rolling', state = null, locks = null, now = Date.now(), verify_minutes } = {}) {
+  const tasks = normalize(plan);
+  const m = minutes?.minutes || minutes || ESTIMATE_DEFAULTS;
+  const verifyMs = Math.round(Number(verify_minutes ?? minutes?.verify_minutes ?? m.verify_minutes ?? ESTIMATE_DEFAULTS.verify_minutes) * MINUTE);
+  const width = Math.max(1, Number(slots) || 1);
+  const { work, done, inflight } = initialWork({ tasks, minutes: m, verifyMs, state, locks, now });
+  const by = {};
+  for (const f of inflight) by[f.id] = { start_ms: 0, end_ms: f.end };
+
+  if (scheduling === 'serial') {
+    // One agent: running work first, then everything else in wave order (dependencies need no gaps).
+    let cursor = inflight.reduce((n, f) => n + f.end, 0);
+    for (const id of computeWaves(tasks).waves.flat()) {
+      if (done.has(id) || by[id]) continue;
+      by[id] = { start_ms: cursor, end_ms: cursor + work.get(id) };
+      cursor += work.get(id);
+    }
+    return { makespan_ms: cursor, by_task: by };
+  }
+
+  if (scheduling === 'waves') {
+    const { waves } = computeWaves(tasks);
+    let barrier = 0;
+    for (const wave of waves) {
+      const pending = wave.filter((id) => !done.has(id) && !by[id]);
+      const running = wave.filter((id) => by[id]).map((id) => by[id].end_ms);
+      if (!pending.length && !running.length) continue;
+      // Slot heap: each slot's free time. Running tasks of this wave hold their slot until they end.
+      const free = [...running.map((e) => Math.max(e, barrier)), ...Array(Math.max(0, width - running.length)).fill(barrier)];
+      for (const id of pending) {
+        free.sort((a, b) => a - b);
+        const start = free.shift();
+        by[id] = { start_ms: start, end_ms: start + work.get(id) };
+        free.push(by[id].end_ms);
+      }
+      barrier = Math.max(barrier, ...wave.filter((id) => by[id]).map((id) => by[id].end_ms));
+    }
+    // Inflight tasks outside every wave (should not happen) still bound the makespan.
+    return { makespan_ms: Math.max(barrier, ...Object.values(by).map((b) => b.end_ms), 0), by_task: by };
+  }
+
+  // rolling
+  const byId = new Map(tasks.map((t) => [t.task_id, t]));
+  let running = inflight.map((f) => ({ ...f }));
+  let t = 0;
+  const config = { max_parallel_agents: width };
+  for (let guard = 0; guard < tasks.length * 4 + 8; guard++) {
+    const simState = { state: 'IN_PROGRESS', tasks: {} };
+    for (const id of done) simState.tasks[id] = { state: 'VERIFIED' };
+    for (const r of running) simState.tasks[r.id] = { state: r.slot ? 'IN_PROGRESS' : 'REPORTED' };
+    const simLocks = { locks: running.filter((r) => r.slot).map((r) => ({ task_id: r.id, files_owned: byId.get(r.id)?.files_owned || [] })) };
+    const { dispatchable } = selectDispatchable({ plan: { tasks }, state: simState, locks: simLocks, config });
+    for (const id of dispatchable) {
+      const end = t + work.get(id);
+      by[id] = { start_ms: t, end_ms: end };
+      running.push({ id, end, slot: true });
+    }
+    if (!running.length) break;
+    t = Math.min(...running.map((r) => r.end));
+    for (const r of running) if (r.end <= t) done.add(r.id);
+    running = running.filter((r) => r.end > t);
+  }
+  return { makespan_ms: Math.max(0, ...Object.values(by).map((b) => b.end_ms)), by_task: by };
+}
+
+/**
+ * The plan-check estimate: { rolling_ms, waves_ms, serial_ms, slots, minutes_per_complexity, verify_minutes,
+ * source, samples, by_complexity }.
+ */
+export function planEstimate(plan, est, { slots = 1 } = {}) {
+  const base = { plan, minutes: est.minutes, verify_minutes: est.verify_minutes, slots };
+  return {
+    rolling_ms: simulate({ ...base, scheduling: 'rolling' }).makespan_ms,
+    waves_ms: simulate({ ...base, scheduling: 'waves' }).makespan_ms,
+    serial_ms: simulate({ ...base, scheduling: 'serial' }).makespan_ms,
+    slots,
+    minutes_per_complexity: est.minutes,
+    verify_minutes: est.verify_minutes,
+    source: est.source,
+    samples: est.samples,
+    by_complexity: est.by_complexity,
+  };
+}
+
+/** `~1h10m`, `~45m`, `~0m` (rounded to whole minutes). */
+export function formatDuration(ms) {
+  const total = Math.max(0, Math.round((Number(ms) || 0) / MINUTE));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return h ? `~${h}h${String(m).padStart(2, '0')}m` : `~${m}m`;
+}

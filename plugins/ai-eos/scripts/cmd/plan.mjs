@@ -1,4 +1,5 @@
 import { loadConfig } from '../lib/config.mjs';
+import { formatDuration, planEstimate, taskMinutes } from '../lib/estimate.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { table, writeSection } from '../lib/markers.mjs';
 import { workspace } from '../lib/paths.mjs';
@@ -55,6 +56,36 @@ export function parallelismLine(p) {
   return `parallelism: ${p.tasks} task(s), ${p.waves} wave(s), max width ${p.max_width}; critical path ${p.critical_path.join(' → ') || '—'} (weight ${p.critical_length} of ${p.total_weight}); speedup ×${p.speedup}`;
 }
 
+/** `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)` plus where the minutes come from. */
+export function estimateLine(e) {
+  const from = e.source === 'history' ? `minutes from history, ${e.samples} recorded duration(s)` : 'default minutes';
+  return `estimate: ${formatDuration(e.rolling_ms)} with ${e.slots} slot(s) (waves ${formatDuration(e.waves_ms)}, one agent ${formatDuration(e.serial_ms)}; ${from})`;
+}
+
+/**
+ * Duration estimate of a checked plan (P7) and, when it exceeds `time_budget_minutes`, a warning naming
+ * the L/XL tasks on the critical path to split. Mutates check.warnings; returns the estimate or null.
+ */
+export function addEstimate(root, config, check) {
+  if (!check.plan?.tasks?.length) return null;
+  const tasks = check.plan.tasks.filter((t) => t && typeof t.task_id === 'string');
+  const estimate = planEstimate({ tasks }, taskMinutes(root, config), { slots: config.max_parallel_agents });
+  const budget = config.time_budget_minutes;
+  estimate.time_budget_minutes = budget ?? null;
+  estimate.over_budget = Boolean(budget && estimate.rolling_ms > budget * 60000);
+  if (estimate.over_budget) {
+    const byId = new Map(tasks.map((t) => [t.task_id, t]));
+    const path = check.parallelism?.critical_path || [];
+    const split = path.filter((id) => ['L', 'XL'].includes(byId.get(id)?.complexity));
+    estimate.split = split;
+    const what = split.length
+      ? `split the L/XL task(s) on the critical path: ${split.map((id) => `${id} (${byId.get(id).complexity})`).join(', ')}`
+      : `no L/XL task is on the critical path (${path.join(' → ') || '—'}); shorten the dependency chain or reduce scope`;
+    check.warnings.push(`Estimated ${formatDuration(estimate.rolling_ms)} exceeds time_budget_minutes ${budget}: ${what}`);
+  }
+  return estimate;
+}
+
 export async function run({ root, args, flags, out }) {
   const [sub = 'check'] = args;
   const { config } = loadConfig(root);
@@ -104,6 +135,7 @@ export async function run({ root, args, flags, out }) {
   if (sub !== 'check') throw new UsageError('Usage: aieos plan check [--submit] | plan render | plan hash | plan amend <TASK> --add-files <glob,…>');
 
   const check = planCheck(root, config);
+  const estimate = check.schemaValid && !check.errors.some((e) => e.startsWith('Dependency cycle')) ? addEstimate(root, config, check) : null;
   if (check.plan && check.schemaValid) renderPlan(root, check);
   const report = [
     check.ok ? `✓ Plan is valid: ${check.plan.tasks.length} task(s) in ${check.waves.length} wave(s)` : `✗ Plan has ${check.errors.length} error(s)`,
@@ -111,8 +143,9 @@ export async function run({ root, args, flags, out }) {
     ...check.warnings.map((w) => `  warning: ${w}`),
     ...check.waves.map((w, i) => `  wave ${i + 1}: ${w.join(', ')}`),
     ...(check.ok && check.parallelism ? [`  ${parallelismLine(check.parallelism)}`] : []),
+    ...(check.ok && estimate ? [`  ${estimateLine(estimate)}`] : []),
   ].join('\n');
-  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, parallelism: check.parallelism, hash: check.hash };
+  const data = { ok: check.ok, errors: check.errors, warnings: check.warnings, waves: check.waves, parallelism: check.parallelism, estimate, hash: check.hash };
 
   if (!check.ok) {
     out.print(report, data);

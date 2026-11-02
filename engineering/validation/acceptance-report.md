@@ -22,7 +22,9 @@ Actions on pull request #1 (Ubuntu, Windows, macOS × Node 18/22), and live scen
 in-plan path, routed models on every dispatch, check reuse observed. After the adversarial review of the auto-allow
 guards (147 tests, 0 failures), scenario P was repeated in the default permission mode and in auto mode
 ([evidence/live/run-5-1.4.0-P-default-auto.md](evidence/live/run-5-1.4.0-P-default-auto.md)): both PASS with no
-permission denials. The 1.0.0 report below is unchanged.
+permission denials. For 1.5.0 (live view) scenario P passed again with the event log and progress assertions
+([evidence/live/run-6-1.5.0-P-live-view.md](evidence/live/run-6-1.5.0-P-live-view.md)); the suite stands at 165 tests
+plus 17 module tests under `claude plugin test`. The 1.0.0 report below is unchanged.
 
 ## Test totals behind this report
 

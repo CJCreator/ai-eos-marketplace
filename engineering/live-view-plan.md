@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **IMPLEMENTED** (2026-11-02, branch ccr-f772a247-7l8ta0; live scenario P re-run pending) |
+| Status | **IMPLEMENTED** (2026-11-02, branch ccr-f772a247-7l8ta0; live scenario P passed, run 6) |
 | Date | 2026-11-02 |
 | Goal | A pane beside the chat that shows, while a workflow runs, which agent is doing what and how far the run has come. No browser, no extra process. |
 | Builds on | 1.4.0 (`engineering/.ai-eos/*.json`, hooks, `aieos report timing`) |

@@ -15,8 +15,12 @@ export function loadLocks(root) {
   return readJson(workspace(root).locks, structuredClone(EMPTY));
 }
 
-/** Add a lock for a task. Throws when the task is already locked or ownership overlaps. */
-export function addLock(root, task) {
+/**
+ * Add a lock for a task. Throws when the task is already locked or ownership overlaps. `speculative`
+ * (1.9.0): the REPORTED dependencies a speculative start relies on; recorded on the lock as
+ * `speculative: { deps }` and on the event as `speculative: true` (the live view draws ⚡).
+ */
+export function addLock(root, task, { speculative = null } = {}) {
   const lock = updateJson(workspace(root).locks, EMPTY, (data) => {
     if (data.locks.some((l) => l.task_id === task.task_id)) {
       throw new Error(`${task.task_id} is already locked`);
@@ -35,15 +39,19 @@ export function addLock(root, task) {
       acquired_at: nowIso(),
       agent_id: null,
       bound_at: null,
+      ...(speculative ? { speculative: { deps: [...speculative] } } : {}),
     };
     data.locks.push(lock);
     return lock;
   });
-  appendEvent(root, 'lock', { task_id: task.task_id, action: 'acquired', agent_id: null });
+  appendEvent(root, 'lock', { task_id: task.task_id, action: 'acquired', agent_id: null, ...(speculative ? { speculative: true, deps: [...speculative] } : {}) });
   return lock;
 }
 
-/** Remove a task's lock. `action` names the event written ('released', 'stale' for a timed-out agent, 'orphaned' for one of a dead session: lib/resume.mjs). */
+/**
+ * Remove a task's lock. `action` names the event written ('released', 'stale' for a timed-out agent, 'orphaned' for
+ * one of a dead session: lib/resume.mjs, 'speculative' for a speculative start cancelled: lib/speculative.mjs).
+ */
 export function removeLock(root, taskId, { action = 'released' } = {}) {
   let agentId = null;
   const removed = updateJson(workspace(root).locks, EMPTY, (data) => {

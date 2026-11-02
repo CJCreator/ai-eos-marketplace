@@ -1,0 +1,11 @@
+{
+  "name": "textkit-fixture",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI-EOS test fixture: a small text-statistics library whose feature plan has a 4-deep dependency chain, zero dependencies",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "test": "node --test"
+  }
+}

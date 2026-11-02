@@ -6,7 +6,7 @@ import { atom, read } from 'claude-code'
 import type { EngineInterface, On, RenderElement, RenderInput } from 'claude-code'
 
 import {
-  CONCURRENT_FAIL_GLYPH, CRITICAL_GLYPH, DEFAULT_OVERDUE_FACTOR, OVERDUE_GLYPH, PANE_ID, REVIEWED_GLYPH, SECURITY_REVIEWED_GLYPH, STATE_GLYPH,
+  CONCURRENT_FAIL_GLYPH, CRITICAL_GLYPH, DEFAULT_OVERDUE_FACTOR, OVERDUE_GLYPH, PANE_ID, REVIEWED_GLYPH, SECURITY_REVIEWED_GLYPH, SPECULATIVE_GLYPH, STATE_GLYPH,
 } from './contract'
 import type { Board, InboxRow, LiveConfig, TaskRow, TaskState } from './contract'
 import { fmtCost, fmtElapsed, fmtMinutes, fmtTokens, truncate } from './format'
@@ -78,7 +78,7 @@ export function rowText(t: TaskRow, now: number, config: LiveConfig): string {
   const model = t.model ?? '-'
   const mark = t.critical ? CRITICAL_GLYPH : ' '
   const overdue = isOverdue(t, now, config.overdue_factor) ? OVERDUE_GLYPH : '  '
-  return `${rowGlyph(t, now, config)} ${mark}${t.task_id.padEnd(7)} ${t.agent.padEnd(18)} ${model.padEnd(7)} ${rowElapsed(t, now).padStart(5)} ${overdue} ${t.title}`
+  return `${rowGlyph(t, now, config)} ${mark}${t.task_id.padEnd(7)} ${t.agent.padEnd(18)} ${model.padEnd(7)} ${rowElapsed(t, now).padStart(5)} ${overdue} ${t.speculative ? `${SPECULATIVE_GLYPH} ` : ''}${t.title}`
 }
 
 /** "est 20m · 41m elapsed" (with "⌛ overdue" past the limit) for a dispatched task that carries an estimate. */

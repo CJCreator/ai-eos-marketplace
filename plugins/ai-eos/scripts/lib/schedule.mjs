@@ -1,6 +1,6 @@
 // Rolling scheduler: critical-path ranking and the dispatchable set across every wave.
 // `scheduling: "waves"` (config) keeps the 1.5.0 first-wave-only behaviour in cmd/tasks.mjs; this module
-// is what `"rolling"` uses. Everything here is pure and deterministic over (plan, state, locks, config).
+// is what `"rolling"` uses, and `"speculative"` (1.9.0) adds tasks whose dependencies are only REPORTED. Everything here is pure and deterministic over (plan, state, locks, config).
 import { anyOverlap, globsMayOverlap } from './glob.mjs';
 import { WEIGHTS } from './progress.mjs';
 import { taskState } from './state.mjs';
@@ -98,17 +98,24 @@ export function parallelism(plan, waves = []) {
  * files_owned may overlap a running lock or a task already picked. The pick stops at free_slots
  * (max_parallel_agents minus running locks) and at `max` when given. A task held back by an open inbox
  * item (`parked`: { task_id: [D-NNN…] }, from inbox.parkedTasks) is skipped and reported; other tasks run.
+ * With `config.scheduling === 'speculative'` (1.9.0, opt-in) a task whose dependencies are all REPORTED or
+ * VERIFIED is a candidate too (speculativeCandidates): it ranks after every ordinary candidate, and it is also
+ * held back when its ownership overlaps a REPORTED dependency's (that dependency may still be reworked).
  * Returns { dispatchable, ready, blocked_by_overlap: [{task_id, conflicts_with}], parked: [{task_id, items}],
- * free_slots, rank, critical_path }.
+ * free_slots, rank, critical_path, speculative: [task_id…] (the picked tasks that start speculatively) }.
  */
 export function selectDispatchable({ plan, state, locks, config, max, parked = null } = {}) {
   const running = locks?.locks || [];
   const ready = readyTasks(plan, state, { locks: running });
+  const spec = config?.scheduling === 'speculative' ? speculativeCandidates(plan, state, { locks: running }) : [];
+  const specIds = new Set(spec.map((s) => s.task_id));
+  const specDeps = new Map(spec.map((s) => [s.task_id, s.reported]));
   const freeSlots = Math.max(0, (config?.max_parallel_agents ?? 1) - running.length);
   const limit = max === undefined || max === null ? freeSlots : Math.min(freeSlots, Math.max(0, Number(max) || 0));
   const cp = criticalPath(plan, { state });
   const byId = new Map((plan?.tasks || []).map((t) => [t.task_id, t]));
-  const candidates = [...ready].sort((a, b) => (cp.rank[b] ?? 0) - (cp.rank[a] ?? 0)
+  const candidates = [...ready, ...specIds].sort((a, b) => Number(specIds.has(a)) - Number(specIds.has(b))
+    || (cp.rank[b] ?? 0) - (cp.rank[a] ?? 0)
     || priorityOf(byId.get(a)) - priorityOf(byId.get(b)) || a.localeCompare(b));
   const picked = [];
   const blocked = [];
@@ -122,6 +129,7 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
     const conflicts = [
       ...running.filter((l) => anyOverlap(l.files_owned || [], owned, ANCHORED)).map((l) => l.task_id),
       ...picked.filter((p) => anyOverlap(byId.get(p)?.files_owned || [], owned, ANCHORED)),
+      ...(specDeps.get(id) || []).filter((d) => anyOverlap(byId.get(d)?.files_owned || [], owned, ANCHORED)),
     ];
     if (conflicts.length) {
       blocked.push({ task_id: id, conflicts_with: conflicts });
@@ -129,5 +137,49 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
     }
     if (picked.length < limit) picked.push(id);
   }
-  return { dispatchable: picked, ready, blocked_by_overlap: blocked, parked: held, free_slots: freeSlots, rank: cp.rank, critical_path: cp.path };
+  return {
+    dispatchable: picked, ready, blocked_by_overlap: blocked, parked: held, free_slots: freeSlots, rank: cp.rank, critical_path: cp.path,
+    speculative: picked.filter((id) => specIds.has(id)),
+  };
+}
+
+const STARTABLE = ['PENDING', 'READY', 'FAILED'];
+
+/**
+ * Why `task` may or may not start speculatively (scheduling 'speculative'): every dependency is VERIFIED or
+ * REPORTED, at least one is REPORTED, and each REPORTED dependency has only VERIFIED dependencies of its own
+ * (speculation is one level deep, so a failure never cancels a chain of guesses). Pure.
+ * Returns { ok, reported: [dep…], reasons: [text…] }; ok is false when every dependency is VERIFIED (not speculative).
+ */
+export function speculativeDeps(plan, state, task) {
+  const byId = new Map((plan?.tasks || []).filter((t) => t?.task_id).map((t) => [t.task_id, t]));
+  const reported = [];
+  const reasons = [];
+  for (const dep of Array.isArray(task?.depends_on) ? task.depends_on : []) {
+    const s = taskState(state, dep);
+    if (s === 'VERIFIED') continue;
+    if (s !== 'REPORTED') {
+      reasons.push(`Dependency ${dep} is ${s}, not VERIFIED or REPORTED`);
+      continue;
+    }
+    const unverified = (byId.get(dep)?.depends_on || []).filter((d) => taskState(state, d) !== 'VERIFIED');
+    if (unverified.length) reasons.push(`Dependency ${dep} is REPORTED but its own dependencies ${unverified.join(', ')} are not VERIFIED (speculation is one level deep)`);
+    else reported.push(dep);
+  }
+  return { ok: !reasons.length && reported.length > 0, reported, reasons };
+}
+
+/**
+ * Tasks that may start speculatively now: PENDING/READY/FAILED, not locked, and speculativeDeps ok.
+ * Returns [{ task_id, reported: [dep…] }]. Pure.
+ */
+export function speculativeCandidates(plan, state, { locks = [] } = {}) {
+  const locked = new Set((locks?.locks || locks || []).map((l) => l.task_id));
+  const out = [];
+  for (const t of plan?.tasks || []) {
+    if (!t?.task_id || locked.has(t.task_id) || !STARTABLE.includes(taskState(state, t.task_id))) continue;
+    const r = speculativeDeps(plan, state, t);
+    if (r.ok) out.push({ task_id: t.task_id, reported: r.reported });
+  }
+  return out;
 }

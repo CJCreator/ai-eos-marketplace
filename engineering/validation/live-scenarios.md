@@ -9,6 +9,29 @@ the model's prose.
 Run summaries, copied verbatim: [evidence/live/](evidence/live/). Raw JSON outputs stay local in
 `tests/e2e/results/<stamp>/raw/` (git-ignored).
 
+## Harness on the 1.8.0 command surface (not yet run live)
+
+1.8.0 keeps five commands (`setup`, `go`, `decide`, `status`, `release`); analyze, plan, run, review, verify and ship
+are internal procedures loaded by `/ai-eos:go`. The harness now drives every scenario through that surface, with the
+same assertions. The runs reported below used the 1.7 commands in the left column.
+
+| Scenario | 1.7 command(s) | 1.8 command(s) |
+|---|---|---|
+| preflight | `/ai-eos:plan status` | `/ai-eos:status` |
+| A | `/ai-eos:analyze FEATURE_REQUEST.md` | `/ai-eos:go FEATURE_REQUEST.md --stop-after analyze` (runs setup's survey first on a fresh repository) |
+| B | `/ai-eos:plan` | `/ai-eos:go --stop-after plan` (resumes `PLANNING`, stops after `plan check --submit`) |
+| C | `/ai-eos:plan approve`, `/ai-eos:run` | `/ai-eos:decide approve plan`, `/ai-eos:go --no-review` |
+| P | `/ai-eos:plan approve`, `/ai-eos:run`, `/ai-eos:verify --mandatory` | `/ai-eos:decide approve plan`, `/ai-eos:go --mandatory` (one call) |
+| D | `/ai-eos:verify --no-recover` | `/ai-eos:go --no-recover --no-review` (resumes `VERIFYING`) |
+| E | `/ai-eos:verify` | `/ai-eos:go --no-review` |
+| F | `/ai-eos:release deploy` | unchanged |
+| G | free-form prompt | unchanged |
+| Q (new, explicit only) | none | `/ai-eos:setup`, `/ai-eos:decide approve autopilot`, `/ai-eos:go <request>` |
+
+Seeded scenarios (B fallback, C, D, E, P) write a minimal survey between the `ai-eos:survey` markers so `/ai-eos:go`
+does not run setup first, and a bare `/ai-eos:go` never carries the non-interactive note (any text there would be a
+new request).
+
 ## Latest run: 1.4.0 (run 4, 2026-11-01)
 
 Linux container (CI image) · Claude Code 2.1.316 · Node 22.23.4 · model `sonnet`. Scenarios C and P only (the

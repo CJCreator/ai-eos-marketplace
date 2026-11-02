@@ -148,12 +148,16 @@ test('prompt-expansion handles only human actions on the four commands', () => {
   assert.equal(hook('prompt-expansion', { ...base, command_name: 'ai-eos:run' }).stdout, '');
   assert.equal(hook('prompt-expansion', { ...base, command_args: 'status' }).stdout, '');
   assert.equal(hook('prompt-expansion', { ...base, expansion_type: 'mcp_prompt' }).stdout, '');
-  const refused = hook('prompt-expansion', base);
+  // The captured payload is the retired /ai-eos:plan approve: it records nothing and names the replacement.
+  const retired = hook('prompt-expansion', base);
+  assert.match(retired.json.systemMessage, /retired in AI-EOS 1\.9\.0 and recorded nothing[\s\S]*\/ai-eos:decide approve plan/);
+  assert.equal(readJson(dir, 'engineering/.ai-eos/approvals.json').approvals.length, 0);
+  const refused = hook('prompt-expansion', { ...base, command_name: 'ai-eos:decide', command_args: 'approve plan' });
   assert.match(refused.json.systemMessage, /approval refused: Workflow is DRAFT/);
   assert.equal(readJson(dir, 'engineering/.ai-eos/approvals.json').approvals.length, 0);
-  const unblock = hook('prompt-expansion', { ...base, command_name: 'ai-eos:verify', command_args: 'unblock PLANNING not blocked yet' });
+  const unblock = hook('prompt-expansion', { ...base, command_name: 'ai-eos:decide', command_args: 'unblock PLANNING not blocked yet' });
   assert.match(unblock.json.systemMessage, /refused/, 'illegal transitions are refused with a message');
-  const accept = hook('prompt-expansion', { ...base, command_name: 'ai-eos:review', command_args: 'accept F-001 no such finding exists' });
+  const accept = hook('prompt-expansion', { ...base, command_name: 'ai-eos:decide', command_args: 'accept F-001 no such finding exists' });
   assert.match(accept.json.systemMessage, /refused: Unknown finding F-001/);
 });
 

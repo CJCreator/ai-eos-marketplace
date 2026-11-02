@@ -1,21 +1,27 @@
 // UserPromptExpansion: human-only AI-EOS actions, performed when the DEVELOPER types them.
 // Verified (Spike S-1) that this event fires only for typed slash commands, never for
 // model-initiated Skill tool calls, so the model cannot perform these actions itself.
-//   /ai-eos:decide D-NNN <option> [D-NNN <option> …]   answer inbox items (releases parked work);
-//        D-NNN allow-similar records a feature-scoped grant (same kind of call, this workflow only)
+//   /ai-eos:decide D-NNN <option> [CODE] [D-NNN <option> [CODE] …]   answer inbox items (releases parked work);
+//        D-NNN allow-similar records a feature-scoped grant (same kind of call, this workflow only).
+//        CODE is the optional reply code of the item's notification (lib/notify.mjs): when typed it must match
+//        and not have expired. A budget item is answered `raise <usd>` or `stop`.
 //   /ai-eos:decide approve autopilot|plan|release       record the approval (hash-bound)
 //   /ai-eos:decide accept F-NNN <reason>                accept a finding as a known risk
 //   /ai-eos:decide reopen REC-NNN <reason>              give a BLOCKED recovery item a new attempt budget
 //   /ai-eos:decide unblock <STATE> <reason>             leave BLOCKED/FAILED (RECOVERING|PLANNING|ANALYZING)
-// Deprecated aliases (1.7.0, recorded the same way): /ai-eos:plan approve · /ai-eos:release approve ·
-//   /ai-eos:verify reopen REC-NNN <reason> · /ai-eos:verify unblock <STATE> <reason> · /ai-eos:review accept F-NNN <reason>
+// Retired in 1.9.0 (they record NOTHING and print the /ai-eos:decide line to type instead): /ai-eos:plan approve ·
+//   /ai-eos:release approve · /ai-eos:verify reopen|unblock … · /ai-eos:review accept …
 import fs from 'node:fs';
 import { gitUserName } from '../../scripts/lib/approvals.mjs';
 import { approveAutopilot } from '../../scripts/lib/autopilot.mjs';
 import { acceptFinding } from '../../scripts/lib/findings.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
-import { answerItem, describeSimilar, getItem, ITEM_ID, openItems, SIMILAR_OPTION } from '../../scripts/lib/inbox.mjs';
+import { findCodeElsewhere } from '../../scripts/lib/features.mjs';
+import { answerItem, checkReplyCode, describeSimilar, getItem, ITEM_ID, openItems, SIMILAR_OPTION } from '../../scripts/lib/inbox.mjs';
 import { nowIso } from '../../scripts/lib/io.mjs';
+import { looksLikeCode } from '../../scripts/lib/notify.mjs';
+import { budgetLimit } from '../../scripts/lib/budget.mjs';
+import { loadConfig } from '../../scripts/lib/config.mjs';
 import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
 import { approve } from '../../scripts/lib/preconditions.mjs';
 import { reopen } from '../../scripts/lib/recovery.mjs';
@@ -100,11 +106,24 @@ function recordQuestionAnswer(root, item, answer, who) {
   return 'requirements.md ## Decisions';
 }
 
+/** Where a reply code that is not this checkout's belongs, as a hint (answers are recorded per worktree). */
+function elsewhere(root, code) {
+  const hit = findCodeElsewhere(root, code);
+  return hit ? ` Code ${String(code).toUpperCase()} belongs to ${hit.item.id} in ${hit.feature === 'main' ? 'the main checkout' : `worktree ${hit.feature}`} (${hit.path}): answer it in a Claude Code session there.` : '';
+}
+
 /** Answer one inbox item and release what it held back. */
-function answerOne(root, id, words, who, sessionId) {
+function answerOne(root, id, rawWords, who, sessionId) {
+  // A trailing reply code (4 characters, a digit and a letter) binds the answer to the notification.
+  const code = rawWords.length > 1 && looksLikeCode(rawWords.at(-1)) ? rawWords.at(-1).toUpperCase() : null;
+  const words = code ? rawWords.slice(0, -1) : rawWords;
   const item = getItem(root, id);
-  if (!item) return `⚠️ ${id}: no such inbox item (see \`aieos inbox\`).`;
+  if (!item) return `⚠️ ${id}: no such inbox item (see \`aieos inbox\`).${code ? elsewhere(root, code) : ''}`;
   if (item.status !== 'open') return `⚠️ ${id} is already ${item.status}${item.answer ? ` (${item.answer.option})` : ''}.`;
+  if (code) {
+    const check = checkReplyCode(item, code);
+    if (!check.ok) return `⚠️ ${id} refused: ${check.reason}. Nothing was recorded.${elsewhere(root, code)}`;
+  }
   const option = item.kind === 'question'
     ? (item.options || []).find((o) => o.toLowerCase() === words.join(' ').toLowerCase()) || words.join(' ')
     : words[0];
@@ -114,7 +133,19 @@ function answerOne(root, id, words, who, sessionId) {
   if (!chosen && item.kind !== 'question') return `⚠️ ${id} options are ${(item.options || []).join(' | ')} (got "${option}").`;
   const opt = (chosen || option).toLowerCase();
   let released = '';
-  if (item.kind === 'plan' && opt === 'approve') {
+  let raiseUsd = null;
+  if (item.kind === 'budget' && opt === 'raise') {
+    // The raised cap lives in this answer (typed by the developer), never in ai-eos.config.json.
+    const amount = Number(String(note || '').replace(/^\$/, '').split(/\s+/)[0]);
+    const current = budgetLimit(root, loadConfig(root).config).limit ?? item.detail?.limit ?? 0;
+    if (!Number.isFinite(amount) || amount <= current) {
+      return `⚠️ Usage: /ai-eos:decide ${id} raise <usd>, an amount above the current cap $${Number(current).toFixed(2)} (e.g. /ai-eos:decide ${id} raise ${item.detail?.suggested ?? Math.ceil(current * 1.5)}).`;
+    }
+    raiseUsd = amount;
+    released = ` Budget raised to $${amount.toFixed(2)} for this workflow; dispatch resumes.`;
+  } else if (item.kind === 'budget' && opt === 'stop') {
+    released = ' Dispatch stays stopped at the budget; running agents finish.';
+  } else if (item.kind === 'plan' && opt === 'approve') {
     const msg = doApprove(root, 'plan', sessionId);
     if (msg.startsWith('⚠️')) return msg;
     released = ` ${msg}`;
@@ -129,7 +160,7 @@ function answerOne(root, id, words, who, sessionId) {
     released = ` ${msg}`;
   }
   const workflowId = opt === SIMILAR_OPTION ? loadState(root)?.workflow_id || null : null;
-  const answered = answerItem(root, id, chosen || option, { by: who, text: note, workflowId });
+  const answered = answerItem(root, id, chosen || option, { by: who, text: note, workflowId, raiseUsd });
   if (item.kind === 'question') released = ` Answer recorded in ${recordQuestionAnswer(root, answered, answered.answer.option, who)}.`;
   if (item.kind === 'permission') {
     released = answered.feature_grant
@@ -137,7 +168,7 @@ function answerOne(root, id, words, who, sessionId) {
       : answered.grant ? ` The exact ${item.detail?.tool || 'call'} is allowed once; ask the session to retry it.` : ' It stays refused.';
   }
   const freed = item.blocks?.length ? ` Unblocked: ${item.blocks.join(', ')}.` : '';
-  return `✅ ${id} answered "${answered.answer.option}" by ${who}.${released}${freed}`;
+  return `✅ ${id} answered "${answered.answer.option}" by ${who}${code ? ` (reply code ${code})` : ''}.${released}${freed}`;
 }
 
 /** `/ai-eos:decide D-001 allow D-002 approve …`: every D-NNN token starts a new answer. */
@@ -158,7 +189,7 @@ function answerMany(root, tokens, who, sessionId) {
   return messages.join('\n');
 }
 
-const DECIDE_USAGE = '⚠️ Usage: /ai-eos:decide D-NNN <option> [D-NNN <option> …] · approve autopilot|plan|release · accept F-NNN <reason> · reopen REC-NNN <reason> · unblock <STATE> <reason>';
+const DECIDE_USAGE = '⚠️ Usage: /ai-eos:decide D-NNN <option> [code] [D-NNN <option> …] · approve autopilot|plan|release · accept F-NNN <reason> · reopen REC-NNN <reason> · unblock <STATE> <reason>';
 
 function decide(root, tokens, sessionId) {
   const [verbRaw, ...rest] = tokens;
@@ -187,20 +218,19 @@ function settleOpen(root, kind, option, who) {
   }
 }
 
-/** The deprecated 1.7.0 typed verbs, performed exactly as before. */
-function legacy(root, command, verb, rest, sessionId) {
-  const reason = rest.slice(1).join(' ').trim();
-  const who = gitUserName(root);
-  if ((command === 'ai-eos:plan' || command === 'ai-eos:release') && verb === 'approve') {
-    const type = command === 'ai-eos:plan' ? 'plan' : 'release';
-    const msg = doApprove(root, type, sessionId);
-    if (type === 'plan' && msg.startsWith('✅')) settleOpen(root, 'plan', 'approve', who);
-    return msg;
-  }
-  if (command === 'ai-eos:verify' && verb === 'reopen') return doReopen(root, rest[0], reason, who, '/ai-eos:verify');
-  if (command === 'ai-eos:verify' && verb === 'unblock') return doUnblock(root, rest[0], reason, who, '/ai-eos:verify');
-  if (command === 'ai-eos:review' && verb === 'accept') return doAccept(root, rest[0], reason, who, '/ai-eos:review');
-  return null;
+/**
+ * The 1.7.0 typed verbs, retired in 1.9.0: they record nothing and answer with the exact /ai-eos:decide line to type.
+ * Returns null for anything that is not one of them.
+ */
+function retiredReplacement(command, verb, rest) {
+  const args = rest.join(' ').trim();
+  const line = (tail) => `/ai-eos:decide ${tail}`.trim();
+  let replacement = null;
+  if ((command === 'ai-eos:plan' || command === 'ai-eos:release') && verb === 'approve') replacement = line(`approve ${command === 'ai-eos:plan' ? 'plan' : 'release'}`);
+  else if (command === 'ai-eos:verify' && (verb === 'reopen' || verb === 'unblock')) replacement = line(`${verb} ${args || (verb === 'reopen' ? 'REC-NNN <reason>' : '<STATE> <reason>')}`);
+  else if (command === 'ai-eos:review' && verb === 'accept') replacement = line(`accept ${args || 'F-NNN <reason>'}`);
+  if (!replacement) return null;
+  return `⚠️ /${command} ${verb} was retired in AI-EOS 1.9.0 and recorded nothing. Type instead:\n${replacement}`;
 }
 
 runHook('prompt-expansion', async (input) => {
@@ -212,13 +242,19 @@ runHook('prompt-expansion', async (input) => {
   if (command !== 'ai-eos:decide' && !['approve', 'reopen', 'unblock', 'accept'].includes(verb)) return;
   if (command === 'ai-eos:decide' && !tokens.length) return;
   const root = hookRoot(input);
+  if (command !== 'ai-eos:decide') {
+    // Retired verbs: nothing is recorded, workspace or not; the developer is told what to type.
+    const replacement = retiredReplacement(command, verb, rest);
+    if (replacement) emit({ systemMessage: replacement });
+    return;
+  }
   if (!hasWorkspace(root)) {
     emit({ systemMessage: 'AI-EOS: no workspace in this project; nothing to do.' });
     return;
   }
   let message;
   try {
-    message = command === 'ai-eos:decide' ? decide(root, tokens, input.session_id || null) : legacy(root, command, verb, rest, input.session_id || null);
+    message = decide(root, tokens, input.session_id || null);
   } catch (err) {
     message = `⚠️ AI-EOS ${verb} refused: ${err.message}`;
   }

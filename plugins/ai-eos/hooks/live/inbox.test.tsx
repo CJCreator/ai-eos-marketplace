@@ -5,8 +5,8 @@ import { expect, test } from 'claude-code/testing'
 
 import { EMPTY_BOARD } from './contract'
 import type { Board } from './contract'
-import { autopilotText, decisionsText, nextCommand } from './model'
-import { canonicalJson, openInboxItems, readAutopilot, readInbox } from './reader'
+import { autopilotText, budgetText, decisionsText, nextCommand } from './model'
+import { canonicalJson, openInboxItems, raisedBudget, readAutopilot, readInbox, readInboxState, readLiveConfig } from './reader'
 import type { Reader } from './reader'
 
 const NOW = 1_700_000_000_000
@@ -110,4 +110,38 @@ test('autopilot ✓ when the approval matches the policy (proposed_from and summ
   expect(autopilotText(boardWith({ autopilot: true }))).toBe('autopilot ✓')
   expect(autopilotText(boardWith({ autopilot: false }))).toBe('autopilot ✗')
   expect(autopilotText(boardWith({}))).toBe(null)
+})
+
+test('every feature\'s decisions: 🛎 3 (2 in auth), this checkout\'s count alone without other features', () => {
+  const inbox = openInboxItems(JSON.parse(INBOX)).slice(0, 1)
+  const auth = { name: 'auth', state: 'IN_PROGRESS', percent: 40, decisions: 2 }
+  const billing = { name: 'billing', state: 'PLANNING', percent: 10, decisions: 0 }
+  expect(decisionsText(boardWith({ inbox, features: [auth, billing] }))).toBe('🛎 3 (2 in auth)')
+  expect(decisionsText(boardWith({ features: [auth, { ...billing, decisions: 1 }] }))).toBe('🛎 3 (2 in auth, 1 in billing)')
+  expect(decisionsText(boardWith({ inbox, features: [billing] }))).toBe('🛎 1 decision')
+  expect(decisionsText(boardWith({ features: [billing] }))).toBe(null)
+})
+
+test('the band\'s budget: $ 8.1 / 10 from 80 %, nothing below it or without a budget', () => {
+  const usage = (cost: number) => ({ workflow: { ...EMPTY_BOARD.usage.workflow, cost_usd: cost }, by_phase: {} })
+  expect(budgetText(boardWith({ budget_usd: 10, usage: usage(8.13) }))).toBe('$ 8.1 / 10')
+  expect(budgetText(boardWith({ budget_usd: 12.5, usage: usage(13) }))).toBe('$ 13.0 / 12.5')
+  expect(budgetText(boardWith({ budget_usd: 10, usage: usage(7.9) }))).toBe(null)
+  expect(budgetText(boardWith({ budget_usd: null, usage: usage(100) }))).toBe(null)
+})
+
+test('the cap: top-level budget_usd over live.budget_usd, and the developer\'s raise for this workflow wins', async () => {
+  const config = (c: unknown) => fsOf({ 'engineering/ai-eos.config.json': JSON.stringify(c) })
+  expect((await readLiveConfig(config({ schema_version: 1, budget_usd: 10, live: { budget_usd: 5 } }))).budget_usd).toBe(10)
+  expect((await readLiveConfig(config({ schema_version: 1, live: { budget_usd: 5 } }))).budget_usd).toBe(5)
+  const inbox = { items: [
+    { id: 'D-001', kind: 'budget', status: 'answered', detail: { workflow_id: 'WF-1' }, answer: { option: 'raise', raise_usd: 15, at: '2026-11-01T10:00:00Z' } },
+    { id: 'D-002', kind: 'budget', status: 'answered', detail: { workflow_id: 'WF-1' }, answer: { option: 'raise', raise_usd: 20, at: '2026-11-01T11:00:00Z' } },
+    { id: 'D-003', kind: 'budget', status: 'answered', detail: { workflow_id: 'WF-0' }, answer: { option: 'raise', raise_usd: 99, at: '2026-11-01T12:00:00Z' } },
+    { id: 'D-004', kind: 'budget', status: 'answered', detail: { workflow_id: 'WF-1' }, answer: { option: 'stop', at: '2026-11-01T13:00:00Z' } },
+  ] }
+  expect(raisedBudget(inbox, 'WF-1')).toBe(20)
+  expect(raisedBudget(inbox, 'WF-2')).toBe(null)
+  const state = await readInboxState(fsOf({ 'engineering/.ai-eos/inbox.json': JSON.stringify(inbox) }), 'WF-1')
+  expect(state).toEqual({ open: [], raised_usd: 20 })
 })

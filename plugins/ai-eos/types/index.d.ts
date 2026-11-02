@@ -134,6 +134,8 @@ export type FeatureRow = {
   name: string           // the worktree name, or `main` for the main checkout seen from a worktree
   state: string | null   // its workflow state
   percent: number        // 0..100
+  /** Open decisions in that checkout's inbox (answered in a session there); absent when unknown. */
+  decisions?: number
 }
 
 export type Milestone = {
@@ -153,6 +155,7 @@ export type LiveConfig = {
   cards: 'all' | 'milestones' | 'off'
   notify: boolean
   tick_ms: number
+  /** The spending cap: top-level `budget_usd` of the config, else `live.budget_usd` (1.8.x). */
   budget_usd: number | null
   /** Top-level `max_parallel_agents` of the config (not under `live`). */
   max_parallel_agents: number

@@ -97,10 +97,10 @@ describe('engine fixes from the review (node-web, approval not required)', () =>
     assert.equal(state().tasks['BE-001'].state, 'BLOCKED');
     assert.equal(state().tasks['FE-001'].state, 'IN_PROGRESS', 'FE-001 is locked and running: not blamed');
     const rec = readJson(dir, 'engineering/.ai-eos/recovery.json').items[0];
-    const r = hook('prompt-expansion', { cwd: dir, hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command', command_name: 'ai-eos:verify', command_args: `reopen ${rec.id} flaky environment, retrying`, command_source: 'plugin' });
+    const r = hook('prompt-expansion', { cwd: dir, hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command', command_name: 'ai-eos:decide', command_args: `reopen ${rec.id} flaky environment, retrying`, command_source: 'plugin' });
     assert.match(r.json.systemMessage, /reopened/);
     assert.equal(state().tasks['BE-001'].state, 'READY', 'reopen returns the blocked task to READY');
-    const u = hook('prompt-expansion', { cwd: dir, hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command', command_name: 'ai-eos:verify', command_args: 'unblock RECOVERING developer looked at it', command_source: 'plugin' });
+    const u = hook('prompt-expansion', { cwd: dir, hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command', command_name: 'ai-eos:decide', command_args: 'unblock RECOVERING developer looked at it', command_source: 'plugin' });
     assert.match(u.json.systemMessage, /moved to RECOVERING/);
     assert.equal(state().state, 'RECOVERING');
     fs.rmSync(abs('test/boom.test.js'));

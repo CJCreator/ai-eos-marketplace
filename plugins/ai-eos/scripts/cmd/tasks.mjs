@@ -1,3 +1,4 @@
+import { budgetGate } from '../lib/budget.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
@@ -14,6 +15,7 @@ import { loadState, taskState } from '../lib/state.mjs';
 import { selectDispatchable } from '../lib/schedule.mjs';
 import { readyTasks } from '../lib/status.mjs';
 import { parkedTasks } from '../lib/inbox.mjs';
+import { notifyEvent } from '../lib/notify.mjs';
 
 // Pick what to dispatch now. "rolling" (default): any ready task from any wave, critical path first, skipping
 // tasks whose ownership overlaps a running lock or an earlier pick. "waves": the exact 1.5.0 path (first wave
@@ -39,6 +41,21 @@ const parkedText = (parked = []) => parked.length
   ? `. Parked (waiting for /ai-eos:decide): ${parked.map((p) => `${p.task_id} (${p.items.join(', ')})`).join(', ')}`
   : '';
 
+/** One `overdue` notification per running task and lock (lib/notify.mjs; a no-op without channels). */
+function notifyOverdue(root, config, state, annotated) {
+  for (const l of annotated.filter((x) => x.overdue)) {
+    notifyEvent(root, 'overdue', {
+      key: `overdue:${state.workflow_id}:${l.task_id}:${l.acquired_at}`,
+      title: `AI-EOS ${l.task_id} overdue`,
+      text: `${l.task_id} has run ${l.elapsed_minutes}m, past ${config.overdue_factor} × its estimate of ${Math.round(l.estimate_ms / 60000)}m. Look at it with /ai-eos:status.`,
+      config,
+    });
+  }
+}
+
+/** The budget sentence for the text output, when there is one. */
+const budgetSuffix = (gate) => (gate?.text ? `. ${gate.text.replace(/\.$/, '')}` : '');
+
 export async function run({ root, args, flags, out }) {
   const [sub = 'ready'] = args;
   syncApprovalState(root);
@@ -59,6 +76,9 @@ export async function run({ root, args, flags, out }) {
     // Respect ownership overlap: only a non-overlapping batch is dispatchable now, and only as many as
     // there are free parallel slots after running tasks.
     const sel = schedule({ check, state, locks, config, parked: parkedTasks(root) });
+    // The spending cap (lib/budget.mjs): reported here, enforced (and parked) by `tasks dispatch`.
+    const budget = budgetGate(root, config, { park: false });
+    if (budget.refuse) sel.dispatchable = [];
     const { ready, dispatchable, free_slots: freeSlots } = sel;
     // Model per dispatchable task: pass it as the Agent tool's `model` (omit when 'inherit').
     const recovery = loadRecovery(root);
@@ -70,14 +90,17 @@ export async function run({ root, args, flags, out }) {
     // Running tasks past overdue_factor × their estimate: the orchestrator looks at those agents.
     const annotated = locks.locks.length ? annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config, plan: check.plan }) : [];
     const overdue = annotated.filter((l) => l.overdue).map((l) => l.task_id);
+    notifyOverdue(root, config, state, annotated);
     const overdueText = overdue.length
       ? `. OVERDUE: ${annotated.filter((l) => l.overdue).map((l) => `${l.task_id} (running ${l.elapsed_minutes}m, estimate ${Math.round(l.estimate_ms / 60000)}m)`).join(', ')}`
       : '';
     out.print(
-      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots, ${sel.scheduling}): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}${overlapText(sel.blocked_by_overlap)}${parkedText(sel.parked)}${overdueText}`,
+      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots, ${sel.scheduling}): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}${overlapText(sel.blocked_by_overlap)}${parkedText(sel.parked)}${overdueText}${budgetSuffix(budget)}`,
       {
         state: state.state, ready, running: locks.locks.map((l) => l.task_id), free_slots: freeSlots, dispatchable, models, max_parallel_agents: config.max_parallel_agents,
         scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked, overdue,
+        ...(budget.status && budget.status.level !== 'off' ? { budget: budget.status } : {}),
+        ...(budget.refuse ? { reason: budget.reason } : {}),
       },
     );
     return 0;
@@ -86,6 +109,20 @@ export async function run({ root, args, flags, out }) {
     // One call per wave: lock every dispatchable task and return its packet and routed model, so the
     // orchestrator launches the Agent calls straight away (2N+1 engine calls become 1).
     const locks = loadLocks(root);
+    if (locks.locks.length) {
+      try { notifyOverdue(root, config, state, annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config, plan: check.plan })); } catch { /* notifications are best effort */ }
+    }
+    // The spending cap comes first: at 100 % under a valid autopilot policy nothing is dispatched (running agents
+    // finish) and one `budget` decision is parked. Without autopilot or usage data it only warns.
+    const budget = budgetGate(root, config);
+    if (budget.refuse) {
+      out.print(`Nothing to dispatch: ${budget.reason}. ${budget.text}`, {
+        state: state.state, dispatches: [], errors: [], ready: [], free_slots: Math.max(0, config.max_parallel_agents - locks.locks.length),
+        reason: budget.reason, budget: budget.status, item: budget.item ? { id: budget.item.id, status: budget.item.status } : null,
+        scheduling: config.scheduling === 'waves' ? 'waves' : 'rolling', critical_path: [], blocked_by_overlap: [], parked: [],
+      });
+      return 0;
+    }
     const max = flags.max ? Math.max(1, Number(flags.max) || 1) : undefined;
     const sel = schedule({ check, state, locks, config, max, parked: parkedTasks(root) });
     const { ready, dispatchable, free_slots: freeSlots } = sel;
@@ -110,9 +147,11 @@ export async function run({ root, args, flags, out }) {
       ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.packet}`).join('\n\n')
       : `Nothing to dispatch (ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${parkedText(sel.parked)}.`;
     const held = dispatches.length && sel.blocked_by_overlap.length ? `\n\n${overlapText(sel.blocked_by_overlap).slice(2)}.` : '';
-    out.print(`${text}${held}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}`, {
+    const budgetNote = budget.text ? `\n\n${budget.text}` : '';
+    out.print(`${text}${held}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${budgetNote}`, {
       state: loadState(root).state, dispatches, errors, ready, free_slots: freeSlots,
       scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked,
+      ...(budget.status && budget.status.level !== 'off' ? { budget: budget.status } : {}),
     });
     return errors.length && !dispatches.length ? 1 : 0;
   }

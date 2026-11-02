@@ -108,10 +108,10 @@ describe('AI-EOS lifecycle on node-web', () => {
     assert.equal(aieos(dir, ['state', 'set', 'READY', '--reason', 'self-approve']).code, 1, 'orchestrator cannot self-approve');
   });
 
-  test('typed /ai-eos:plan approve records a hash-bound approval', () => {
+  test('typed /ai-eos:decide approve plan records a hash-bound approval', () => {
     const r = hook('prompt-expansion', {
       cwd: dir, hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command',
-      command_name: 'ai-eos:plan', command_args: 'approve', command_source: 'plugin', session_id: 's-1',
+      command_name: 'ai-eos:decide', command_args: 'approve plan', command_source: 'plugin', session_id: 's-1',
     });
     assert.match(r.json.systemMessage, /plan approved: APR-001/);
     const approvals = readJson(dir, 'engineering/.ai-eos/approvals.json');
@@ -267,7 +267,7 @@ test('GET /api/health reports ok', async () => {
     assert.equal(prep.code, 0, prep.stderr);
     assert.equal(aieos(dir, ['release', 'mark-deployed']).code, 1, 'cannot record a deploy without approval');
     assert.equal(decisionOf(bash('vercel --prod')), 'deny', 'still denied while awaiting approval');
-    const r = hook('prompt-expansion', { cwd: dir, expansion_type: 'slash_command', command_name: 'ai-eos:release', command_args: 'approve' });
+    const r = hook('prompt-expansion', { cwd: dir, expansion_type: 'slash_command', command_name: 'ai-eos:decide', command_args: 'approve release' });
     assert.match(r.json.systemMessage, /release approved: APR-002/);
     assert.equal(decisionOf(bash('vercel --prod')), 'ask', 'approved: a human still confirms the exact command');
     assert.equal(aieos(dir, ['release', 'mark-deployed']).code, 0);

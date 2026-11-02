@@ -115,7 +115,7 @@ describe('recovery engine on python-service', () => {
   test('Scenario E: after developer reopen, a real correction resolves the failure', () => {
     // Human-only actions exist only as developer-typed commands (UserPromptExpansion hook).
     assert.equal(aieos(dir, ['human', 'reopen', 'REC-001', '--reason', 'x']).code, 2, 'no CLI path for human actions');
-    const typed = (args) => hook('prompt-expansion', { cwd: dir, expansion_type: 'slash_command', command_name: 'ai-eos:verify', command_args: args });
+    const typed = (args) => hook('prompt-expansion', { cwd: dir, expansion_type: 'slash_command', command_name: 'ai-eos:decide', command_args: args });
     assert.match(typed('reopen REC-001 no').json.systemMessage, /Usage/, 'a real reason is required');
     assert.match(typed('reopen REC-001 Investigated: constant must stay 0.10').json.systemMessage, /REC-001 reopened by AI-EOS Test/);
     assert.match(typed('unblock RECOVERING reopened REC-001 after investigation').json.systemMessage, /moved to RECOVERING/);

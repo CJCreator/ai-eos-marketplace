@@ -65,6 +65,12 @@ export const DEFAULTS = Object.freeze({
   // motion: full | reduced (no tweens or marquee) | off (static redraw on change). cards: all |
   // milestones (dispatch, verified, failed, blocked, completed) | off. budget_usd is informational.
   live: { enabled: true, auto_open: true, motion: 'full', cards: 'milestones', notify: true, tick_ms: 1000, budget_usd: null },
+  // Spending cap in USD for one workflow (usage.json, written by the live view). Under a valid autopilot policy
+  // `tasks dispatch` stops at 100 % and parks a `budget` decision; at 80 % a `budget` notification goes out. Without
+  // autopilot, or without usage data, it only warns. null = no cap (live.budget_usd, 1.8.x, is read as a fallback).
+  budget_usd: null,
+  // Notifications outside the terminal (scripts/lib/notify.mjs): no channel = nothing is sent.
+  notify: { channels: [], on: ['decision', 'blocked', 'completed', 'overdue', 'budget'], max_per_hour: 30, code_ttl_minutes: 1440 },
   // `autopilot` has no default: absent means 1.7.0 behaviour. `aieos autopilot propose` writes it (lib/autopilot.mjs).
 });
 
@@ -121,7 +127,7 @@ export function loadConfig(root) {
   const config = structuredClone(DEFAULTS);
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') continue;
-    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates', 'impact'].includes(key)) {
+    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates', 'impact', 'notify'].includes(key)) {
       config[key] = { ...config[key], ...value };
     } else {
       config[key] = value;

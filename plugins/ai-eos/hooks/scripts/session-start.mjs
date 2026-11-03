@@ -5,11 +5,27 @@ import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
 import { aieosScript, hasWorkspace } from '../../scripts/lib/paths.mjs';
 import { loadConfig } from '../../scripts/lib/config.mjs';
 import { recordSessionStart, resumeReport } from '../../scripts/lib/resume.mjs';
+import { installSettingsStatus } from '../../scripts/lib/settings-check.mjs';
 import { buildStatus, renderStatus } from '../../scripts/lib/status.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
 
 runHook('session-start', async (input) => {
   const root = hookRoot(input);
-  if (!hasWorkspace(root)) return;
+  if (!hasWorkspace(root)) {
+    // First contact: a repository without a workspace gets one short pointer to /ai-eos:setup (not in a plain directory).
+    try {
+      if (!fs.existsSync(path.join(root, '.git'))) return;
+      const perms = installSettingsStatus(root, { union: true }).installed
+        ? 'Permissions: AI-EOS allow list installed.'
+        : 'Permissions: AI-EOS allow list not installed (/ai-eos:setup installs it once, to avoid permission prompts).';
+      emit({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: [
+        'AI-EOS is installed but this repository has no AI-EOS workspace yet. Run /ai-eos:setup once (deep repository analysis, checks, autopilot limits), then /ai-eos:go <request> for each feature.',
+        perms,
+      ].join('\n') } });
+    } catch { /* first contact is a hint only */ }
+    return;
+  }
   const parts = ['## AI-EOS workflow context (engineering/)'];
   let orphanNote = null;
   try {

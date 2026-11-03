@@ -1,5 +1,6 @@
 // Workflow status summary shared by `aieos state get`, SessionStart and completion reports.
 import { approvalStatus } from './approvals.mjs';
+import { autopilotStatus } from './autopilot.mjs';
 import { latestByCheck, listEvidence } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { openBlockers } from './findings.mjs';
@@ -33,6 +34,9 @@ export function buildStatus(root, { sync = true } = {}) {
   const latest = [...latestByCheck(listEvidence(root)).values()];
   const verdicts = {};
   for (const e of latest) verdicts[e.verdict] = (verdicts[e.verdict] || 0) + 1;
+  let autopilotValid = false;
+  try { autopilotValid = autopilotStatus(root).valid === true; } catch { autopilotValid = false; }
+  const channels = Array.isArray(config.notify?.channels) ? config.notify.channels.length : 0;
   return {
     workflow_id: state.workflow_id,
     state: state.state,
@@ -54,10 +58,14 @@ export function buildStatus(root, { sync = true } = {}) {
     recoveries: unresolved(root).map((i) => `${i.id} ${i.status} ${i.check_id} ${i.attempts.length}/${i.max_attempts}`),
     blockers: openBlockers(root).map((f) => `${f.id} ${f.title}`),
     release: state.release,
+    autopilot_valid: autopilotValid,
+    notify: { channels },
     progress: state.progress ? { percent: state.progress.percent, phase: state.progress.phase, at: state.progress.at, eta_ms: state.progress.eta_ms ?? null } : null,
     recent: state.history.slice(-3),
   };
 }
+
+export const NOTIFY_WARNING = 'Warning: autopilot is approved but no notification channel is configured: parked decisions will wait silently — run `aieos notify detect --write`';
 
 export function renderStatus(s) {
   const lines = [
@@ -75,6 +83,8 @@ export function renderStatus(s) {
   if (s.recoveries.length) lines.push(`Recovery: ${s.recoveries.join('; ')}`);
   if (s.blockers.length) lines.push(`Open blocker findings: ${s.blockers.join('; ')}`);
   if (s.release.status !== 'NOT_STARTED') lines.push(`Release: ${s.release.status}${s.release.version ? ` (${s.release.version})` : ''}`);
+  lines.push(`Notifications: ${s.notify?.channels ?? 0} channel(s)`);
+  if (s.autopilot_valid && !s.notify?.channels) lines.push(NOTIFY_WARNING);
   if (s.config_errors.length) lines.push(`Config errors (defaults in use): ${s.config_errors.join('; ')}`);
   for (const c of s.changes) lines.push(`Note: ${c}`);
   return lines.join('\n');

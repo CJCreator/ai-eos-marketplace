@@ -53,6 +53,9 @@ Arguments: `$ARGUMENTS`
   replan 1 · commit`), or `✗` with the reason and the fix: approval needed (`/ai-eos:decide approve autopilot`), the
   block changed since the approval (`✗ (changed) since APR-NNN`, then every `changed` line verbatim, then
   `/ai-eos:decide approve autopilot` on its own line), or absent (`/ai-eos:setup`).
+- **Notifications**: `notify.channels` count (`AIEOS state get --json` → `notify.channels`). When autopilot is valid and
+  the count is 0, show the warning verbatim: "autopilot is approved but no notification channel is configured: parked
+  decisions will wait silently — run `aieos notify detect --write`".
 - Tasks by state; stale locks with the exact command to release them (`AIEOS lock release --stale`); overdue tasks
   (running past `overdue_factor` × estimate) with how long they have run.
 - Latest check verdicts with evidence IDs; failing checks (a `FAIL (concurrent)` is a pending re-run, not a failure)

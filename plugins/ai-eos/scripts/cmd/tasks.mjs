@@ -6,7 +6,7 @@ import { taskEstimateMs, taskMinutes } from '../lib/estimate.mjs';
 import { annotateLocks, loadLocks } from '../lib/locks.mjs';
 import { renderPacket } from '../lib/packet.mjs';
 import { acquireLock } from './lock.mjs';
-import { recoveryLevel, resolveModel } from '../lib/models.mjs';
+import { LADDER, recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { taskById } from '../lib/plan.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
 import { planCheck } from '../lib/plan.mjs';
@@ -20,9 +20,15 @@ import { notifyEvent } from '../lib/notify.mjs';
 // Pick what to dispatch now. "rolling" (default): any ready task from any wave, critical path first, skipping
 // tasks whose ownership overlaps a running lock or an earlier pick. "waves": the exact 1.5.0 path (first wave
 // with a ready task only). Both return the same shape so ready/dispatch render one way.
-function schedule({ check, state, locks, config, max, parked = null }) {
+function schedule({ check, state, locks, config, max, parked = null, recovery = null }) {
   const scheduling = config.scheduling === 'waves' ? 'waves' : config.scheduling === 'speculative' ? 'speculative' : 'rolling';
-  const sel = selectDispatchable({ plan: check.plan, state, locks, config, max: scheduling !== 'waves' ? max : undefined, parked });
+  // The model family of a task (for models.max_concurrent): the same routing the dispatch uses.
+  const modelOf = (id) => {
+    const task = taskById(check.plan, id);
+    const m = resolveModel(config, { agent: task?.agent, task, recoveryLevel: recovery ? recoveryLevel(recovery, id, state) : 0 }).model;
+    return LADDER.includes(m) ? m : null;
+  };
+  const sel = selectDispatchable({ plan: check.plan, state, locks, config, max: scheduling !== 'waves' ? max : undefined, parked, modelOf });
   if (scheduling !== 'waves') return { scheduling, ...sel };
   const ready = readyTasks(check.plan, state, locks);
   const freeSlots = Math.max(0, config.max_parallel_agents - locks.locks.length);
@@ -75,7 +81,7 @@ export async function run({ root, args, flags, out }) {
     const locks = loadLocks(root);
     // Respect ownership overlap: only a non-overlapping batch is dispatchable now, and only as many as
     // there are free parallel slots after running tasks.
-    const sel = schedule({ check, state, locks, config, parked: parkedTasks(root) });
+    const sel = schedule({ check, state, locks, config, parked: parkedTasks(root), recovery: loadRecovery(root) });
     // The spending cap (lib/budget.mjs): reported here, enforced (and parked) by `tasks dispatch`.
     const budget = budgetGate(root, config, { park: false });
     if (budget.refuse) sel.dispatchable = [];
@@ -124,7 +130,7 @@ export async function run({ root, args, flags, out }) {
       return 0;
     }
     const max = flags.max ? Math.max(1, Number(flags.max) || 1) : undefined;
-    const sel = schedule({ check, state, locks, config, max, parked: parkedTasks(root) });
+    const sel = schedule({ check, state, locks, config, max, parked: parkedTasks(root), recovery: loadRecovery(root) });
     const { ready, dispatchable, free_slots: freeSlots } = sel;
     const recovery = loadRecovery(root);
     const minutes = dispatchable.length ? taskMinutes(root, config) : null;

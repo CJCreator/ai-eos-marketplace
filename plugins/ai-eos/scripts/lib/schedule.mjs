@@ -2,6 +2,7 @@
 // `scheduling: "waves"` (config) keeps the 1.5.0 first-wave-only behaviour in cmd/tasks.mjs; this module
 // is what `"rolling"` uses, and `"speculative"` (1.9.0) adds tasks whose dependencies are only REPORTED. Everything here is pure and deterministic over (plan, state, locks, config).
 import { anyOverlap, globsMayOverlap } from './glob.mjs';
+import { modelCaps } from './models.mjs';
 import { WEIGHTS } from './progress.mjs';
 import { taskState } from './state.mjs';
 import { readyTasks } from './status.mjs';
@@ -104,7 +105,7 @@ export function parallelism(plan, waves = []) {
  * Returns { dispatchable, ready, blocked_by_overlap: [{task_id, conflicts_with}], parked: [{task_id, items}],
  * free_slots, rank, critical_path, speculative: [task_id…] (the picked tasks that start speculatively) }.
  */
-export function selectDispatchable({ plan, state, locks, config, max, parked = null } = {}) {
+export function selectDispatchable({ plan, state, locks, config, max, parked = null, modelOf = null } = {}) {
   const running = locks?.locks || [];
   const ready = readyTasks(plan, state, { locks: running });
   const spec = config?.scheduling === 'speculative' ? speculativeCandidates(plan, state, { locks: running }) : [];
@@ -120,6 +121,13 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
   const picked = [];
   const blocked = [];
   const held = [];
+  // Per-model concurrency (models.max_concurrent): modelOf(task_id) names a task's model family; running locks
+  // and picks count against its cap, and a task over its cap is skipped so other models still fill the slots.
+  const caps = typeof modelOf === 'function' ? modelCaps(config) : {};
+  const inUse = {};
+  const family = (id) => { try { const m = modelOf(id); return typeof m === 'string' ? m : null; } catch { return null; } };
+  if (Object.keys(caps).length) for (const l of running) { const f = family(l.task_id); if (f) inUse[f] = (inUse[f] || 0) + 1; }
+  const capped = [];
   for (const id of candidates) {
     if (parked && Array.isArray(parked[id]) && parked[id].length) {
       held.push({ task_id: id, items: [...parked[id]] });
@@ -135,11 +143,16 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
       blocked.push({ task_id: id, conflicts_with: conflicts });
       continue;
     }
-    if (picked.length < limit) picked.push(id);
+    if (picked.length < limit) {
+      const f = Object.keys(caps).length ? family(id) : null;
+      if (f && caps[f] !== undefined && (inUse[f] || 0) >= caps[f]) { capped.push({ task_id: id, model: f, cap: caps[f] }); continue; }
+      picked.push(id);
+      if (f) inUse[f] = (inUse[f] || 0) + 1;
+    }
   }
   return {
     dispatchable: picked, ready, blocked_by_overlap: blocked, parked: held, free_slots: freeSlots, rank: cp.rank, critical_path: cp.path,
-    speculative: picked.filter((id) => specIds.has(id)),
+    speculative: picked.filter((id) => specIds.has(id)), held_by_model: capped,
   };
 }
 

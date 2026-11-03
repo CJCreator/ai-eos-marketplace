@@ -6,6 +6,10 @@ versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **
 
 ## [Unreleased]
 
+### Changed (parallelism)
+
+- `max_parallel_agents` defaults to 25 (maximum 50). New `models.max_concurrent` (default opus 8, sonnet 8, haiku/other models the rest) caps how many agents of one model family run at once; `tasks ready|dispatch` skip over-cap tasks and report `held_by_model`, so the other models still fill the slots. Set a value to `null` to lift a cap.
+
 ### Changed (guard: fewer parked steps under autopilot)
 
 - Dependency installs of plain registry names in allowed ecosystems are allowed with an empty allowlist (git/url/file,

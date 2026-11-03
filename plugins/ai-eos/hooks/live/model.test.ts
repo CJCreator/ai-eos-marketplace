@@ -188,11 +188,11 @@ test('a board stored before 1.6.0 (no slots, review or scheduling) still folds',
   expect(board.slots).toEqual({ running: 0, max: 7 })
 })
 
-test('max_parallel_agents is read from the top level of the config, defaulting to 7', async () => {
+test('max_parallel_agents is read from the top level of the config, defaulting to 25', async () => {
   const fsWith = (text: string) => ({ fs: { read: async () => text, exists: async () => true } }) as unknown as Reader
   expect((await readLiveConfig(fsWith('{"max_parallel_agents": 4, "live": {"motion": "off"}}'))).max_parallel_agents).toBe(4)
-  expect((await readLiveConfig(fsWith('{"max_parallel_agents": 0}'))).max_parallel_agents).toBe(7)
-  expect((await readLiveConfig(fsWith('not json'))).max_parallel_agents).toBe(7)
+  expect((await readLiveConfig(fsWith('{"max_parallel_agents": 0}'))).max_parallel_agents).toBe(25)
+  expect((await readLiveConfig(fsWith('not json'))).max_parallel_agents).toBe(25)
 })
 
 test('progress events carry eta_ms; an event without the field keeps the last one; the state file seeds it', async () => {

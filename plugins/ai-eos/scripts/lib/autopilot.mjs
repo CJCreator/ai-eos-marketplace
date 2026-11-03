@@ -340,7 +340,7 @@ function analysisSha(root, files) {
  */
 export function deriveEnvelope(root, { config, previous = null } = {}) {
   const files = sourceFiles(root);
-  const shardCount = defaultShardCount(files.length, config?.max_parallel_agents || 7);
+  const shardCount = defaultShardCount(files.length, config?.max_parallel_agents || 25);
   const { shards } = computeShards(files, shardCount);
   const detection = detect(root);
   const allForbidden = FORBIDDEN_GROUPS.flatMap((g) => g.globs);

@@ -11,7 +11,7 @@
     "schema_version": { "const": 1 },
     "require_plan_approval": { "type": "boolean" },
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
-    "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 50 },
     "scheduling": {
       "description": "rolling (default): dispatch any ready task from any wave, critical path first, whenever a slot is free. waves: 1.5.0 behaviour, only the first wave with a ready task. speculative (opt-in): also dispatch a task whose dependencies are REPORTED, not yet VERIFIED; a failed dependency cancels it, reverts its owned files and re-queues it.",
       "enum": ["rolling", "waves", "speculative"]
@@ -40,6 +40,11 @@
             "XS": { "type": "string", "minLength": 1 }, "S": { "type": "string", "minLength": 1 }, "M": { "type": "string", "minLength": 1 },
             "L": { "type": "string", "minLength": 1 }, "XL": { "type": "string", "minLength": 1 }
           }
+        },
+        "max_concurrent": {
+          "description": "Most agents running at once per model family (null = no limit of its own; max_parallel_agents still caps the total).",
+          "type": "object",
+          "additionalProperties": { "type": ["integer", "null"], "minimum": 1 }
         },
         "sensitive_min": { "type": ["string", "null"] },
         "escalate_on_recovery": { "type": "boolean" },

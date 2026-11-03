@@ -3,8 +3,9 @@
 
 This repository uses **AI-EOS** (AI Engineering Operating System). Workflow artifacts live in `engineering/`.
 
-- Entry points: `/ai-eos:analyze` → `/ai-eos:plan` → (human: `/ai-eos:plan approve`) → `/ai-eos:run` →
-  `/ai-eos:verify` → `/ai-eos:review` → `/ai-eos:release` → (human: `/ai-eos:release approve`).
+- Entry points: `/ai-eos:setup` (once per repository), `/ai-eos:go <request>` (each feature: analyze, plan, run,
+  verify, review), `/ai-eos:status`, `/ai-eos:release <version>`. Every human decision is
+  `/ai-eos:decide approve plan|release|autopilot` or `/ai-eos:decide D-NNN <option>`.
 - Requirement IDs (`REQ-NNN`), task IDs, check IDs (`CHK-…`) and evidence IDs (`EV-NNNN`) are stable. Never renumber.
 - Check verdicts come only from `aieos check run` (real exit codes). Never claim a test passed without an evidence ID.
 - Agents edit only the files their claimed task owns. The plan is frozen after approval.

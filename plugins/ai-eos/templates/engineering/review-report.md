@@ -1,6 +1,6 @@
 # Review report
 
-> Maintained by AI-EOS (`/ai-eos:review`: code-reviewer, security-engineer, architecture-analyst).
+> Maintained by AI-EOS (`/ai-eos:go`: code-reviewer, security-engineer, architecture-analyst).
 > Every finding cites the inspected code (`path:line`). No change is approved without reading its diff.
 
 ## Scope

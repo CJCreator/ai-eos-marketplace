@@ -54,7 +54,7 @@ Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and fo
    "Run `aieos claim <ID>` first."), then in one message, background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
    `AIEOS review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on
    `AIEOS review pending --kind security --json`, `model` from `AIEOS config models --review --json`; skip one whose
-   lists are empty. Each takes one agent slot: dispatch that many tasks fewer (`--max`) while they run. Handle their
+   lists are empty. Reviewers hold a reservation, which uses no parallel slot (only task locks count against `max_parallel_agents`): dispatch tasks at full width while they run. Handle their
    findings as in section 2 step 4, then `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` (or
    `--kind security --reviewer SEC-NNN`).
 3. Integrate: `AIEOS integrate check` (investigate every finding), `state set INTEGRATING`. Then go straight to

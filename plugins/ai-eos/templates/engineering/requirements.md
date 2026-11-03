@@ -1,6 +1,6 @@
 # Requirements
 
-> Maintained by AI-EOS (`/ai-eos:analyze`, requirement-analyst).
+> Maintained by AI-EOS (`/ai-eos:go`, requirement-analyst).
 > **Stable IDs:** `REQ-NNN`. Never renumber, reuse or delete an ID; set its Status to `deferred` or `rejected` instead.
 > `aieos trace` parses headings of the exact form `## REQ-NNN — Title` and the field table below each one.
 > Never invent business requirements. Unknowns go to **Open questions**.

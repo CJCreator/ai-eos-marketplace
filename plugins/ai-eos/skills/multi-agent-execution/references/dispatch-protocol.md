@@ -20,7 +20,7 @@ on each completion (do not wait for the others):
     FAILED    -> re-dispatch once with its blockers/output (lock release + lock acquire), else BLOCKED
     invalid   -> aieos lock release T; aieos lock acquire T; re-dispatch once with the error; else BLOCKED
     every ~3 VERIFIED: aieos lock reserve REVIEW-NNN --agent code-reviewer   (and SEC-NNN --agent security-engineer)
-                 then ONE message, background, one slot each, skip a reviewer with an empty list,
+                 then ONE message, background, reservation (no slot), skip a reviewer with an empty list,
                  each prompt starting "Run `aieos claim <ID>` first.":
                  code-reviewer     on `aieos review pending --kind code --json`
                  security-engineer on `aieos review pending --kind security --json`
@@ -80,6 +80,6 @@ and append a **Correction** section with the failing check, the evidence ID, the
 ## Parallelism
 
 `tasks ready` enforces dependencies, ownership overlap with running and already-picked tasks, and
-`max_parallel_agents` minus running locks. Each background reviewer takes a slot too: dispatch one task fewer
-(`--max`) per reviewer while it runs. Launch each dispatchable set together in one message. Never dispatch a task that is not in
+`max_parallel_agents` minus running locks. Background reviewers hold a reservation, which uses no slot (only task
+locks count): dispatch tasks at full width while they run. Launch each dispatchable set together in one message. Never dispatch a task that is not in
 the list, and never edit files a running task owns.

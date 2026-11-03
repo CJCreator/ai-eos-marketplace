@@ -1,9 +1,9 @@
 # Implementation plan
 
-> Maintained by AI-EOS (`/ai-eos:plan`). The machine-readable plan is `engineering/.ai-eos/tasks.json`.
+> Maintained by AI-EOS (`/ai-eos:go`). The machine-readable plan is `engineering/.ai-eos/tasks.json`.
 > After approval this file and tasks.json are **frozen**: any change invalidates the approval and
 > returns the workflow to `AWAITING_APPROVAL`.
-> Approve by typing `/ai-eos:plan approve` yourself. The model cannot approve on your behalf.
+> Approve by typing `/ai-eos:decide approve plan` yourself (or pre-approve an envelope with `/ai-eos:decide approve autopilot`). The model cannot approve on your behalf.
 
 ## Approval
 

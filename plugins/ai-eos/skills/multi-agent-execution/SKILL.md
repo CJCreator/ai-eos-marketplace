@@ -46,8 +46,8 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
 8. Every ~3 VERIFIED tasks: reserve each reviewer's ID (`aieos lock reserve REVIEW-NNN --agent code-reviewer`,
    `aieos lock reserve SEC-NNN --agent security-engineer`), then in one message, each prompt starting with
    "Run `aieos claim <ID>` first.": background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
-   `aieos review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on `--kind security`, one slot
-   each, skipping one whose lists are empty. After its findings are handled:
+   `aieos review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on `--kind security`, reserved first (no parallel slot),
+   skipping one whose lists are empty. After its findings are handled:
    `aieos review mark <TASK>... --kind code|security --reviewer REVIEW-NNN|SEC-NNN`.
 9. If a completion notification never comes and `aieos lock list` marks the lock `STALE`: `aieos lock release --stale`
    and re-dispatch once.

@@ -540,7 +540,8 @@ export function evaluateCommand(command, ctx = {}) {
       const p = strict ? cliPositionals(strict) : loose;
       const flags = strict || words;
       if (p[0] === 'claim' && p[1]) claim = p[1];
-      if (p[0] === 'config' && p[1] === 'install-settings' && !sub) {
+      // `--check` only reads the settings file (1.9.1): no governance ask for it.
+      if (p[0] === 'config' && p[1] === 'install-settings' && !sub && !(Array.isArray(flags) && flags.includes('--check'))) {
         push('ask', 'Installing permission rules into .claude/ settings changes what runs without a prompt; confirm it.', 'governance');
         aieosOnly = false;
         continue;

@@ -33,7 +33,7 @@ export const ENGINE_PROTECTED = [
   'engineering/.ai-eos/approvals.json', 'engineering/.ai-eos/state.json', 'engineering/.ai-eos/locks.json',
   'engineering/.ai-eos/recovery.json', 'engineering/.ai-eos/findings.json', 'engineering/.ai-eos/touched.json',
   'engineering/.ai-eos/prompts.jsonl', 'engineering/.ai-eos/adhoc.json', 'engineering/.ai-eos/inbox.json',
-  'engineering/.ai-eos/session.json',
+  'engineering/.ai-eos/session.json', 'engineering/.ai-eos/autopilot-intent.json',
   'engineering/.ai-eos/evidence/**', 'engineering/.ai-eos/reports/**', 'engineering/.ai-eos/checkpoints/**',
   'engineering/checks.md', 'engineering/recovery-log.md',
 ];
@@ -288,7 +288,7 @@ function baseWriteDecision(ctx) {
 
   if (actor.kind === 'aieos-impl') {
     if (config.require_plan_approval && !ctx.planApprovalValid) {
-      return { decision: 'deny', reason: 'The plan is not approved (or changed after approval). Implementation is blocked until the developer types /ai-eos:plan approve.' };
+      return { decision: 'deny', reason: 'The plan is not approved (or changed after approval). Implementation is blocked until the developer types /ai-eos:decide approve plan.' };
     }
     const own = (ctx.locks || []).find((l) => l.agent_id === actor.agentId);
     if (!own) {
@@ -315,7 +315,7 @@ function baseWriteDecision(ctx) {
     if (config.require_plan_approval && ctx.workflowState === 'AWAITING_APPROVAL' && !inEngineering) {
       return {
         decision: 'deny',
-        reason: 'An AI-EOS plan is awaiting approval, so source edits are paused. Ask the developer to type /ai-eos:plan approve (or revise the plan in engineering/).',
+        reason: 'An AI-EOS plan is awaiting approval, so source edits are paused. Ask the developer to type /ai-eos:decide approve plan (or revise the plan in engineering/).',
       };
     }
     if (lockOwning && lockOwning.agent_id) {

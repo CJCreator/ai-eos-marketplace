@@ -89,7 +89,7 @@ const SECRET_VAR = /\$(?:env:)?\{?[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|PWD
 const SECRET_NAME = /^[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|DATABASE_URL|CONNECTION_?STRING|DSN)[A-Za-z0-9_]*$/i;
 const PROD = /(^|[^a-z])(prod|production|prd|live)([^a-z]|$)/i;
 const NON_PROD = /(^|[^a-z])(staging|stage|preview|dev|development|test|qa|sandbox|local|kind|minikube|docker-desktop|k3d|rancher-desktop)([^a-z]|$)/i;
-const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched|adhoc|inbox|session)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
+const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched|adhoc|inbox|session|autopilot-intent)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
 const ENV_ACCESS_TEXT = /process\.env|os\.environ|getenv\s*\(|ENV\[|\$env:|\[environment\]::getenvironmentvariable/i;
 const WRITE_API_TEXT = /writeFile|appendFile|createWriteStream|\.write\(|open\([^)]*,\s*['"][wax+]|unlink|rmSync|rmdirSync|renameSync|copyFile|remove\(|rmtree|write_text|write_bytes|shutil\.|os\.rename|os\.replace|fs\.rm\b|mkdirSync|Set-Content|Out-File|Add-Content|Remove-Item|\[(system\.)?io\.file\]::/i;
 // Tools that write files the guard cannot enumerate (bulk writers): only Write/Edit keep agents inside ownership.
@@ -961,8 +961,8 @@ export function evaluateCommand(command, ctx = {}) {
       const envText = `${selectors.join(' ')} ${['npm', 'pnpm', 'yarn', 'bun', 'make', 'just', 'turbo', 'nx'].includes(head) ? script : ''}`;
       const nonProd = !PROD.test(envText) && (vercelPreview || NON_PROD.test(envText));
       if (ctx.releaseApproved) push('ask', `P3 ${deploy}: release approval is recorded; confirm this exact command.`, 'deploy');
-      else if (nonProd) push('ask', `${deploy} targets a non-production environment; confirm it (production requires /ai-eos:release approve).`, 'deploy');
-      else push('deny', `P3 ${deploy} requires an explicit human release approval (/ai-eos:release approve). Not performed.`);
+      else if (nonProd) push('ask', `${deploy} targets a non-production environment; confirm it (production requires /ai-eos:decide approve release).`, 'deploy');
+      else push('deny', `P3 ${deploy} requires an explicit human release approval (/ai-eos:decide approve release). Not performed.`);
     }
 
     if (head === 'git') {

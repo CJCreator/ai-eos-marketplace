@@ -21,7 +21,7 @@ export const ASK_CATEGORIES = [
   'p2:<sensitive path kind>', 'outside_project', 'nesting', 'check_command', 'nonstandard_node', 'temp_script', 'modified_script',
   'stdin_shell_script', 'stdin_script', 'pipe_exec', 'inline_script', 'bulk_write', 'unknown_delete', 'pipe_delete', 'bulk_delete',
   'rsync_delete', 'shred', 'permissions', 'secrets', 'unresolvable', 'secret', 'deploy',
-  'git_push', 'git_discard', 'git_branch_delete', 'git_history', 'git_config', 'git_no_verify', 'git_tag_delete', 'git_remote',
+  'git_push', 'git_discard', 'git_branch_delete', 'git_branch_delete_merged', 'git_history', 'git_config', 'git_no_verify', 'git_tag_delete', 'git_remote',
   'pr_merge', 'migration_destructive', 'system_package', 'container_remove', 'process_kill', 'system_service',
   'crontab', 'network_upload', 'remote_exec', 'sensitive_command',
 ];
@@ -79,7 +79,7 @@ const INTERPRETERS = new Set(['node', 'nodejs', 'deno', 'bun', 'python', 'python
 const SCRIPT_RUNNERS = new Set([...INTERPRETERS, 'tsx', 'ts-node', 'babel-node', 'coffee', 'elixir', 'Rscript']);
 const DB_CLIENTS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'sqlcmd', 'mongo', 'mongosh', 'cqlsh', 'redis-cli']);
 const DOWNLOADERS = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|aria2c|downloadstring|downloadfile|net\.webclient)\b/i;
-const SECRET_FILE_TEXT = /(?<![\w$])\.env(\.[\w-]+)?\b|id_rsa|id_ed25519|credentials\.json|\.npmrc|\.netrc|\.pem\b|\.pgpass|\.git-credentials/i;
+const SECRET_FILE_TEXT = /(?<![\w$])\.env(?!\.(example|sample|template|dist|defaults)(?![\w-]))(\.[\w-]+)?\b|id_rsa|id_ed25519|credentials\.json|\.npmrc|\.netrc|\.pem\b|\.pgpass|\.git-credentials/i;
 const SNAPSHOT_TOOLS = new Set(['jest', 'vitest', 'npm', 'pnpm', 'yarn', 'bun', 'mocha', 'ava', 'playwright']);
 const ARTIFACT_DIRS = new Set([
   'node_modules', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt', 'target', '__pycache__', '.pytest_cache',
@@ -93,7 +93,7 @@ const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|f
 const ENV_ACCESS_TEXT = /process\.env|os\.environ|getenv\s*\(|ENV\[|\$env:|\[environment\]::getenvironmentvariable/i;
 const WRITE_API_TEXT = /writeFile|appendFile|createWriteStream|\.write\(|open\([^)]*,\s*['"][wax+]|unlink|rmSync|rmdirSync|renameSync|copyFile|remove\(|rmtree|write_text|write_bytes|shutil\.|os\.rename|os\.replace|fs\.rm\b|mkdirSync|Set-Content|Out-File|Add-Content|Remove-Item|\[(system\.)?io\.file\]::/i;
 // Tools that write files the guard cannot enumerate (bulk writers): only Write/Edit keep agents inside ownership.
-const BULK_WRITERS = new Set(['tar', 'unzip', '7z', '7za', 'gunzip', 'bunzip2', 'unxz', 'sponge', 'rimraf', 'del-cli', 'trash-cli', 'shx']);
+const BULK_WRITERS = new Set(['tar', 'unzip', '7z', '7za', 'gunzip', 'bunzip2', 'unxz', 'sponge', 'shx']);
 // Files that are tests: running them directly is normal agent work, not a bypass of the modified-script rule.
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec|specs)\/|\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]*\.py$|_test\.(go|py|rb|rs)$/i;
 const ENV_SELECTORS = /^--?(stage|env|environment|context|kube-context|project|app|alias|target|profile|branch|channel|namespace|e|a|s|n)$/i;
@@ -155,6 +155,11 @@ function envSelectorValues(args) {
 }
 
 const SCRIPT_DEPLOY = /(^|[-_:/])(deploy|release|publish|ship|promote|rollout)([-_:/]|$)/i;
+// A script whose name says it builds, tests, lints or writes notes/docs is not a deployment (release-notes, docs:publish-local).
+const SCRIPT_EXEMPT = /(^|[-_:/.])(build|test|lint|notes?|changelog|docs?)/i;
+const deployScript = (x) => SCRIPT_DEPLOY.test(x) && !SCRIPT_EXEMPT.test(x);
+// An rsync/scp operand that names another machine (user@host:path, host:path, rsync://...), not a Windows drive letter.
+const isRemoteArg = (x) => !x.startsWith('-') && (/^(rsync|scp|sftp|ssh):\/\//i.test(x) || (/^(?:[^@/\s:]+@)?[^@/\s:]+:/.test(x) && !/^[A-Za-z]:/.test(x)));
 
 function deployClass(head, args, raw) {
   const v = verbArgs(args);
@@ -179,13 +184,13 @@ function deployClass(head, args, raw) {
       if (head === 'pnpm' && sub === 'deploy') return null; // pnpm deploy copies a workspace package
       if (sub === 'publish' || (head === 'yarn' && sub === 'npm' && sub2 === 'publish')) return `${head} publish`;
       const script = sub === 'run' || sub === 'run-script' ? v.slice(1).find((x) => !x.startsWith('-')) : (head === 'yarn' && sub === 'workspace' ? v[2] : sub);
-      if (script && SCRIPT_DEPLOY.test(script) && !/^(build|test|lint)/.test(script)) return `${head} ${script} script`;
+      if (script && deployScript(script)) return `${head} ${script} script`;
       return null;
     }
     case 'turbo': case 'nx': case 'lerna': case 'changeset': case 'semantic-release': case 'release-it':
       if (head === 'semantic-release' || head === 'release-it') return 'automated release';
       if (head === 'changeset' || head === 'lerna') return /\bpublish\b/.test(a) ? `${head} publish` : null;
-      return v.some((x) => SCRIPT_DEPLOY.test(x)) ? `${head} deploy target` : null;
+      return v.some(deployScript) ? `${head} deploy target` : null;
     case 'twine': return sub === 'upload' ? 'package publish' : null;
     case 'poetry': case 'uv': case 'hatch': case 'flit': return sub === 'publish' ? 'package publish' : null;
     case 'cargo': return sub === 'publish' ? 'crate publish' : null;
@@ -225,13 +230,18 @@ function deployClass(head, args, raw) {
       return /^(deploy|delete-|terminate-|put-|update-|create-|remove-|modify-|attach-|detach-|run-instances|stop-instances|start-instances|reboot-instances|invoke|publish|start-|stop-|reset-|restore-)/.test(sub2) ? 'AWS resource change' : null;
     case 'gcloud': return v.some((x) => /^(deploy|delete|create|update|set-iam-policy|add-iam-policy-binding|remove-iam-policy-binding|reset|stop|start)$/.test(x)) ? 'GCP resource change' : null;
     case 'az': return !/^(login|logout|account)$/.test(sub) && (v.some((x) => /^(create|delete|update|set|deploy|restart|stop|start|purge|swap|up|publish)$/.test(x)) || (sub === 'deployment')) ? 'Azure resource change' : null;
-    case 'make': case 'just': case 'task': case 'mage': return v.some((x) => SCRIPT_DEPLOY.test(x)) ? `${head} deploy target` : null;
-    case 'ssh': case 'scp': case 'rsync': {
+    case 'make': case 'just': case 'task': case 'mage': return v.some(deployScript) ? `${head} deploy target` : null;
+    case 'ssh': {
       const host = positional(args).find((x) => /@|:/.test(x) && !/^[A-Za-z]:/.test(x)) || positional(args)[0] || '';
       return PROD.test(host) ? `${head} to a production host` : null;
     }
+    case 'scp': case 'rsync': {
+      // Only a transfer with a remote operand can reach a production host; local copies are never a deployment.
+      const remote = args.filter(isRemoteArg);
+      return remote.length && PROD.test(remote.join(' ')) ? `${head} to a production host` : null;
+    }
     default:
-      if (/^(deploy|release|publish|ship)([-_.].*)?$/.test(head)) return 'deploy script';
+      if (/^(deploy|release|publish|ship)([-_.].*)?$/.test(head) && !SCRIPT_EXEMPT.test(head)) return 'deploy script';
       return null;
   }
 }
@@ -256,7 +266,8 @@ function dependencyChange(head, args) {
     case 'pip': case 'pip3': case 'uv': case 'pipx': {
       const rest = head === 'uv' && sub === 'pip' ? v.slice(1) : v;
       const s = rest[0] || '';
-      if (head === 'uv' && /^(add|remove|lock)$/.test(sub)) return `uv ${sub}`;
+      if (head === 'uv' && sub === 'lock') return args.some((x) => /^(-U|-P|--upgrade|--upgrade-package)/.test(x)) ? 'uv lock' : null;
+      if (head === 'uv' && /^(add|remove)$/.test(sub)) return `uv ${sub}`;
       if (s === 'install') {
         const p = positional(rest.slice(1));
         const fromFiles = rest.some((x) => x === '-r' || x === '--requirement' || x === '-e' || x.startsWith('--requirement='));
@@ -266,11 +277,12 @@ function dependencyChange(head, args) {
       if (s === 'uninstall') return `${head} uninstall`;
       return null;
     }
-    case 'poetry': return /^(add|remove|update|lock)$/.test(sub) ? `poetry ${sub}` : null;
+    case 'poetry': return /^(add|remove|update)$/.test(sub) ? `poetry ${sub}` : null; // `poetry lock` only syncs the lockfile
     case 'pipenv': return (sub === 'install' && pkgs.length) || /^(uninstall|update|upgrade)$/.test(sub) ? `pipenv ${sub}` : null;
     case 'conda': case 'mamba': return /^(install|remove|uninstall|update|upgrade)$/.test(sub) ? `${head} ${sub}` : null;
-    case 'go': return sub === 'get' || (sub === 'mod' && /^(tidy|edit)$/.test(v[1] || '')) || sub === 'install' ? `go ${sub}` : null;
-    case 'cargo': return /^(add|remove|rm|update|install|uninstall)$/.test(sub) ? `cargo ${sub}` : null;
+    case 'go': // `go mod tidy`, `go install` (a tool into GOBIN) and `go mod edit -go/-module/-fmt` change no dependency.
+      return sub === 'get' || (sub === 'mod' && v[1] === 'edit' && args.some((x) => /^-(require|droprequire|replace|dropreplace|exclude|dropexclude|retract|dropretract)/.test(x))) ? `go ${sub}` : null;
+    case 'cargo': return /^(add|remove|rm|update|uninstall)$/.test(sub) ? `cargo ${sub}` : null; // `cargo install` puts a tool in ~/.cargo/bin
     case 'composer': return /^(require|remove|update|upgrade|install)$/.test(sub) && (sub !== 'install' || pkgs.length) ? `composer ${sub}` : null;
     case 'dotnet': return (sub === 'add' || sub === 'remove') && v.includes('package') ? `dotnet ${sub} package` : null;
     case 'nuget': return /^(install|update|delete)$/i.test(sub) ? `nuget ${sub}` : null;
@@ -293,7 +305,12 @@ function migrationChange(head, args, body = '') {
     case 'alembic': return /^(upgrade|downgrade|stamp)$/.test(sub) ? `alembic ${sub}` : null;
     case 'python': case 'python3': case 'py':
       return /manage\.py$/.test(sub) && /^(migrate|flush|sqlflush|reset_db|loaddata)$/.test(v[1] || '') ? `django ${v[1]}` : null;
-    case 'rails': case 'rake': return /\bdb:/.test(a) ? `rails ${args.find((x) => x.startsWith('db:'))}` : null;
+    case 'rails': case 'rake': {
+      // Only tasks that change a database; db:test:prepare, db:version, db:migrate:status … do not. An explicit test/development target is local.
+      const task = args.find((x) => /^db:/.test(x));
+      if (!task || !/^db:(migrate(:(up|down|redo|reset))?|rollback|reset|drop|seed(:replant)?|schema:load|structure:load|setup|prepare)$/.test(task)) return null;
+      return /RAILS_ENV=(test|development|dev)\b|(^|\s)(-e|--environment)[ =](test|development)\b/.test(a) ? null : `rails ${task}`;
+    }
     case 'knex': return /^(migrate|seed):/.test(sub) ? `knex ${sub}` : null;
     case 'sequelize': case 'sequelize-cli': return /^db:/.test(sub) ? `sequelize ${sub}` : null;
     case 'typeorm': return /^(migration:run|migration:revert|schema:drop|schema:sync)$/.test(sub) ? `typeorm ${sub}` : null;
@@ -314,7 +331,7 @@ function migrationChange(head, args, body = '') {
   }
 }
 
-function credentialCommand(head, args) {
+function credentialCommand(head, args, ctx = {}) {
   const v = verbArgs(args);
   const [a, b] = v;
   return (head === 'gh' && a === 'auth' && b === 'token') ||
@@ -328,7 +345,7 @@ function credentialCommand(head, args) {
     (head === 'security' && /find-(generic|internet)-password/.test(a || '') && args.includes('-w')) ||
     (head === 'kubectl' && ((a === 'config' && b === 'view' && args.includes('--raw')) || (a === 'get' && /^secrets?$/.test(b || '') && args.some((x) => /^-o|^--output/.test(x))))) ||
     /^docker-credential-/.test(head) || (head === 'heroku' && (a === 'auth:token' || /^config(:get)?$/.test(a || ''))) ||
-    (head === 'docker' && a === 'compose' && b === 'config') || (head === 'npm' && a === 'token') ||
+    (head === 'docker' && a === 'compose' && b === 'config' && Boolean(ctx.secretFilesPresent) && !args.includes('--no-interpolate')) || (head === 'npm' && a === 'token') ||
     (head === 'vault' && /^(read|kv)$/.test(a || '')) || (head === 'doppler' && a === 'secrets') ||
     (head === 'op' && /^(read|item)$/.test(a || '')) || (head === 'pass' && a === 'show');
 }
@@ -443,6 +460,68 @@ export function shellWriteTargets(command, ctx = {}) {
   }
   return [...targets];
 }
+
+// Options of grep/rg that consume the next word (so it is not a path operand).
+const SEARCH_VALUE_OPTS = /^(-e|-f|-m|-A|-B|-C|-g|-t|-T|-j|-d|-D|-r|--regexp|--file|--include|--exclude|--exclude-dir|--exclude-from|--max-count|--max-depth|--glob|--iglob|--type|--type-not|--threads|--ignore-file|--context|--after-context|--before-context|--replace|--max-filesize|--sort|--sortr|--label)$/;
+
+/** Path operands of a grep/rg command line (the pattern and option values removed). */
+function searchOperands(head, args) {
+  const out = [];
+  let patternGiven = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') { out.push(...args.slice(i + 1)); break; }
+    if (a.startsWith('-') && a.length > 1) {
+      // grep -r is recursive (no value); rg -r is --replace (a value).
+      if (SEARCH_VALUE_OPTS.test(a) && !(a === '-r' && head !== 'rg')) {
+        if (/^(-e|-f|--regexp|--file)$/.test(a)) patternGiven = true;
+        i++;
+      } else if (/^(-e|-f|--regexp=|--file=)/.test(a)) patternGiven = true;
+      continue;
+    }
+    out.push(a);
+  }
+  if (!patternGiven) out.shift();
+  return out;
+}
+
+/**
+ * Is a recursive grep/rg confined to explicit, literal, non-secret paths (`grep -r x src/`)? Whole-project
+ * operands (`.`, `*`, none), globs, unresolved variables and directories holding secret files are not.
+ */
+function searchScoped(head, args, cwd, ctx, extraSecret) {
+  if (!['grep', 'egrep', 'fgrep', 'rg'].includes(head)) return false;
+  const operands = searchOperands(head, args);
+  if (!operands.length) return false;
+  return operands.every((t) => {
+    if (/[*?[{]/.test(t) || RELATIVE_ROOTISH.test(t)) return false;
+    const r = resolveTarget(t, cwd, ctx);
+    if (r.unknown || r.outside || typeof r.rel !== 'string' || !r.rel || r.rel === '..' || r.rel.startsWith('../')) return false;
+    if (isSecretPath(r.rel, extraSecret) || isSecretPath(`${r.rel}/x`, extraSecret)) return false;
+    if (!ctx.root) return false;
+    try {
+      const abs = path.join(ctx.root, r.rel);
+      if (!fs.statSync(abs).isDirectory()) return true;
+      return !fs.readdirSync(abs).some((n) => isSecretPath(`${r.rel}/${n}`, extraSecret));
+    } catch {
+      return true; // nothing there to expose
+    }
+  });
+}
+
+/** Literal in-project project-relative path of a delete/discard target, or null when anything about it is uncertain. */
+function literalInProject(t, cwd, ctx) {
+  const x = String(t).trim().replace(/^["']|["']$/g, '');
+  if (!x || /[*?[{]/.test(x)) return null;
+  const r = resolveTarget(x, cwd, ctx);
+  if (r.unknown || r.outside || r.devnull || typeof r.rel !== 'string' || !r.rel || r.rel === '..' || r.rel.startsWith('../')) return null;
+  if (ctx.root) {
+    const real = realRel(ctx.root, r.rel);
+    if (real !== r.rel) return null;
+  }
+  return r.rel;
+}
+const tempTarget = (r) => Boolean(r.abs) && isTempPath(r.abs);
 
 /**
  * Evaluate one command line.
@@ -731,7 +810,8 @@ export function evaluateCommand(command, ctx = {}) {
     // Catastrophic / destructive filesystem operations.
     const homeAbs = toPosix(os.homedir());
     const rootCtx = { root: ctx.root, homeAbs };
-    if (['rm', 'remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir'].includes(head)) {
+    if (['rimraf', 'del-cli', 'trash-cli'].includes(head) && actor.kind === 'aieos-impl') push('deny', `${head} deletes files the guard cannot attribute to a task; agents delete files through their owner.`);
+    if (['rm', 'remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir', 'rimraf', 'del-cli', 'trash-cli'].includes(head) && !(actor.kind === 'aieos-impl' && ['rimraf', 'del-cli', 'trash-cli'].includes(head))) {
       const recursive = args.some((x) => x === '--recursive' || /^-[a-zA-Z]*[rR]/.test(x) || /^-recurse$/i.test(x) || /^\/s$/i.test(x));
       const windowsStyle = ['del', 'erase', 'rd'].includes(head);
       // PowerShell passes arrays as comma-separated words ("dist, build").
@@ -746,8 +826,11 @@ export function evaluateCommand(command, ctx = {}) {
       } else if (seg.piped && ps && !targets.length) {
         push('ask', 'Removing items fed from a pipeline; confirm what is deleted.', 'pipe_delete');
       } else if (recursive || targets.some((t) => /[*?]/.test(t))) {
-        if (!targets.length || !resolved.every(({ t, r }) => isArtifactTarget(r.rel ?? t))) {
-          push('ask', `Recursive or wildcard delete of ${targets.join(', ') || '(unspecified)'}: confirm it.`, 'bulk_delete');
+        const scratch = ({ t, r }) => isArtifactTarget(r.rel ?? t) || tempTarget(r);
+        if (!targets.length || !resolved.every(scratch)) {
+          // paths: only when every target is a literal in-project path (OS temp and build-artifact targets need no check).
+          const owned = resolved.filter((x) => !scratch(x)).map((x) => literalInProject(x.t, cwd, ctx));
+          push('ask', `Recursive or wildcard delete of ${targets.join(', ') || '(unspecified)'}: confirm it.`, 'bulk_delete', targets.length && owned.every((x) => x !== null) ? { paths: [...new Set(owned)] } : {});
         }
       } else if (!targets.length && seg.piped && seg.wrapped) {
         // `… | xargs rm`: the targets come from the pipe and cannot be checked.
@@ -783,10 +866,6 @@ export function evaluateCommand(command, ctx = {}) {
       const sources = positional(args).slice(0, -1).map((t) => resolveTarget(t, cwd, ctx));
       const leaves = dest.unknown || dest.outside || (dest.rel === null && dest.abs);
       if (leaves && sources.some((x) => x.rel)) removal(`Moving ${sources.map((x) => x.display).join(', ')} out of the project removes it from the tree; confirm it.`, sources.map((x) => x.rel));
-    }
-    if (['rimraf', 'del-cli', 'trash-cli', 'trash', 'trash-put'].includes(head) && actor.kind !== 'aieos-impl') {
-      const targets = positional(args);
-      if (targets.length && !targets.every((t) => isArtifactTarget(resolveTarget(t, cwd, ctx).rel ?? t))) removal(`Deleting ${targets.join(', ')}; confirm it.`, targets.map((t) => resolveTarget(t, cwd, ctx).rel));
     }
     if (['cp', 'mv', 'rsync', 'copy-item', 'cpi', 'move-item', 'mi', 'robocopy', 'xcopy', 'tar', 'unzip', 'ln'].includes(head) && /(^|[\\/\s])\.ai-eos([\\/\s]|$)/.test(raw)) {
       push('deny', 'Copying or moving AI-EOS engine records is blocked; use the aieos CLI.');
@@ -837,10 +916,10 @@ export function evaluateCommand(command, ctx = {}) {
     if (['get-childitem', 'gci', 'dir', 'ls', 'get-item', 'gi', 'get-content', 'gc', 'cat', 'type'].includes(head) && args.some((x) => /^env:/i.test(x))) push('deny', 'Reading env: would expose secrets.');
     if (['echo', 'printf', 'print', 'write-output', 'write', 'write-host', 'say', 'out-host'].includes(head) && SECRET_VAR.test(raw)) push('deny', 'Printing a secret-like variable.');
     if (ps && /^\$env:[A-Za-z0-9_]+$/i.test(words[0]) && SECRET_NAME.test(words[0].slice(5))) push('deny', 'Printing a secret-like variable.');
-    if (credentialCommand(head, args)) push('deny', 'This command prints credentials or secret values.');
-    if (ctx.secretFilesPresent && (((['grep', 'egrep', 'fgrep'].includes(head) && args.some((x) => /^-[a-zA-Z]*[rR]/.test(x) || x === '--recursive')) ||
+    if (credentialCommand(head, args, ctx)) push('deny', 'This command prints credentials or secret values.');
+    if (ctx.secretFilesPresent && !searchScoped(head, args, cwd, ctx, extraSecret) && (((['grep', 'egrep', 'fgrep'].includes(head) && args.some((x) => /^-[a-zA-Z]*[rR]/.test(x) || x === '--recursive')) ||
       (head === 'rg' && args.some((x) => /^(--hidden|-uu+|--no-ignore|-\.)/.test(x))) || (['select-string', 'sls'].includes(head) && /-recurse|\*/i.test(raw))) &&
-      !/--exclude[^ ]*\.env|-g\s*['"]?!\.env|--exclude-dir/.test(raw))) {
+      !/--exclude[^ ]*\.env|--exclude-from|-g\s*['"]?!\.env|--exclude-dir/.test(raw))) {
       push('ask', 'Recursive search in a project with secret files (.env) can print their contents; exclude them or confirm.', 'secrets');
     }
 
@@ -968,20 +1047,29 @@ export function evaluateCommand(command, ctx = {}) {
 
     if (head === 'git') {
       const r = gitRules(args, gctx, protectedBranches);
-      if (r) push(r.decision, r.reason, r.tag || null);
+      if (r) {
+        const extra = {};
+        // Discards of literal in-project pathspecs carry them so autopilot can check ownership; anything uncertain carries none.
+        if (r.pathspecs) {
+          const rels = r.pathspecs.map((t) => literalInProject(t, cwd, ctx));
+          if (rels.every((x) => x !== null)) extra.paths = [...new Set(rels)];
+        }
+        if (r.branches) extra.branches = r.branches;
+        // Without a workspace a plain `git branch -d` was never asked about (git itself refuses unmerged branches).
+        if (!(r.tag === 'git_branch_delete_merged' && !ctx.autoAllow)) push(r.decision, r.reason, r.tag || null, extra);
+      }
       const { args: gargs } = gitParse(args);
       if (gargs[0] === 'rm' && !gargs.includes('--cached')) {
         const files = positional(gargs.slice(1)).filter((x) => x !== '--');
         removal('git rm deletes files; confirm it.', files.map((t) => resolveTarget(t, cwd, ctx).rel));
       }
-      if (gargs[0] === 'branch' && gargs.some((x) => x === '-d' || x === '--delete')) removal('Deleting a branch; confirm it.');
       if (gargs[0] === 'worktree' && gargs[1] === 'remove') removal('Removing a worktree; confirm it.');
     }
     if (head === 'gh' && args[0] === 'repo' && args[1] === 'delete') push('deny', 'Deleting a repository.');
     if (head === 'gh' && args[0] === 'pr' && args[1] === 'merge') push('ask', 'Merging a pull request is outward-facing.', 'pr_merge');
     if (head === 'gh' && args[0] === 'secret') push('ask', 'Changing repository secrets.', 'secrets');
 
-    const migration = migrationChange(head, args, DB_CLIENTS.has(head) ? body : '');
+    const migration = migrationChange(head, args, DB_CLIENTS.has(head) ? body : (head === 'rails' || head === 'rake' ? raw : ''));
     if (migration) {
       const target = `${envSelectorValues(args).join(' ')} ${args.filter((x) => /(host|url|@|:\/\/)/i.test(x)).join(' ')} ${args.find((x) => /^-h$/.test(x)) ? args[args.indexOf('-h') + 1] : ''}`;
       if (PROD.test(target) || PROD.test(raw.replace(/["'][^"']*["']/g, ''))) push('deny', `P3 ${migration} against what looks like production. Not performed.`);
@@ -1027,7 +1115,7 @@ export function evaluateCommand(command, ctx = {}) {
   // `categories`/`concerns` carry the fine-grained category of each ask (see ASK_CATEGORIES), with the
   // paths and packages the autopilot policy needs to place it inside or outside the envelope.
   const tags = [...new Set(atWorst.map((r) => coarseTag(r.tag)))];
-  const concerns = atWorst.map((r) => ({ category: r.tag || 'other', reason: r.reason, paths: r.paths ?? null, packages: r.packages ?? null, ecosystem: r.ecosystem ?? null, manager: r.manager ?? null }));
+  const concerns = atWorst.map((r) => ({ category: r.tag || 'other', reason: r.reason, paths: r.paths ?? null, ...(r.branches ? { branches: r.branches } : {}), packages: r.packages ?? null, ecosystem: r.ecosystem ?? null, manager: r.manager ?? null }));
   const categories = [...new Set(concerns.map((c) => c.category))];
   if (!worst && aieosOnly) return { decision: 'allow', reasons: ['AI-EOS engine command'], claim, aieosOnly, tags: [], categories: [], concerns: [] };
   if (!worst && ctx.autoAllow) {

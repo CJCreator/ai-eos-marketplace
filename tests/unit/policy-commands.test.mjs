@@ -147,7 +147,7 @@ const ADVERSARIAL = [
   // credential CLIs
   ['kubectl get secret db-creds -o yaml', 'deny'], ['aws secretsmanager get-secret-value --secret-id db', 'deny'],
   ['aws ssm get-parameter --name /db/pw --with-decryption', 'deny'], ['gcloud secrets versions access latest --secret=db', 'deny'],
-  ['az keyvault secret show --name db --vault-name kv', 'deny'], ['heroku config', 'deny'], ['docker compose config', 'deny'],
+  ['az keyvault secret show --name db --vault-name kv', 'deny'], ['heroku config', 'deny'], ['docker compose config', null],
   // secret-file coverage
   ['cat .env*', 'deny'], ['head .env*', 'deny'], ['cat .e*', 'deny'], ['tac .env', 'deny'], ['git diff --no-index /dev/null .env', 'deny'],
   ['git show HEAD:.env', 'deny'], ['sh -x .env', 'deny'], ['cat 0< .env', 'deny'], ['python -m json.tool credentials.json', 'deny'],

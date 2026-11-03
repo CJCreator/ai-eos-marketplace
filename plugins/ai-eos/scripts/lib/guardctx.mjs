@@ -178,7 +178,7 @@ export function applyConcernPolicy(result, { config, permissionMode }) {
 export const NEVER_CATEGORIES = new Set([
   'secret', 'secrets', 'engine_record', 'policy_file', 'governance', 'git_push', 'git_history', 'deploy',
   'release_approval', 'risk_acceptance', 'unblock', 'outside_project', 'sibling_worktree', 'unresolvable',
-  'pr_merge', 'network_upload', 'remote_exec',
+  'pr_merge', 'network_upload', 'remote_exec', 'git_config', 'git_remote', 'replan',
 ]);
 
 function neverSet() {
@@ -219,16 +219,51 @@ function ecosystemAllowed(ap, concern) {
   });
 }
 
+// Plain registry package names only (no git/url/file/tarball specifiers).
+const PLAIN_NPM = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
+const PLAIN_OTHER = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/i;
+const ARCHIVE_NAME = /\.(?:tgz|tar|tar\.gz|zip|whl|txt|json|toml|lock|cfg|ini)$/i;
+// Flags and wrappers that move an install outside the project or to a non-registry source.
+const RISKY_INSTALL = /(?:^|[\s;&|(])(?:sudo|doas)\b|\s--?(?:g|global|location=global|user|system|prefix|root|target|registry|index-url|extra-index-url|find-links|git|path|url|editable|requirement|constraint)(?:[\s=]|$)|\s-[A-Za-z]*[gerc][A-Za-z]*(?:\s|$)|\byarn\s+global\b|\bcargo\s+install\b|\bgo\s+install\b/;
+
+/** Is every package a plain registry name (no git/url/file/tarball specifier, no archive or manifest file)? */
+function plainPackages(pkgs, ecosystem) {
+  const re = ecosystem === 'npm' ? PLAIN_NPM : PLAIN_OTHER;
+  return pkgs.length > 0 && pkgs.every((p) => typeof p === 'string' && re.test(p) && !ARCHIVE_NAME.test(p));
+}
+
+/** A dependency_add under an empty allowlist: allowed only for plain registry packages, with the command visible. */
+function plainInstallOk(concern, command) {
+  return typeof command === 'string' && command.trim() !== '' && !RISKY_INSTALL.test(` ${command}`)
+    && Boolean(concern.ecosystem) && plainPackages(concern.packages || [], concern.ecosystem);
+}
+
+const LITERAL_PATH = (rel) => typeof rel === 'string' && rel !== '' && !/[*?[\]{}$`~]/.test(rel) && !rel.startsWith('-') && !rel.startsWith('/') && !/^[A-Za-z]:/.test(rel) && !rel.split('/').some((x) => x === '..' || x === '.' || x === '');
+
+/** Does a branch-delete concern say the branch is merged (not force-deleted) and unprotected? */
+function branchDeleteSafe(concern) {
+  const text = String(concern.reason || '');
+  const merged = concern.merged === true || (/\bmerged\b/i.test(text) && !/\bunmerged\b|\bnot (?:yet )?merged\b|\bforce/i.test(text));
+  const unprotected = concern.protected === false || (concern.protected !== true && (!/\bprotected\b/i.test(text) || /\bunprotected\b|\bnot protected\b/i.test(text)));
+  return merged && unprotected;
+}
+
 /**
- * Is one ask concern inside the autopilot envelope? Only three categories can be: an off-plan change
- * inside allowed_paths (and outside forbidden_paths), a removal of files a plan task owns (inside the
- * same paths), and a dependency addition of an allowed ecosystem whose every package is on the allowlist.
+ * Is one ask concern inside the autopilot envelope? Off-plan changes inside allowed_paths (outside
+ * forbidden_paths); removals, bulk deletes and git discards of literal in-project paths a plan task owns
+ * (inside the same paths); merged, unprotected branch deletes; dependency additions of an allowed
+ * ecosystem (a non-empty allowlist restricts to its patterns; an empty one allows plain registry package
+ * names); and removal of packages this workflow added (`added`, from the autopilot install notes).
  */
-export function insideEnvelope(concern, ap, { tasks = [] } = {}) {
+export function insideEnvelope(concern, ap, { tasks = [], command = null, added = [] } = {}) {
   const allowed = list(ap?.allowed_paths);
   const forbidden = list(ap?.forbidden_paths);
   const inPaths = (rel) => typeof rel === 'string' && rel && allowed.length > 0 && matchAny(rel, allowed, ANCHORED) && !(forbidden.length && matchAny(rel, forbidden, ANCHORED));
   const paths = Array.isArray(concern.paths) ? concern.paths : null;
+  const ownedLiteral = () => {
+    const owned = tasks.flatMap((t) => t.files_owned || []);
+    return Boolean(paths?.length) && owned.length > 0 && paths.every((rel) => LITERAL_PATH(rel) && inPaths(rel) && matchAny(rel, owned, ANCHORED));
+  };
   switch (concern.category) {
     case 'off_plan':
       return Boolean(paths?.length) && paths.every(inPaths);
@@ -236,15 +271,51 @@ export function insideEnvelope(concern, ap, { tasks = [] } = {}) {
       const owned = tasks.flatMap((t) => t.files_owned || []);
       return Boolean(paths?.length) && owned.length > 0 && paths.every((rel) => inPaths(rel) && matchAny(rel, owned, ANCHORED));
     }
+    case 'bulk_delete':
+    case 'git_discard':
+      return ownedLiteral();
+    case 'git_branch_delete':
+      return branchDeleteSafe(concern);
     case 'p2:dependency_add': {
       const allowlist = dependencyAllowlist(ap).map(wildcard);
       const pkgs = concern.packages || [];
-      return p2Allows(ap, 'dependency_add') && ecosystemAllowed(ap, concern) && pkgs.length > 0 && allowlist.length > 0
-        && pkgs.every((p) => allowlist.some((re) => re.test(p)));
+      if (!p2Allows(ap, 'dependency_add') || !ecosystemAllowed(ap, concern) || pkgs.length === 0) return false;
+      if (allowlist.length > 0) return pkgs.every((p) => allowlist.some((re) => re.test(p)));
+      return plainInstallOk(concern, command);
+    }
+    case 'p2:dependency_remove': {
+      // Only packages this workflow itself added (or, without a record, none): never a pre-existing dependency.
+      const pkgs = concern.packages || [];
+      const allowlist = dependencyAllowlist(ap).map(wildcard);
+      return p2Allows(ap, 'dependency_add') && ecosystemAllowed(ap, concern) && pkgs.length > 0
+        && pkgs.every((p) => added.includes(p) && (allowlist.length === 0 || allowlist.some((re) => re.test(p))));
     }
     default:
       return false;
   }
+}
+
+/** Packages the autopilot allowed this workflow to install (autopilot-notes.jsonl), for the removal rule. */
+export function addedPackages(root, workflowId) {
+  try {
+    const file = `${workspace(root).dot}/autopilot-notes.jsonl`;
+    if (!fs.existsSync(file)) return [];
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } })
+      .filter((e) => e && e.type === 'dependency_add' && (e.workflow_id || null) === (workflowId || null)).flatMap((e) => e.packages || []);
+  } catch {
+    return [];
+  }
+}
+
+/** FYI note for an auto-allowed install: non-blocking, never throws. */
+function noteAutoInstall(root, concern, { command, workflowId, actor }) {
+  try {
+    const entry = {
+      at: nowIso(), type: 'dependency_add', source: 'autopilot', fyi: true, workflow_id: workflowId || null, ecosystem: concern.ecosystem || null,
+      manager: concern.manager || null, packages: concern.packages || [], command: redactShell(command || '').slice(0, 300), agent_type: actor?.agentType || 'main',
+    };
+    fs.appendFileSync(`${workspace(root).dot}/autopilot-notes.jsonl`, `${JSON.stringify(entry)}\n`);
+  } catch { /* observer only */ }
 }
 
 function safeStatus(root) {
@@ -285,16 +356,18 @@ export function applyAutopilot(root, result, { context, actor, toolName = 'Bash'
   const allow = (why) => (isCommand
     ? { ...result, decision: 'allow', reasons: [why], autopilot: 'allow' }
     : { ...result, decision: 'allow', reason: why, autopilot: 'allow' });
-  if (concerns.every((c) => insideEnvelope(c, ap, { tasks: context.tasks || [] }))) {
+  const command = cmd ?? (isCommand && typeof key === 'string' && key.startsWith('command:') ? key.slice('command:'.length) : null);
+  const workflowId = context.state?.workflow_id || null;
+  const env = { tasks: context.tasks || [], command, added: addedPackages(root, workflowId) };
+  if (concerns.every((c) => insideEnvelope(c, ap, env))) {
+    for (const c of concerns) if (c.category === 'p2:dependency_add') noteAutoInstall(root, c, { command, workflowId, actor });
     return allow(`inside the approved autopilot envelope (${[...new Set(concerns.map((c) => c.category))].join(', ')}).`);
   }
   const granted = consumeGrant(root, key);
   if (granted) return allow(`allowed once by the developer's answer to ${granted}.`);
   // Feature-scoped grants (allow-similar): the concerns outside the envelope must each match a grant of the
   // current workflow (same category; same ecosystem / inside the same directory / same command head).
-  const command = cmd ?? (isCommand && typeof key === 'string' && key.startsWith('command:') ? key.slice('command:'.length) : null);
-  const workflowId = context.state?.workflow_id || null;
-  const outside = concerns.filter((c) => !insideEnvelope(c, ap, { tasks: context.tasks || [] }));
+  const outside = concerns.filter((c) => !insideEnvelope(c, ap, env));
   const forbidden = list(ap?.forbidden_paths);
   const inForbidden = (c) => forbidden.length > 0 && (c.paths || []).some((p) => typeof p === 'string' && matchAny(p, forbidden, ANCHORED));
   if (!outside.some(inForbidden)) {

@@ -7,6 +7,7 @@
 // proposed_from and summary, so any other edit voids it. Absent, disabled or unapproved: 1.7.0 behaviour.
 //
 // This module deliberately does not import policy.mjs (policy.mjs imports NEVER_TAGS from here).
+import fs from 'node:fs';
 import path from 'node:path';
 import { activeApproval, addApproval, approvalStatus, loadApprovals, recordAttempt } from './approvals.mjs';
 import { AUTOPILOT_UNHASHED, autopilotBlockHash, canonicalJson, loadConfig, rawAutopilot } from './config.mjs';
@@ -26,6 +27,7 @@ import { computeShards, defaultShardCount, sourceFiles } from './shards.mjs';
 export const NEVER_TAGS = Object.freeze([
   'secret', 'secrets', 'engine_record', 'policy_file', 'governance', 'git_push', 'git_history', 'deploy',
   'release_approval', 'risk_acceptance', 'unblock', 'outside_project', 'sibling_worktree', 'unresolvable',
+  'git_config', 'git_remote', 'replan',
 ]);
 
 export const QUESTION_CATEGORIES = ['security', 'data_loss', 'scope_conflict'];
@@ -49,6 +51,11 @@ export const FORBIDDEN_GROUPS = Object.freeze([
     globs: ['**/package-lock.json', '**/npm-shrinkwrap.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/bun.lock', '**/bun.lockb', '**/poetry.lock', '**/Pipfile.lock', '**/uv.lock', '**/Cargo.lock', '**/go.sum', '**/composer.lock', '**/Gemfile.lock', '**/pubspec.lock', '**/Podfile.lock', '**/gradle.lockfile'],
   },
   {
+    rule: 'governance files',
+    why: 'CLAUDE.md steers the agents themselves, so it changes only with your say-so (root *.md is otherwise allowed)',
+    globs: ['CLAUDE.md', '**/CLAUDE.md'],
+  },
+  {
     rule: 'vendored code',
     why: 'third-party code is updated from upstream, not edited',
     globs: ['vendor/**', '**/vendor/**', 'third_party/**', '**/third_party/**'],
@@ -59,6 +66,10 @@ export const FORBIDDEN_GROUPS = Object.freeze([
     globs: ['**/generated/**', '**/__generated__/**', '**/*.generated.*', '**/*.min.js', '**/*.pb.go'],
   },
 ]);
+
+// Root documentation and tooling config a plan may touch (docs/** and root *.md are always proposed; the
+// config globs only when such a file exists at the root). CI, lockfiles, migrations, Dockerfiles and .env* stay forbidden.
+const ROOT_CONFIG_GLOBS = ['tsconfig*.json', 'jsconfig*.json', 'jest.config.*', 'vitest.config.*', '.gitignore', '.editorconfig', '.prettierrc*', 'prettier.config.*', '.prettierignore', '.eslintrc*', 'eslint.config.*', '.eslintignore'];
 
 // Engine and governance files no auto-approved plan may own.
 const GOVERNANCE_GLOBS = ['engineering/ai-eos.config.json', 'engineering/.ai-eos/**', '**/.claude/**', '.claude/**', '.mcp.json', 'CLAUDE.md'];
@@ -354,6 +365,13 @@ export function deriveEnvelope(root, { config, previous = null } = {}) {
   const shardOf = (glob) => shards.find((s) => s.globs.some((g) => g === glob || g.startsWith(glob.slice(0, -2))))?.id;
   const allowed = [...dirs.keys()].sort().map((d) => `${d}/**`);
   for (const ext of [...rootExts].sort()) allowed.push(`*${ext}`);
+  const codeAllowed = allowed.length;
+  // Documentation and root tooling config (1.9.x): docs/**, root *.md and the root config files that exist.
+  let rootEntries = [];
+  try { rootEntries = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name); } catch { /* unreadable root */ }
+  const docGlobs = ['docs/**', '*.md'].filter((g) => !allowed.includes(g));
+  const configHits = ROOT_CONFIG_GLOBS.filter((g) => rootEntries.some((f) => matchGlob(f, g, ANCHORED)) && !allowed.includes(g));
+  allowed.push(...docGlobs, ...configHits);
 
   const ecosystems = detectedEcosystems(detection);
   const limits = LIMIT_FOR(files.length);
@@ -381,13 +399,15 @@ export function deriveEnvelope(root, { config, previous = null } = {}) {
   const summary = [
     ...[...dirs.entries()].sort().map(([d, n]) => `allowed_paths ${d}/**: source/test module with ${n} code file(s) (${surveyRef}${shardOf(`${d}/**`) ? `, shard ${shardOf(`${d}/**`)}` : ''})`),
     ...[...rootExts].sort().map((ext) => `allowed_paths *${ext}: root-level code files (${surveyRef})`),
-    ...(allowed.length ? [] : ['allowed_paths is empty: no source module found, so every plan is parked until you add one']),
+    `allowed_paths ${docGlobs.join(', ')}: documentation (CLAUDE.md, CI, lockfiles, migrations, Dockerfiles and .env* stay forbidden)`,
+    ...(configHits.length ? [`allowed_paths ${configHits.join(', ')}: root tooling config found in the repository`] : []),
+    ...(codeAllowed ? [] : ['no source module found: only documentation and config are allowed, so source changes are parked until you add a module']),
     ...FORBIDDEN_GROUPS.map((g) => {
       const hits = present(g.globs);
       return `forbidden_paths ${g.rule}: ${g.why} (${hits.length ? `present: ${hits.slice(0, 3).join(', ')}${hits.length > 3 ? ` +${hits.length - 3}` : ''}` : 'none present; kept as a default'})`;
     }),
     ecosystems.size
-      ? `p2.dependency_add: allowed for ${[...ecosystems].map(([e, ev]) => `${e} (${ev})`).join(', ')} from aieos detect; dependency_allowlist ${block.p2.dependency_allowlist.length ? `has ${block.p2.dependency_allowlist.length} pattern(s)` : 'starts empty, so every new package is parked until you add its name pattern'}`
+      ? `p2.dependency_add: allowed for ${[...ecosystems].map(([e, ev]) => `${e} (${ev})`).join(', ')} from aieos detect; dependency_allowlist ${block.p2.dependency_allowlist.length ? `has ${block.p2.dependency_allowlist.length} pattern(s)` : 'starts empty, so plain registry package names are allowed (git/url/file specifiers, -g and sudo are still parked; each install is noted); add name patterns to restrict it'}`
       : 'p2.dependency_add: not allowed (aieos detect found no dependency manifest)',
     `max_tasks ${limits.max_tasks}, max_estimate_minutes ${limits.max_estimate_minutes}: ${limits.size} repository (${files.length} source file(s) in ${shards.length} shard(s))`,
     `recovery: ${RECOVERY_DEFAULTS.auto_reopen} automatic reopen (strongest model) and ${RECOVERY_DEFAULTS.auto_replan} re-plan per task before a failure is parked for you`,

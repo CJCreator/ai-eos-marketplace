@@ -4,7 +4,7 @@
 import { UsageError } from '../lib/errors.mjs';
 import { autopilotStatus, NEVER_TAGS } from '../lib/autopilot.mjs';
 import { matchAny } from '../lib/glob.mjs';
-import { explainCommand, guardContext, insideEnvelope, NEVER_CATEGORIES } from '../lib/guardctx.mjs';
+import { addedPackages, explainCommand, guardContext, insideEnvelope, NEVER_CATEGORIES } from '../lib/guardctx.mjs';
 import { grantMatches, loadInbox, SIMILAR_OPTION, similarOf } from '../lib/inbox.mjs';
 import { loadReservations } from '../lib/adhoc.mjs';
 import { loadLocks } from '../lib/locks.mjs';
@@ -83,16 +83,16 @@ export function autopilotStep(root, result, { context, actor, toolName = 'Bash',
   const never = new Set([...NEVER_CATEGORIES, ...(Array.isArray(NEVER_TAGS) ? NEVER_TAGS : [...(NEVER_TAGS || [])])]);
   const neverHit = concerns.find((c) => never.has(c.category) || never.has(String(c.category).split(':')[0]));
   if (neverHit) return { ...out, step: 'never_list', category: neverHit.category, decision: 'ask', reason: `${neverHit.category} is on the never-list: the prompt always reaches the developer` };
-  const tasks = context.tasks || [];
-  if (concerns.every((c) => insideEnvelope(c, ap, { tasks }))) {
+  const command = cmd ?? (isCommand && typeof key === 'string' && key.startsWith('command:') ? key.slice('command:'.length) : null);
+  const workflowId = context.state?.workflow_id || null;
+  const env = { tasks: context.tasks || [], command, added: addedPackages(root, workflowId) };
+  if (concerns.every((c) => insideEnvelope(c, ap, env))) {
     return { ...out, step: 'allow_envelope', decision: 'allow', reason: `inside the approved autopilot envelope (${out.category})` };
   }
   const inbox = loadInbox(root);
   const once = key ? inbox.items.find((i) => i.grant && i.grant.key === key && !i.grant.used_at) : null;
   if (once) return { ...out, step: 'grant_once', grant: once.id, decision: 'allow', reason: `allowed once by the developer's answer to ${once.id} (the next call uses it up)` };
-  const command = cmd ?? (isCommand && typeof key === 'string' && key.startsWith('command:') ? key.slice('command:'.length) : null);
-  const workflowId = context.state?.workflow_id || null;
-  const outside = concerns.filter((c) => !insideEnvelope(c, ap, { tasks }));
+  const outside = concerns.filter((c) => !insideEnvelope(c, ap, env));
   const forbidden = Array.isArray(ap?.forbidden_paths) ? ap.forbidden_paths.map(String) : [];
   const inForbidden = (c) => forbidden.length > 0 && (c.paths || []).some((p) => typeof p === 'string' && matchAny(p, forbidden, ANCHORED));
   const anyForbidden = outside.some(inForbidden);

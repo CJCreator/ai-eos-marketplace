@@ -382,7 +382,7 @@ describe('AP-3: plan auto-approval', () => {
       aieos(dir, ['state', 'set', 'PLANNING', '--reason', 'test']);
       const r = aieos(dir, ['plan', 'check', '--submit', '--json']);
       assert.equal(r.code, 0, r.stderr);
-      assert.equal(r.json.next, 'AWAITING_APPROVAL: the developer must type /ai-eos:plan approve');
+      assert.equal(r.json.next, 'AWAITING_APPROVAL: the developer must type /ai-eos:decide approve plan');
       assert.equal(r.json.autopilot, undefined);
       assert.equal(state(dir).state, 'AWAITING_APPROVAL');
       assert.equal(loadApprovals(dir).approvals.length, 0);

@@ -417,6 +417,7 @@ function realRel(root, rel) {
 function isTempPath(abs, display = '') {
   const tmp = toPosix(os.tmpdir()).toLowerCase();
   return [abs, display].filter(Boolean).map((x) => toPosix(x).toLowerCase())
+    .filter((a) => !a.split('/').includes('..'))
     .some((a) => a.startsWith(`${tmp}/`) || a.startsWith('/tmp/') || a.startsWith('/var/tmp/') || /^\$(env:)?(tmp|temp|tmpdir)\b/.test(a));
 }
 
@@ -634,7 +635,7 @@ function literalInProject(t, cwd, ctx) {
   }
   return r.rel;
 }
-const tempTarget = (r) => Boolean(r.abs) && isTempPath(r.abs);
+const tempTarget = (r, t = '') => Boolean(r.abs) && isTempPath(r.abs, t);
 
 /**
  * Evaluate one command line.
@@ -995,7 +996,7 @@ export function evaluateCommand(command, ctx = {}) {
       } else if (seg.piped && ps && !targets.length) {
         push('ask', 'Removing items fed from a pipeline; confirm what is deleted.', 'pipe_delete');
       } else if (recursive || targets.some((t) => /[*?]/.test(t))) {
-        const scratch = ({ t, r }) => isArtifactTarget(r.rel ?? t) || tempTarget(r);
+        const scratch = ({ t, r }) => isArtifactTarget(r.rel ?? t) || tempTarget(r, t);
         if (!targets.length || !resolved.every(scratch)) {
           // paths: only when every target is a literal in-project path (OS temp and build-artifact targets need no check).
           const owned = resolved.filter((x) => !scratch(x)).map((x) => literalInProject(x.t, cwd, ctx));

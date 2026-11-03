@@ -12,7 +12,7 @@ several 1.9.0 rough edges are fixed.
 ### Added
 - `.github/workflows/release-tags.yml`: creates the annotated tag `v<version>` on the commit where a version lands on
   main (plugin and marketplace versions must match). `workflow_dispatch` with `backfill` = true tags every CHANGELOG
-  version that has no tag, on the commit where `plugin.json` first carried it. Idempotent: never moves or deletes a
+  version that has no tag, on the last commit that carried that version (the parent of the commit that replaced it). Idempotent: never moves or deletes a
   tag. Needs workflow write permission (Settings → Actions → General → Workflow permissions), an assumption that could
   not be verified from the environment that builds the plugin.
 - `/ai-eos:decide recommended [permission] [question] [recovery]`: answers every open item with its recommended

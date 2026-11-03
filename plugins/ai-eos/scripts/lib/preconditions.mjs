@@ -13,7 +13,7 @@ const EXECUTING = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERI
 export function planApprovalPrecondition(root) {
   const state = loadState(root);
   if (state.state !== 'AWAITING_APPROVAL') {
-    return { ok: false, reason: `Workflow is ${state.state}; a plan can be approved only in AWAITING_APPROVAL (run /ai-eos:plan first)` };
+    return { ok: false, reason: `Workflow is ${state.state}; a plan can be approved only in AWAITING_APPROVAL (run /ai-eos:go first)` };
   }
   const { config } = loadConfig(root);
   const check = planCheck(root, config);

@@ -24,14 +24,8 @@ const ALLOWLIST = [
   ['skills/review/SKILL.md', 'migration note: typed review accept is retired'],
   ['skills/verify/SKILL.md', 'migration note: typed verify reopen/unblock are retired'],
   ['skills/release/SKILL.md', 'migration note: typed release approve is retired'],
-  // Engine files owned by other 1.9.1 agents (policy/autopilot, CLI output); migrate, then remove the entry.
+  // Policy deny/ask reasons: migrate (agent P), then remove the entry.
   ['scripts/lib/policy/', 'deny/ask reasons still name /ai-eos:plan|release approve; migrate to /ai-eos:decide approve ...'],
-  ['scripts/cmd/plan.mjs', 'CLI output still names /ai-eos:plan approve; migrate to /ai-eos:decide approve plan'],
-  ['scripts/cmd/release.mjs', 'CLI output still names /ai-eos:release approve; migrate to /ai-eos:decide approve release'],
-  ['scripts/cmd/archive.mjs', 'CLI output still names /ai-eos:analyze; migrate to /ai-eos:go'],
-  ['scripts/lib/preconditions.mjs', 'error text still names /ai-eos:plan; migrate to /ai-eos:go'],
-  ['scripts/lib/cli.mjs', 'error text still names /ai-eos:analyze; migrate to /ai-eos:setup'],
-  ['scripts/lib/config.mjs', 'code comment naming /ai-eos:ship (not user-facing)'],
 ];
 
 function walk(dir, out = []) {

@@ -43,13 +43,13 @@ function renderPlan(root, check) {
   const waves = check.waves.map((w, i) => `- Wave ${i + 1}: ${w.join(', ')}`);
   const warn = check.warnings.map((w) => `- ⚠ ${w}`);
   // P2 files a task owns: approving the plan pre-approves these changes (no second prompt during
-  // /ai-eos:run), so they are listed explicitly for the developer to review before approving.
+  // /ai-eos:go), so they are listed explicitly for the developer to review before approving.
   const extra = loadConfig(root).config.guards.extra_sensitive_paths || [];
   const p2 = tasks.flatMap((t) => t.files_owned.map((g) => [t.task_id, g, sensitiveKind(g, extra) || sensitiveKind(g.replace(/\/\*\*$|\/\*$/, '/x'), extra)]))
     .filter(([, , kind]) => kind && kind !== 'Claude Code configuration')
-    .map(([id, g, kind]) => `- ⚑ ${id} changes \`${g}\` (${kind}): pre-approved by /ai-eos:plan approve`);
+    .map(([id, g, kind]) => `- ⚑ ${id} changes \`${g}\` (${kind}): pre-approved by /ai-eos:decide approve plan`);
   const p2Block = p2.length ? ['', '**Sensitive (P2) changes approved with this plan:**', ...p2] : [];
-  const deletions = tasks.flatMap((t) => (t.files_deleted || []).map((g) => `- 🗑 ${t.task_id} deletes \`${g}\`: pre-approved by /ai-eos:plan approve`));
+  const deletions = tasks.flatMap((t) => (t.files_deleted || []).map((g) => `- 🗑 ${t.task_id} deletes \`${g}\`: pre-approved by /ai-eos:decide approve plan`));
   if (deletions.length) p2Block.push('', '**Deletions approved with this plan:**', ...deletions);
   writeSection(file, 'waves', [...waves, ...(warn.length ? ['', ...warn] : []), ...p2Block].join('\n') || '_No waves (plan invalid)._');
 }
@@ -167,8 +167,8 @@ export async function run({ root, args, flags, out }) {
     return hash ? 0 : 1;
   }
   if (sub === 'amend') {
-    // Widen one task's ownership (or planned deletions) without re-running /ai-eos:plan. The approval
-    // hash changes, so the developer re-approves with /ai-eos:plan approve when approvals are on.
+    // Widen one task's ownership (or planned deletions) without re-planning. The approval
+    // hash changes, so the developer re-approves with /ai-eos:decide approve plan when approvals are on.
     const taskId = args[1];
     const addFiles = flags['add-files'] && flags['add-files'] !== true ? String(flags['add-files']).split(',').map((x) => x.trim()).filter(Boolean) : [];
     const addDeleted = flags['add-deleted'] && flags['add-deleted'] !== true ? String(flags['add-deleted']).split(',').map((x) => x.trim()).filter(Boolean) : [];
@@ -192,7 +192,7 @@ export async function run({ root, args, flags, out }) {
     renderPlan(root, check);
     const changes = syncApprovalState(root);
     const note = config.require_plan_approval
-      ? `The plan changed: the developer must type /ai-eos:plan approve before ${taskId} runs.`
+      ? `The plan changed: the developer must type /ai-eos:decide approve plan before ${taskId} runs.`
       : 'Approval is not required; the amended plan is in effect.';
     out.print(`${taskId} now owns ${task.files_owned.join(', ')}${task.files_deleted?.length ? ` and may delete ${task.files_deleted.join(', ')}` : ''}. ${note}${check.warnings.length ? `\nWarnings:\n- ${check.warnings.join('\n- ')}` : ''}`, { ok: true, task, warnings: check.warnings, changes, state: loadState(root).state });
     return 0;
@@ -246,7 +246,7 @@ export async function run({ root, args, flags, out }) {
         }
       } else {
         renderApprovalSection(root, 'plan');
-        data.next = 'AWAITING_APPROVAL: the developer must type /ai-eos:plan approve';
+        data.next = 'AWAITING_APPROVAL: the developer must type /ai-eos:decide approve plan';
       }
     } else {
       setWorkflowState(root, 'READY', { actor: 'engine:plan', reason: 'plan valid; approval not required by config' });

@@ -13,7 +13,7 @@ export async function run({ root, args, flags, out }) {
   }
   if (sub === 'prepare') {
     const { version } = prepareRelease(root, flags.version === true ? '' : flags.version);
-    out.print(`Release ${version} prepared and AWAITING_APPROVAL. The developer must review engineering/release-notes.md and type /ai-eos:release approve.`, { ok: true, version });
+    out.print(`Release ${version} prepared and AWAITING_APPROVAL. The developer must review engineering/release-notes.md and type /ai-eos:decide approve release.`, { ok: true, version });
     return 0;
   }
   if (sub === 'mark-deployed') {

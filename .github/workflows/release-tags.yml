@@ -77,9 +77,17 @@ jobs:
               echo "| ${v} | skipped (tag exists) | $(git rev-parse --short "refs/tags/v${v}^{commit}") |" >> summary.md
               continue
             fi
-            sha=$(git log --diff-filter=AM --format=%H -S"\"version\": \"${v}\"" -- plugins/ai-eos/.claude-plugin/plugin.json | tail -n 1)
+            # A tag belongs on the LAST commit that carried the version, not the first: a release is built over many
+            # commits. The commit that replaced the version string is the next bump (newest in the -S list); its
+            # first parent is the last commit with the old version. The current version has no such commit: it is
+            # tagged by the push path on the commit that lands it.
+            bump=$(git log --format=%H -S"\"version\": \"${v}\"" -- plugins/ai-eos/.claude-plugin/plugin.json | head -n 1)
+            sha=""
+            if [ -n "$bump" ] && ! git show "HEAD:plugins/ai-eos/.claude-plugin/plugin.json" | grep -q "\"version\": \"${v}\""; then
+              sha=$(git rev-parse "${bump}^" 2>/dev/null || true)
+            fi
             if [ -z "$sha" ]; then
-              echo "| ${v} | skipped (no commit found) | - |" >> summary.md
+              echo "| ${v} | skipped (current version, or no replacing commit found) | - |" >> summary.md
               continue
             fi
             git tag -a "v${v}" -m "AI-EOS ${v}" "$sha"

@@ -87,7 +87,9 @@ The settings template (`aieos config install-settings`) sets the marketplace `re
 fetches the plugin from that tag before any command runs, so the tag must exist. Since 1.9.1 the `release-tags`
 GitHub Actions workflow creates the annotated tag `v<version>` automatically when a version lands on the default
 branch; it never moves or deletes an existing tag. Tags of earlier releases that were never pushed are created once by
-a maintainer: Actions → release-tags → Run workflow → `backfill` = true.
+a maintainer: Actions → release-tags → Run workflow → `backfill` = true. A backfilled tag sits on the last commit that
+carried that version (the parent of the commit that replaced it with the next one): it always contains the whole
+release, and can also include early work of the next one because versions are bumped at the end of a release.
 
 If you see "ref not found" (or the plugin cannot be fetched) for a `v…` pin: run the `release-tags` workflow (with
 `backfill` for an old version), or set `"ref": "main"` (or remove `ref`) until the tag exists. The workflow needs the

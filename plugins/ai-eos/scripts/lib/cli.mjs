@@ -133,7 +133,7 @@ export async function main(argv) {
   }
   const root = resolveProjectRoot({ explicit: flags.root });
   if (!NO_WORKSPACE_NEEDED.has(command) && !hasWorkspace(root)) {
-    process.stderr.write(`No AI-EOS workspace at ${root}. Run \`aieos init\` (or /ai-eos:analyze) first.\n`);
+    process.stderr.write(`No AI-EOS workspace at ${root}. Run \`aieos init\` (or /ai-eos:setup) first.\n`);
     return 1;
   }
   try {

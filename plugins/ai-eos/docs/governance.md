@@ -106,6 +106,18 @@ behave exactly as without autopilot.
 item blocks wait. The developer answers with `/ai-eos:decide D-NNN <option>`; the answer releases exactly that work
 (a plan approval, a one-shot allow for the exact command or path, a question answer, a reopen or an unblock).
 
+## Approving the envelope in one step (1.9.1)
+
+`/ai-eos:setup --approve-envelope` is a deliberate, typed opt-in: you add the flag, the prompt hook records it as a
+protected intent, and the approval is bound to the hash of the `autopilot` block like any other. The model can never
+supply it. It approves the envelope in the same turn only when the envelope is not wider than anything previously
+approved (the first setup requires an empty dependency allowlist); otherwise setup stops and asks for
+`/ai-eos:decide approve autopilot` exactly as before. Without the flag nothing changes: the default flow is still
+setup, review, then `/ai-eos:decide approve autopilot`.
+
+`/ai-eos:decide recommended [permission] [question] [recovery]` answers open inbox items with their recommended option.
+It never answers plan, budget or unblock items, and items without a recommendation are listed as skipped.
+
 ## Notifications and remote answers (1.9)
 
 - `notify` (`ai-eos.config.json`) sends `decision`, `blocked`, `completed`, `overdue` and `budget` events to `command`,

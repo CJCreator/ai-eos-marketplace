@@ -1,0 +1,94 @@
+name: release-tags
+
+# Creates the annotated tag v<version> when a version lands on main, so the settings template's marketplace
+# `ref` pin always resolves. Idempotent: an existing tag is never moved, deleted or re-pushed.
+# Needs the repository to allow workflow write permission (Settings -> Actions -> General -> Workflow permissions).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - plugins/ai-eos/.claude-plugin/plugin.json
+      - .claude-plugin/marketplace.json
+  workflow_dispatch:
+    inputs:
+      backfill:
+        description: Also tag every older CHANGELOG version whose tag is missing (once, for historical releases)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-tags
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Read versions
+        id: ver
+        run: |
+          node -e '
+            const fs = require("fs");
+            const plugin = JSON.parse(fs.readFileSync("plugins/ai-eos/.claude-plugin/plugin.json", "utf8")).version;
+            const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
+            const entry = (market.plugins || []).find((p) => p.name === "ai-eos");
+            if (!entry || entry.version !== plugin) {
+              console.error("marketplace.json ai-eos version (" + (entry && entry.version) + ") differs from plugin.json (" + plugin + ")");
+              process.exit(1);
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "version=" + plugin + "\n");
+          '
+      - name: Tag the current version
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags --force --quiet
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "Tag v${VERSION} already exists; leaving it as is."
+          else
+            git tag -a "v${VERSION}" -m "AI-EOS ${VERSION}" "${GITHUB_SHA}"
+            git push origin "refs/tags/v${VERSION}"
+            echo "Created v${VERSION} at ${GITHUB_SHA}"
+          fi
+      - name: Backfill missing historical tags
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.backfill }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags --force --quiet
+          {
+            echo "### Backfilled tags"
+            echo
+            echo "| Version | Result | Commit |"
+            echo "|---|---|---|"
+          } > summary.md
+          for v in $(grep -oE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' plugins/ai-eos/CHANGELOG.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+'); do
+            if git rev-parse -q --verify "refs/tags/v${v}" >/dev/null; then
+              echo "| ${v} | skipped (tag exists) | $(git rev-parse --short "refs/tags/v${v}^{commit}") |" >> summary.md
+              continue
+            fi
+            sha=$(git log --diff-filter=AM --format=%H -S"\"version\": \"${v}\"" -- plugins/ai-eos/.claude-plugin/plugin.json | tail -n 1)
+            if [ -z "$sha" ]; then
+              echo "| ${v} | skipped (no commit found) | - |" >> summary.md
+              continue
+            fi
+            git tag -a "v${v}" -m "AI-EOS ${v}" "$sha"
+            if git push origin "refs/tags/v${v}"; then
+              echo "| ${v} | created | ${sha:0:7} |" >> summary.md
+            else
+              git tag -d "v${v}" >/dev/null
+              echo "| ${v} | skipped (push refused or tag appeared meanwhile) | ${sha:0:7} |" >> summary.md
+            fi
+          done
+          cat summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"

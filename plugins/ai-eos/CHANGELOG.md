@@ -4,6 +4,47 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.9.1] - 2026-11-03
+
+The plugin can be fetched before any command runs (release tags are created by CI), first contact is guided, and
+several 1.9.0 rough edges are fixed.
+
+### Added
+- `.github/workflows/release-tags.yml`: creates the annotated tag `v<version>` on the commit where a version lands on
+  main (plugin and marketplace versions must match). `workflow_dispatch` with `backfill` = true tags every CHANGELOG
+  version that has no tag, on the commit where `plugin.json` first carried it. Idempotent: never moves or deletes a
+  tag. Needs workflow write permission (Settings → Actions → General → Workflow permissions), an assumption that could
+  not be verified from the environment that builds the plugin.
+- `/ai-eos:decide recommended [permission] [question] [recovery]`: answers every open item with its recommended
+  option; never plan, budget or unblock items; items without a recommendation are listed as skipped.
+- `/ai-eos:setup --approve-envelope` (typed by the developer, recorded by the prompt hook as a protected intent,
+  hash-bound, never available to the model): approves the autopilot envelope in the same turn when it is not wider
+  than anything previously approved (the first setup requires an empty dependency allowlist); otherwise setup stops
+  with `/ai-eos:decide approve autopilot` as before. The default flow is unchanged.
+- First contact: with no workspace the session-start hook tells you to run `/ai-eos:setup`. Setup installs the
+  permission allow list once (`aieos config install-settings --check` is read-only) and configures notification
+  channels with `aieos notify detect --write` (desktop notifier, or an `AIEOS_NOTIFY_WEBHOOK` environment variable via
+  `url_env`); `aieos notify test` sends a test notification; `/ai-eos:status` warns when autopilot is approved but no
+  channel is configured.
+- CI `validate` asserts the settings template pin equals `v<plugin version>` and that the marketplace and plugin
+  versions match; `tests/structure/release-tags.test.mjs` checks the same plus the workflow structure.
+
+### Changed
+- macOS self-test jobs are advisory (`continue-on-error`): hosted macOS runners were unavailable for 15+ minutes and
+  the job was cancelled. Linux and Windows gate. The self-tests and validate jobs time out after 25 minutes.
+- Docs: how the marketplace `ref` pin works, what to do on "ref not found", the release procedure with the
+  `release-tags` workflow.
+
+### Fixed
+- The settings template pinned `v1.9.0`, a tag that did not exist (only `v1.0.0` was pushed), so new repositories could
+  not fetch the plugin. The tag is now created by CI; backfill the older ones once with the workflow.
+- `/ai-eos:go` applies `aieos resume --apply` whenever any recovery action is listed, including IN_PROGRESS tasks
+  without a lock.
+- The run and ship skills no longer tell the orchestrator to hold back agent slots for background reviewers
+  (reviewers use reservations, which take no slot).
+- Retired approval commands removed from the session-start context, seeded templates, the config schema text and the
+  CLAUDE.md snippet; a test keeps them out.
+
 ## [1.9.0] - 2026-11-02
 
 Unattended runs need no one at the keyboard: decisions reach you outside the terminal and can be answered from any

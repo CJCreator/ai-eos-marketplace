@@ -7,6 +7,10 @@ on:
 
 jobs:
   self-tests:
+    timeout-minutes: 25
+    # macOS is advisory: hosted macOS runners are sometimes unavailable for 15+ minutes and the job is cancelled.
+    # Linux and Windows gate.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +34,7 @@ jobs:
 
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,3 +46,18 @@ jobs:
         run: |
           claude plugin validate ./plugins/ai-eos --strict
           claude plugin validate . --strict
+      - name: Release pin and version consistency
+        run: |
+          node -e '
+            const fs = require("fs");
+            const plugin = JSON.parse(fs.readFileSync("plugins/ai-eos/.claude-plugin/plugin.json", "utf8")).version;
+            const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
+            const entry = market.plugins.find((p) => p.name === "ai-eos");
+            const tpl = JSON.parse(fs.readFileSync("plugins/ai-eos/templates/claude-settings.project.json", "utf8"));
+            const ref = tpl.extraKnownMarketplaces["ai-eos-marketplace"].source.ref;
+            const errors = [];
+            if (entry.version !== plugin) errors.push("marketplace.json version " + entry.version + " != plugin.json " + plugin);
+            if (ref !== "v" + plugin) errors.push("settings template ref " + ref + " != v" + plugin);
+            if (errors.length) { console.error(errors.join("\n")); process.exit(1); }
+            console.log("version " + plugin + ", template ref " + ref + ": consistent");
+          '

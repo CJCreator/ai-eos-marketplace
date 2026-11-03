@@ -74,12 +74,25 @@ Third-party marketplaces do not auto-update by default. Enable it per marketplac
 Pin the marketplace to a release tag (`#ref`):
 
 ```bash
-claude plugin marketplace add CJCreator/ai-eos-marketplace#v1.9.0
+claude plugin marketplace add CJCreator/ai-eos-marketplace#v1.9.1
 ```
 
-or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v1.9.0" }`. The
-settings template pins the current release; the tag is created when the release is merged (see release management).
+or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v1.9.1" }`. The
+settings template pins the current release.
 Removing a marketplace uninstalls its plugins. To re-pin: `marketplace remove` → `marketplace add …#vX` → `install`.
+
+### How the `ref` pin works, and "ref not found"
+
+The settings template (`aieos config install-settings`) sets the marketplace `ref` to `v<version>`. Claude Code
+fetches the plugin from that tag before any command runs, so the tag must exist. Since 1.9.1 the `release-tags`
+GitHub Actions workflow creates the annotated tag `v<version>` automatically when a version lands on the default
+branch; it never moves or deletes an existing tag. Tags of earlier releases that were never pushed are created once by
+a maintainer: Actions → release-tags → Run workflow → `backfill` = true.
+
+If you see "ref not found" (or the plugin cannot be fetched) for a `v…` pin: run the `release-tags` workflow (with
+`backfill` for an old version), or set `"ref": "main"` (or remove `ref`) until the tag exists. The workflow needs the
+repository to allow workflow write permission (Settings → Actions → General → Workflow permissions → Read and write).
+This is an assumption: it could not be verified from the environment that builds the plugin, which cannot push tags.
 
 ## Rollback
 

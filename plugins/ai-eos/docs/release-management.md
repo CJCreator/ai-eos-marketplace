@@ -33,8 +33,11 @@ Unknown deploy scripts should be declared in `guards.extra_deploy_commands` (reg
 3. Update `plugins/ai-eos/CHANGELOG.md`. Bump the version (semver) in **both**
    `plugins/ai-eos/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` (a structure test enforces that
    they match and that the changelog has the entry).
-4. Merge to the default branch and tag `vX.Y.Z` (`git tag vX.Y.Z && git push origin vX.Y.Z`). The settings template's
-   marketplace `ref` must equal this tag (a structure test enforces it), so projects that use it get this release.
+4. Merge to the default branch. The `release-tags` workflow creates the annotated tag `vX.Y.Z` on the merge commit
+   (it needs workflow write permission: Settings → Actions → General → Workflow permissions). To tag by hand instead:
+   `git tag -a vX.Y.Z -m "AI-EOS X.Y.Z" && git push origin vX.Y.Z`. Missing historical tags are created once with
+   Actions → release-tags → Run workflow → `backfill` = true. The settings template's marketplace `ref` must equal this
+   tag (a structure test and the CI `validate` job enforce it), so projects that use it get this release.
 5. Announce: developers run `claude plugin marketplace update ai-eos-marketplace` and
    `claude plugin update ai-eos@ai-eos-marketplace` (or enable `autoUpdate` for the marketplace).
 6. Rollback: revert the default branch to the previous release (developers' next update downgrades), or publish a

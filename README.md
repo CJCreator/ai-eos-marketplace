@@ -45,6 +45,9 @@ one workflow each), and analysts, planners and reviewers are bound to reserved I
 /ai-eos:go <request>               # every feature, end to end; a bare /ai-eos:go resumes
 ```
 
+One-step variant: `/ai-eos:setup --approve-envelope`, then `/ai-eos:go <request>` (the envelope is approved in the same
+turn when it is not wider than anything approved before; otherwise setup stops and asks for the approval as above).
+
 Since 1.8.0 the slash menu is `setup`, `go`, `decide`, `status` and `release`. `/ai-eos:setup` analyses the whole
 repository once and derives the **autopilot envelope** (the areas a plan may touch, what is off limits, dependency
 ecosystems, plan size and time limits); you approve it once. A plan inside it is approved automatically and the run

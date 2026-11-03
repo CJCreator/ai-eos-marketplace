@@ -25,7 +25,7 @@ export async function run({ root, args, flags, out }) {
       `Reset: ${result.reset.join(', ')}`,
       result.worktree
         ? `Worktree ${result.worktree.name}: live workspace restored to base ${String(result.worktree.base).slice(0, 12)}. Commit, merge ${result.worktree.branch}, then \`aieos worktree remove ${result.worktree.name}\` from the main checkout.`
-        : `New workflow ${result.new_workflow_id} is DRAFT. Next: /ai-eos:analyze <request>.`,
+        : `New workflow ${result.new_workflow_id} is DRAFT. Next: /ai-eos:go <request>.`,
     ].join('\n'),
     { ok: true, ...result },
   );

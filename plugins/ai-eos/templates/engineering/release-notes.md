@@ -1,7 +1,7 @@
 # Release notes
 
 > Maintained by AI-EOS (`/ai-eos:release`, release-engineer). Deployment happens **only** after a human types
-> `/ai-eos:release approve`, and every deploy command still raises a permission prompt.
+> `/ai-eos:decide approve release`, and every deploy command still raises a permission prompt.
 > Approval is bound to this file's content: editing it afterwards invalidates the approval.
 
 ## Readiness

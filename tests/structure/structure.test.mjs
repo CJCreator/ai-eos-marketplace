@@ -157,13 +157,13 @@ test('skills: 12 procedures with all required sections, 6 internal stages, 5 hum
   }
 });
 
-test('prompt hook: /ai-eos:decide and the retired typed verbs (which only print the replacement) reach UserPromptExpansion, nothing else', () => {
+test('prompt hook: /ai-eos:decide, /ai-eos:setup (only with --approve-envelope) and the retired typed verbs (which only print the replacement) reach UserPromptExpansion, nothing else', () => {
   const hooks = JSON.parse(readText(PLUGIN, 'hooks', 'hooks.json'));
   const entries = hooks.hooks.UserPromptExpansion;
   assert.equal(entries.length, 1);
   const matcher = new RegExp(entries[0].matcher);
-  for (const cmd of ['decide', 'plan', 'release', 'verify', 'review']) assert.ok(matcher.test(`ai-eos:${cmd}`), `matcher covers ai-eos:${cmd}`);
-  for (const cmd of ['go', 'setup', 'status', 'analyze', 'run', 'ship', 'decided']) assert.ok(!matcher.test(`ai-eos:${cmd}`), `matcher leaves ai-eos:${cmd} alone`);
+  for (const cmd of ['decide', 'setup', 'plan', 'release', 'verify', 'review']) assert.ok(matcher.test(`ai-eos:${cmd}`), `matcher covers ai-eos:${cmd}`);
+  for (const cmd of ['go', 'status', 'analyze', 'run', 'ship', 'decided']) assert.ok(!matcher.test(`ai-eos:${cmd}`), `matcher leaves ai-eos:${cmd} alone`);
 });
 
 test('templates: engineering artifacts carry the spec-required fields', () => {

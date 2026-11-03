@@ -34,7 +34,7 @@ export const DEFAULTS = Object.freeze({
   time_budget_minutes: null,
   // A running task past overdue_factor × its estimate is OVERDUE (`lock list`, `tasks ready`, status).
   overdue_factor: 2,
-  // /ai-eos:ship commits the result when true.
+  // /ai-eos:go commits the result when true.
   commit_on_ship: false,
   // Hooks auto-allow tool calls the guards have no objection to; deletions and changes outside
   // the approved plan still ask, and deny rules always apply. Set false for prompts as usual.

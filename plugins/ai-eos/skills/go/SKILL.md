@@ -39,9 +39,11 @@ those procedures applies. Where a procedure says "next step: …", come back her
 
 1. Read `CLAUDE.md` if present. `AIEOS state get`.
    **Crash recovery, on every `/ai-eos:go` (bare or with a request), before anything else:** `AIEOS resume --json` →
-   `{ orphans: [{task_id, agent_id, reason}], reservations: [ids], actions: [...], applied: false }`. If `orphans` or
-   `reservations` lists anything, a previous session ended with agents still holding them: `AIEOS resume --apply`
-   (releases the orphaned locks and reservations and returns their tasks to `READY`) and say so in one line
+   `{ orphans: [{task_id, agent_id, reason}], reservations: [ids], actions: [...], applied: false }`. If `actions` has
+   ANY entry (`actions.length > 0`: orphaned locks, reservations, or IN_PROGRESS tasks without a lock,
+   `tasks_in_progress_unlocked`, which a crash leaves behind and which nothing else re-dispatches), a previous
+   session ended mid-flight: `AIEOS resume --apply` (releases the orphaned locks and reservations and returns
+   their tasks to `READY`) and say so in one line
    ("Recovered from an interrupted session: released <tasks/IDs>, back to READY"). Then continue; the tasks are
    re-dispatched by the normal loop (section 5), never by hand here. Nothing listed (or no workspace yet) → nothing to say.
 2. **No workspace** (the command says so), or no survey in `engineering/repo-analysis.md`: run setup first. Read
@@ -147,7 +149,9 @@ reviews incrementally, verifies, recovers and runs the completion gate. Under a 
    `/ai-eos:decide D-004 allow` — then `/ai-eos:go` resumes. For a permission item (kind `permission`, a parked
    guard ask) give both lines: `/ai-eos:decide D-004 allow` (this call only) and
    `/ai-eos:decide D-004 allow-similar` (the same kind of call for the rest of this feature). For a `budget` item:
-   `/ai-eos:decide D-NNN raise <usd>` or `/ai-eos:decide D-NNN stop`. When `notify` is configured, the developer may
+   `/ai-eos:decide D-NNN raise <usd>` or `/ai-eos:decide D-NNN stop`. When the parked items are permission or
+   question items, also give the one-line `/ai-eos:decide recommended`, which answers every open permission,
+   question and recovery item with its recommended option (never plan, budget or unblock items: say so). When `notify` is configured, the developer may
    answer from another session with the item's reply code (`/ai-eos:decide D-004 allow 7F2K`); never show or guess a
    code. Without a valid policy, also the plan line
    (`/ai-eos:decide approve plan`) and `/ai-eos:decide approve autopilot` for unattended runs next time.

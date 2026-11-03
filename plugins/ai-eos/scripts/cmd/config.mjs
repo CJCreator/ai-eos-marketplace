@@ -7,6 +7,7 @@ import { agentModels, BY_COMPLEXITY, reviewModels } from '../lib/models.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { pluginRoot } from '../lib/paths.mjs';
+import { installSettingsStatus } from '../lib/settings-check.mjs';
 import { buildPromptsReport } from '../lib/timing.mjs';
 
 export async function run({ root, args, flags = {}, out }) {
@@ -63,6 +64,17 @@ export async function run({ root, args, flags = {}, out }) {
     // Merge the template's permissions into the project's Claude Code settings. Existing rules and
     // settings are kept; rules are only added. Run by the developer (the guard asks to confirm it).
     const local = flags.local === true || flags.local === 'true' || args.includes('--local');
+    if (flags.check) {
+      // Read-only: are the template's rules already in the settings file this command would write?
+      const st = installSettingsStatus(root, { local });
+      out.print(
+        st.installed
+          ? `AI-EOS permissions are installed in ${st.file}.`
+          : `AI-EOS permissions are not installed in ${st.file}${st.exists ? '' : ' (file missing)'}: ${st.missing.length} rule(s) missing. Run \`aieos config install-settings\`.`,
+        { installed: st.installed, file: st.file, missing: st.missing },
+      );
+      return 0;
+    }
     const file = path.join(root, '.claude', local ? 'settings.local.json' : 'settings.json');
     const template = JSON.parse(fs.readFileSync(path.join(pluginRoot(), 'templates', 'claude-settings.project.json'), 'utf8'));
     let current = {};
@@ -110,7 +122,7 @@ export async function run({ root, args, flags = {}, out }) {
     out.print(lines.join(' '), { ok: true, file, added, user_file: userFile, ...(suggestedAdded ? { suggested_added: suggestedAdded } : {}) });
     return 0;
   }
-  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--base <ref>]] | aieos config settings-template | aieos config install-settings [--local] [--auto] [--apply-suggested]');
+  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--base <ref>]] | aieos config settings-template | aieos config install-settings [--check] [--local] [--auto] [--apply-suggested]');
 }
 
 /**

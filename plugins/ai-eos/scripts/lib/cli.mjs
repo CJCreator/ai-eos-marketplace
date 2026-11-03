@@ -6,7 +6,13 @@ const BOOLEAN_FLAGS = new Set([
   'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested', 'apply', 'all-features',
 ]);
 
+// Flags that are boolean only for one command (elsewhere they take a value: `recovery open --check CHK`,
+// `guard explain --write <path>`).
+const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['write']) };
+
 export function parseArgs(argv) {
+  const command = argv.find((a) => Object.hasOwn(COMMAND_BOOLEAN_FLAGS, a));
+  const scoped = command ? COMMAND_BOOLEAN_FLAGS[command] : new Set();
   const positional = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
@@ -24,7 +30,7 @@ export function parseArgs(argv) {
     const eq = body.indexOf('=');
     if (eq !== -1) {
       flags[body.slice(0, eq)] = body.slice(eq + 1);
-    } else if (BOOLEAN_FLAGS.has(body)) {
+    } else if (BOOLEAN_FLAGS.has(body) || scoped.has(body)) {
       flags[body] = true;
     } else if (i + 1 < argv.length) {
       flags[body] = argv[++i];
@@ -67,14 +73,15 @@ const COMMANDS = {
   inbox: '../cmd/inbox.mjs',
   autopilot: '../cmd/autopilot.mjs',
   resume: '../cmd/resume.mjs',
+  notify: '../cmd/notify.mjs',
 };
 
-const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard', 'worktree']);
+const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard', 'worktree', 'notify']);
 
 export const HELP = `aieos <command> [args] [--root <dir>] [--json]
 
 Workspace   init · state get | state set <STATE> --reason <text> · archive [--force --reason <text>]
-            config validate | config models [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto]
+            config validate | config models [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto] | config install-settings --check [--json] (read-only: are the permissions installed?)
 Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
             events list [--last N] [--type t1,t2] [--since SEQ] · events tail (last 20)
             analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers)
@@ -94,6 +101,7 @@ Release     release prepare --version <v> · release status · release mark-depl
 Context     checkpoint · completion-report
 Autopilot   autopilot propose [--json] · autopilot status · inbox [list] [--all] [--json] (decisions waiting for the developer)
             inbox park --kind question --category security|data_loss|scope_conflict --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2]
+Notify      notify detect [--write] [--json] (find desktop/webhook channels; --write adds them to notify.channels) · notify test [--json] (send one test notification)
 Features    worktree new <name> [--base <ref>] (git worktree on ai-eos/<name> with its own workflow) · worktree list · worktree remove <name> [--force]
 Human-only  typed by the developer in Claude Code (never available to the model or this CLI):
             /ai-eos:decide D-NNN <option> [D-NNN <option> …] · /ai-eos:decide approve autopilot|plan|release
@@ -125,7 +133,7 @@ export async function main(argv) {
   }
   const root = resolveProjectRoot({ explicit: flags.root });
   if (!NO_WORKSPACE_NEEDED.has(command) && !hasWorkspace(root)) {
-    process.stderr.write(`No AI-EOS workspace at ${root}. Run \`aieos init\` (or /ai-eos:analyze) first.\n`);
+    process.stderr.write(`No AI-EOS workspace at ${root}. Run \`aieos init\` (or /ai-eos:setup) first.\n`);
     return 1;
   }
   try {

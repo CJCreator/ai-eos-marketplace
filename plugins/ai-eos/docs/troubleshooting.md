@@ -4,6 +4,7 @@
 |---|---|---|
 | Every Bash/Write/Read is blocked: `node: command not found` or `AI-EOS … hook error` | Guards fail closed when Node is missing or a guard crashes | Install Node.js 18+ and make sure it is on the `PATH` **Claude Code** sees. On macOS a GUI/IDE launch with nvm/fnm/volta often lacks it: start Claude Code from a shell, or install Node system-wide. Restart. Report crashes with the error text |
 | `/ai-eos:*` commands missing | Plugin not installed/enabled, or session not restarted | `claude plugin list`; `claude plugin enable ai-eos@ai-eos-marketplace`; restart |
+| "ref not found" / the plugin cannot be fetched for a `v…` pin in `.claude/settings.json` | The release tag was never pushed (before 1.9.1 tags were created by hand) | Run Actions → release-tags → Run workflow (`backfill` = true for older versions), or set `"ref": "main"` until the tag exists. The workflow needs workflow write permission (Settings → Actions → General); this is an assumption that could not be verified, so if the run fails with a permission error, enable it or push the tag by hand |
 | "Plugin not found in marketplace" | Stale marketplace clone | `claude plugin marketplace update ai-eos-marketplace` |
 | Marketplace add fails for a private repo | No non-interactive git credentials | Configure your credential helper (`gh auth login`, Keychain, `git-credential-store`) or SSH key |
 | "No AI-EOS workspace" | Project not initialized | `/ai-eos:setup` (runs `aieos init`); `/ai-eos:go` runs setup first when needed |
@@ -80,3 +81,6 @@ claude --debug --plugin-dir ./plugins/ai-eos   # hook execution details
 ```
 
 The CLI path appears in the AI-EOS context at session start (`aieos CLI: node "…/scripts/aieos.mjs"`).
+| `/ai-eos:status` warns: autopilot is approved but no notification channel is configured | `notify` is absent, so a parked decision waits silently outside the terminal | `aieos notify detect --write` (a desktop notifier, or an `AIEOS_NOTIFY_WEBHOOK` environment variable via `url_env`), then `aieos notify test` to send a test notification; `/ai-eos:setup` does this for you |
+| `/ai-eos:setup` still asks one permission | The permission allow list is installed once, through one governance prompt | Approve it; `aieos config install-settings --check` shows (read-only) whether it is already installed. Later sessions do not ask again |
+| macOS CI jobs are red or cancelled | Hosted macOS runners are sometimes unavailable | Advisory since 1.9.1: Linux and Windows gate, macOS cannot fail the run |

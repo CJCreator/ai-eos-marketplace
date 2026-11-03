@@ -228,6 +228,61 @@ export function notifyEvent(root, event, { key, title, text, config = null }) {
   return send(root, { event, key, title, text, config }).status;
 }
 
+// ---------------------------------------------------------------- detection (1.9.1)
+
+export const WEBHOOK_ENV = 'AIEOS_NOTIFY_WEBHOOK';
+
+/** Is `cmd` an executable on PATH? (The only part of detection that touches the file system.) */
+export function whichOnPath(cmd, env = process.env, platform = process.platform) {
+  const sep = platform === 'win32' ? ';' : ':';
+  const exts = platform === 'win32' ? ['', ...String(env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)] : [''];
+  for (const dir of String(env.PATH || env.Path || '').split(sep).filter(Boolean)) {
+    for (const ext of exts) {
+      try {
+        if (fs.statSync(path.join(dir, cmd + ext)).isFile()) return true;
+      } catch { /* not here */ }
+    }
+  }
+  return false;
+}
+
+/**
+ * Channels this machine can use without any configuration: pure apart from the injectable `which(cmd)`.
+ * Returns { channels: [{type:'desktop'} | {type:'webhook', url_env}], notes: [string] }.
+ * - desktop: notify-send (linux, with a desktop session in env), osascript (darwin), powershell (win32).
+ * - webhook: the AIEOS_NOTIFY_WEBHOOK variable holds an https URL (or http to localhost); the URL itself is
+ *   never returned, only the variable's name.
+ */
+export function detectChannels(env = process.env, platform = process.platform, which = (c) => whichOnPath(c, env, platform)) {
+  const channels = [];
+  const notes = [];
+  const tool = { linux: 'notify-send', darwin: 'osascript', win32: 'powershell' }[platform];
+  if (!tool) notes.push(`no desktop notifier for platform ${platform}`);
+  else if (!which(tool)) notes.push(`desktop: ${tool} not found`);
+  else if (platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY && !env.DBUS_SESSION_BUS_ADDRESS) notes.push('desktop: no desktop session in this environment');
+  else channels.push({ type: 'desktop' });
+  if (env[WEBHOOK_ENV]) {
+    const { url, error } = webhookUrl({ url_env: WEBHOOK_ENV }, env);
+    if (url) channels.push({ type: 'webhook', url_env: WEBHOOK_ENV });
+    else notes.push(`webhook: ${error}`);
+  } else {
+    notes.push(`webhook: ${WEBHOOK_ENV} is not set`);
+  }
+  return { channels, notes };
+}
+
+/** Channels of `detected` not already present in `existing` (same type and, for webhooks, same url_env). */
+export function newChannels(existing, detected) {
+  const have = Array.isArray(existing) ? existing : [];
+  return detected.filter((d) => !have.some((c) => c && c.type === d.type && (d.type !== 'webhook' || c.url_env === d.url_env)));
+}
+
+/** One test notification through `channels`, delivered in this process; returns the per-channel results. */
+export async function sendTest(root, channels) {
+  const payload = buildPayload(root, { event: 'decision', title: 'AI-EOS test notification', text: 'This is a test from `aieos notify test`. If you can read it, this channel works.' });
+  return deliver({ root, key: `test:${Date.now()}`, payload, channels });
+}
+
 // ---------------------------------------------------------------- delivery (the detached process)
 
 /** Does a command string need a shell (pipes, redirections, quoting, variables, globs)? */

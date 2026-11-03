@@ -8,7 +8,7 @@
 | 2 | Read the envelope summary, then type `/ai-eos:decide approve autopilot` (once) | Hook records the policy approval bound to the hash of the `autopilot` block |
 | 3 | `/ai-eos:go FEATURE_REQUEST.md` | Analyses the request (`--no-questions`: defaults recorded, blocking questions parked), plans it (a larger plan through parallel task planners and `aieos plan merge`), `plan check --submit` approves it automatically inside the envelope, then runs the tasks in parallel (critical path first, each verified as it reports), reviews in the background, verifies every mandatory check, recovers failures, passes the gate → `COMPLETED`, and commits (never pushes) |
 | 4 | Read the final report; answer anything parked with `/ai-eos:decide D-NNN <option>`, then `/ai-eos:go` | The answer releases the parked work; a bare `/ai-eos:go` resumes where the workflow is |
-| 5 | `/ai-eos:release 1.9.0` | Release notes, checklist, rollback plan; release → `AWAITING_APPROVAL` |
+| 5 | `/ai-eos:release 1.9.1` | Release notes, checklist, rollback plan; release → `AWAITING_APPROVAL` |
 | 6 | Read `release-notes.md`, then type `/ai-eos:decide approve release` | Hook records the release approval (autopilot never does) |
 | 7 | `/ai-eos:release deploy` | Runs the configured deploy command, which still asks you to confirm |
 
@@ -66,6 +66,7 @@ Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal e
 
 | Area | Commands |
 |---|---|
+| Added in 1.9.1 | `notify detect [--write] [--json]` (find a desktop notifier or an `AIEOS_NOTIFY_WEBHOOK` environment variable and, with `--write`, record it in `notify.channels`) · `notify test` (send a test notification through every channel) · `config install-settings --check` (read-only: is the permission allow list installed?) · `/ai-eos:setup --approve-envelope` and `/ai-eos:decide recommended …` (below) |
 | Added in 1.9 | `inbox --all-features [--json]` (open items of every worktree, `[auth] D-002 …`) · `guard explain` shows the autopilot step (`--json`: `autopilot: { valid, step, category, grant, would_park }`) · `tasks dispatch` refuses at `budget_usd` (`budget reached`) · `lock release <T> --reason speculative` · `report timing` shows speculative time saved and lost |
 | Added in 1.8 | `autopilot evaluate [--json]` (is the current plan inside the envelope, and why not) · `autopilot replan <TASK> --reason <text>` (spend one `auto_replan` of that task, or park it) · `autopilot propose [--json]` (derive the envelope from the analysis into `ai-eos.config.json → autopilot`; shows the diff) · `autopilot status [--json]` (valid, invalid with the reason, or absent) · `inbox [--json]` (open and answered decisions) · `plan check --submit` approves automatically inside a valid envelope or parks `D-NNN` · `report prompts [--json]` (prompts by tool, command and tag, with suggested allow rules) · `config install-settings --auto --apply-suggested` |
 | Added in 1.7 | `check affected [--task T \| --files a,b \| --since-pass] [--json]` · `check run <CHK> --files a,b` (scoped run) · `worktree new <name> [--base <ref>] [--json]` · `worktree list [--json]` · `worktree remove <name> [--force]` · `lock reserve <ID> --agent <type>` (ad-hoc reservation; `claim <ID>` binds it) |
@@ -156,6 +157,8 @@ an unblock. `/ai-eos:go` ends every turn with one report listing the open items 
 | `/ai-eos:decide D-NNN <option> [D-NNN <option> …]` | answers inbox items with one of their `options[]`: `allow`/`deny` (a parked call), `approve`/`reject` (a plan), `reopen`/`leave` (recovery), `unblock`/`leave`, `raise <usd>`/`stop` (a budget item, 1.9), or free text (a question) |
 | `/ai-eos:decide D-NNN <option> <CODE>` | the same answer with the reply code from a notification (1.9), typed in any session attached to the repository |
 | `/ai-eos:decide approve autopilot` | approves the current `autopilot` block |
+| `/ai-eos:decide recommended [permission] [question] [recovery]` | (1.9.1) answers every open item with its recommended option, optionally only the named kinds; never plan, budget or unblock items; items without a recommendation are listed as skipped |
+| `/ai-eos:setup --approve-envelope` | (1.9.1) approves the autopilot envelope in the same turn when it is not wider than anything previously approved (the first setup needs an empty dependency allowlist); otherwise setup stops with `/ai-eos:decide approve autopilot` as before. See [governance](governance.md#approving-the-envelope-in-one-step-191) |
 | `/ai-eos:decide approve plan` | approves the current plan (needed only without a valid policy, or instead of a parked plan item) |
 | `/ai-eos:decide approve release` | approves the prepared release |
 | `/ai-eos:decide accept F-NNN <reason>` | accepts a finding as a known risk |
@@ -188,6 +191,14 @@ rules into your settings, only when you run it.
   never goes in the config file.
 - The engine sends when an inbox item opens and when the workflow reaches BLOCKED or COMPLETED. Sends are
   rate-limited and de-duplicated per item; a failing channel is logged and never blocks the run.
+
+### First contact and notification channels (1.9.1)
+
+With no workspace the session-start hook tells you to run `/ai-eos:setup`. Setup installs the permission allow list
+once (one governance prompt; `aieos config install-settings --check` is read-only) and configures notification
+channels with `aieos notify detect --write`: a desktop notifier, or an `AIEOS_NOTIFY_WEBHOOK` environment variable
+through `url_env`. `aieos notify test` sends a test notification, and `/ai-eos:status` warns when autopilot is
+approved but no channel is configured.
 
 ### Answering remotely
 

@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.9.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.9.1 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -26,6 +26,11 @@ fabricated or bypassed: check verdicts, approvals, task verification, retry limi
 /ai-eos:decide approve autopilot   # once: you approve the envelope
 /ai-eos:go add a /health endpoint  # every feature: analyse → plan → (auto-approve) → run → review → verify → commit
 ```
+
+One-step variant: `/ai-eos:setup --approve-envelope` approves the envelope in the same turn when it is not wider than
+anything approved before (see [governance](docs/governance.md#approving-the-envelope-in-one-step-191)), then
+`/ai-eos:go …`. Since 1.9.1 first contact is guided: with no workspace the session says to run `/ai-eos:setup`, which
+also installs the permission allow list and configures notification channels (`aieos notify detect --write`).
 
 | You type | AI-EOS does |
 |---|---|

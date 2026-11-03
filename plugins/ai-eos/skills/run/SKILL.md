@@ -59,7 +59,7 @@ protocol exactly:
      dispatching: `tasks dispatch` skips tasks blocked by open items. An answered item releases the task; it
      becomes dispatchable again.
 5. **Incremental review.** Once about three tasks are VERIFIED since the last review, dispatch the background
-   reviewers (see below). Each takes one agent slot: while they run, dispatch that many tasks fewer (`--max`).
+   reviewers (see below). Reviewers hold a reservation, which uses no parallel slot (only task locks count against `max_parallel_agents`): keep dispatching tasks at full width while they run.
 6. Loop until every task is `VERIFIED`, explicitly blocked, or waiting on an open inbox item. A lock that `AIEOS lock list` marks `STALE` belongs to an
    agent that ended without a report: `AIEOS lock release --stale`, re-dispatch once, then treat a repeat as blocked.
 7. **Overdue.** A lock marked `OVERDUE` (`AIEOS lock list`; `overdue[]` in `AIEOS tasks ready --json`) has run longer

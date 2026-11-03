@@ -68,7 +68,9 @@ test('engine auto-allow needs a bare node and a read-only pipe', () => {
 test('scripts the guard cannot read: inline, heredoc, bulk writers', () => {
   assert.equal(decide('node -e "require(\'fs\').writeFileSync(\'x\',\'y\')"', { actor: engineer }), 'deny');
   assert.equal(decide('node -e "require(\'fs\').writeFileSync(\'x\',\'y\')"'), 'ask');
-  assert.deepEqual(tags('node -e "require(\'fs\').writeFileSync(\'x\',\'y\')"'), ['script']);
+  // A literal in-project path goes through the write gate (off-plan here: no task owns x); a dynamic path stays a script ask.
+  assert.deepEqual(tags('node -e "require(\'fs\').writeFileSync(\'x\',\'y\')"'), ['off_plan']);
+  assert.deepEqual(tags('node -e "require(\'fs\').writeFileSync(process.argv[1],\'y\')" x'), ['script']);
   assert.equal(decide('node -e "console.log(1)"', { actor: engineer }), 'allow');
   assert.equal(decide('python3 - <<EOF\nopen("x","w").write("1")\nEOF', { actor: engineer }), 'deny');
   assert.equal(decide('python3 - <<EOF\nprint(1)\nEOF', { actor: engineer }), 'allow');

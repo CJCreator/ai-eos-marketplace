@@ -35,6 +35,8 @@ export const MODEL_DEFAULTS = Object.freeze({
   enabled: true,
   agents: {},
   by_complexity: { ...BY_COMPLEXITY },
+  // Most agents running at once per model family; null = no limit of its own (max_parallel_agents still caps the total).
+  max_concurrent: { opus: 8, sonnet: 8, haiku: null },
   sensitive_min: 'opus',
   escalate_on_recovery: true,
   // Reviews of small diffs that touch no sensitive (P2) file run on review_small_model (0 disables).
@@ -133,4 +135,13 @@ export function reviewModels(config, diff) {
     }
     return [agent, { model: m.review_small_model, reason: `small diff (${diff.lines} lines ≤ ${m.review_small_diff_lines}, no sensitive files)` }];
   }));
+}
+
+/** Per-family concurrency limits { opus: 8, sonnet: 8, haiku: Infinity… } from config.models.max_concurrent (null/absent = none). */
+export function modelCaps(config) {
+  if (config?.models?.enabled === false) return {};
+  const raw = { ...MODEL_DEFAULTS.max_concurrent, ...(config?.models?.max_concurrent || {}) };
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) if (Number.isInteger(v) && v >= 1) out[k] = v;
+  return out;
 }

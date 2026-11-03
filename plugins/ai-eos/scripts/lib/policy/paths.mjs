@@ -1,5 +1,6 @@
 // Guard policy, paths: secret/engine/governance/P2 path classification and the Write/Edit/Read decisions.
 // Part of lib/policy.mjs (split in 1.9.0; pure move). Imports nothing from the other policy modules.
+import { spawnSync } from 'node:child_process';
 import { globsMayOverlap, matchAny, matchGlob } from '../glob.mjs';
 import { IMPLEMENTATION_AGENTS, PLUGIN_PREFIX, READ_ONLY_AGENTS } from '../agents.mjs';
 import { toPosix } from '../paths.mjs';
@@ -136,6 +137,62 @@ export function sensitiveKind(rel, extra = []) {
   return null;
 }
 
+// Build outputs and caches: owned by no task (kept in step with ARTIFACT_DIRS in commands.mjs).
+const ARTIFACT_SEGMENTS = new Set([
+  'node_modules', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt', 'target', '__pycache__', '.pytest_cache',
+  '.mypy_cache', '.cache', 'tmp', '.tmp', '.turbo', '.parcel-cache', '.svelte-kit', 'obj', '.gradle', '.dart_tool',
+]);
+
+/** Is a project-relative path a build output / cache / log (dist/, coverage/, node_modules/, *.log)? */
+export function isBuildArtifactPath(rel) {
+  const p = toPosix(String(rel ?? '')).replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!p || p.startsWith('/') || p.split('/').includes('..')) return false;
+  if (/\.log$/i.test(p)) return true;
+  return p.split('/').some((seg) => ARTIFACT_SEGMENTS.has(seg));
+}
+
+/** Is a project path matched by .gitignore? Tracked files are never "ignored" here. ctx.isIgnored overrides (tests). */
+function gitIgnored(ctx) {
+  if (typeof ctx.isIgnored === 'function') return Boolean(ctx.isIgnored(ctx.rel));
+  const abs = toPosix(String(ctx.abs ?? ''));
+  if (!ctx.rel || !abs.endsWith(`/${ctx.rel}`)) return false;
+  const root = abs.slice(0, abs.length - ctx.rel.length - 1);
+  try {
+    const r = spawnSync('git', ['check-ignore', '-q', '--', ctx.rel], { cwd: root, timeout: 3000, windowsHide: true });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+const DEPENDENCY_KEYS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies', 'overrides', 'resolutions'];
+
+/** Does a package.json change (content before -> after) touch a dependency section? Unparseable content counts as touching. */
+export function manifestChangeTouchesDependencies(before, after) {
+  let a;
+  let b;
+  try {
+    a = JSON.parse(before);
+    b = JSON.parse(after);
+  } catch {
+    return true;
+  }
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return true;
+  return DEPENDENCY_KEYS.some((k) => JSON.stringify(a[k] ?? null) !== JSON.stringify(b[k] ?? null));
+}
+
+// The autopilot envelope's path rules, read from the config block (validity is checked later by applyAutopilot).
+function envelopePaths(config) {
+  const ap = config?.autopilot;
+  if (!ap || typeof ap !== 'object' || ap.enabled === false) return null;
+  const allowed = Array.isArray(ap.allowed_paths) ? ap.allowed_paths : [];
+  return allowed.length ? { allowed, forbidden: Array.isArray(ap.forbidden_paths) ? ap.forbidden_paths : [] } : null;
+}
+function inEnvelopePaths(config, rel) {
+  const e = envelopePaths(config);
+  return Boolean(e && matchAny(rel, e.allowed, opts({ anchored: true })) && !(e.forbidden.length && matchAny(rel, e.forbidden, opts({ anchored: true }))));
+}
+
 /** Classify the actor behind a tool call from hook input fields. */
 export function actorOf(agentType, agentId) {
   if (!agentType || !agentId) return { kind: 'main', agentType: null, agentId: null, agent: null };
@@ -226,7 +283,8 @@ export function writeDecision(ctx) {
     return { decision: 'ask', tag: 'off_plan', category: 'off_plan', reason: `${rel} is outside the approved plan's file ownership; confirm this off-plan change.` };
   }
   if (actor.kind === 'main' && ['ANALYZING', 'PLANNING'].includes(state) && !inEngineering && rel !== 'CLAUDE.md') {
-    return { decision: 'ask', tag: 'off_plan', category: 'off_plan', reason: `${rel}: the workflow is ${state} and there is no plan yet; source changes belong to planned tasks. Confirm this change.` };
+    // plan_first: under a valid autopilot policy the write hook turns this into a plain deny (no inbox item).
+    return { decision: 'ask', tag: 'off_plan', category: 'off_plan', plan_first: true, reason: `${rel}: the workflow is ${state} and there is no plan yet; source changes belong to planned tasks. Confirm this change.` };
   }
   return { decision: 'allow', reason: 'within policy and the approved plan (auto_allow)' };
 }
@@ -238,6 +296,29 @@ const GOVERNANCE_KINDS = new Set(['Claude Code configuration', 'AI-EOS governanc
 function p2Tag(kind) {
   if (GOVERNANCE_KINDS.has(kind)) return { tag: 'governance', category: 'governance' };
   return { tag: 'p2', category: `p2:${String(kind).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}` };
+}
+
+// P2 kind of the write target; a package.json change that leaves every dependency section alone
+// (ctx.edit.touchesDependencies === false) has none.
+function p2KindOf(ctx, exempt) {
+  if (exempt) return null;
+  const kind = sensitiveKind(ctx.rel, ctx.config?.guards?.extra_sensitive_paths || []);
+  if (kind === 'dependency manifest/lockfile' && /(^|\/)package\.json$/.test(ctx.rel) && ctx.edit?.touchesDependencies === false) return null;
+  return kind;
+}
+
+// A P2 path an approved task owns and the envelope may judge is reported as an off_plan concern (tag stays p2,
+// p2_kind keeps the fine category), so insideEnvelope allows it only inside allowed_paths and outside forbidden_paths.
+// CI/CD or infrastructure, governance/Claude configuration and lockfiles stay plain P2 asks.
+function p2Ask(ctx, kind, reason) {
+  const { rel } = ctx;
+  const base = { decision: 'ask', ...p2Tag(kind), reason, paths: [rel] };
+  const owned = ctx.ownedFiles || ctx.planFiles;
+  const lockfile = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum|Cargo\.lock|composer\.lock|pubspec\.lock|Gemfile\.lock|Podfile\.lock|gradle\.lockfile)$/.test(rel);
+  if (ctx.planApprovalValid && inPlan(rel, owned) && !GOVERNANCE_KINDS.has(kind) && kind !== 'CI/CD or infrastructure' && !lockfile && inEnvelopePaths(ctx.config, rel)) {
+    return { ...base, category: 'off_plan', p2_kind: base.category };
+  }
+  return base;
 }
 
 function baseWriteDecision(ctx) {
@@ -295,6 +376,17 @@ function baseWriteDecision(ctx) {
       return { decision: 'deny', reason: `This ${actor.agentType} instance has not claimed a task. Run \`node <aieos> claim <TASK>\` first (see your task packet).` };
     }
     if (!matchAny(rel, own.files_owned, opts({ anchored: true }))) {
+      const otherLock = (ctx.locks || []).find((l) => l !== own && matchAny(rel, l.files_owned, opts({ anchored: true })));
+      // Build outputs, caches, logs and gitignored files belong to no task (secret, engine and governance
+      // checks above have already run); a file another task owns never does.
+      if (!otherLock && (isBuildArtifactPath(rel) || gitIgnored(ctx))) return { decision: null };
+      // Unowned, unlocked and inside the autopilot envelope: an off-plan change the envelope can allow.
+      if (!otherLock && inEnvelopePaths(config, rel)) {
+        return {
+          decision: 'ask', tag: 'off_plan', category: 'off_plan', paths: [rel],
+          reason: `${rel} is outside ${own.task_id}'s file ownership (${own.files_owned.join(', ')}); confirm this off-plan change.`,
+        };
+      }
       return {
         decision: 'deny',
         reason: `${rel} is outside ${own.task_id}'s file ownership (${own.files_owned.join(', ')}). Report the need as a blocker instead of editing it.`,
@@ -302,8 +394,8 @@ function baseWriteDecision(ctx) {
     }
     // The developer already approved this task's ownership of the file in the plan (plan approval
     // is bound to the plan hash), so a P2 file the task owns needs no second confirmation.
-    const kind = exempt ? null : sensitiveKind(rel, guards.extra_sensitive_paths || []);
-    if (kind && !ctx.planApprovalValid) return { decision: 'ask', ...p2Tag(kind), reason: `P2 sensitive change (${kind}) by ${own.task_id}: ${rel}. Requires your approval.` };
+    const kind = p2KindOf(ctx, exempt);
+    if (kind && !ctx.planApprovalValid) return p2Ask(ctx, kind, `P2 sensitive change (${kind}) by ${own.task_id}: ${rel}. Requires your approval.`);
     return { decision: null };
   }
 
@@ -323,10 +415,10 @@ function baseWriteDecision(ctx) {
     }
   }
 
-  const kind = exempt ? null : sensitiveKind(rel, guards.extra_sensitive_paths || []);
+  const kind = p2KindOf(ctx, exempt);
   const plannedP2 = kind !== 'Claude Code configuration' && ctx.planApprovalValid && PLAN_ACTIVE.includes(ctx.workflowState) && inPlan(rel, ctx.planFiles);
   if (kind && !plannedP2 && !(kind === 'Claude Code configuration' && rel === 'CLAUDE.md' && actor.kind === 'main')) {
-    return { decision: 'ask', ...p2Tag(kind), reason: `P2 sensitive change (${kind}): ${rel}. Requires your approval.` };
+    return p2Ask(ctx, kind, `P2 sensitive change (${kind}): ${rel}. Requires your approval.`);
   }
   return { decision: null };
 }

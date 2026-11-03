@@ -13,7 +13,7 @@ export const DEFAULTS = Object.freeze({
   schema_version: 1,
   require_plan_approval: true,
   max_recovery_attempts: 3,
-  max_parallel_agents: 7,
+  max_parallel_agents: 25,
   // "rolling": dispatch any ready task from any wave, critical path first, as soon as a slot frees up.
   // "waves": 1.5.0 behaviour, only tasks of the first wave that has a ready task.
   scheduling: 'rolling',

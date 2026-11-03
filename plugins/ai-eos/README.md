@@ -235,7 +235,7 @@ may never decide: [docs/governance.md](docs/governance.md#autopilot).
 | `autopilot` | absent | The envelope `/ai-eos:setup` proposes (`aieos autopilot propose`): `enabled`, `allowed_paths`, `forbidden_paths`, `p2` (`allow`, `ecosystems`, `dependency_allowlist`), `max_tasks`, `max_estimate_minutes`, `recovery`, `commit`, `questions.ask`, `summary`. Active only after `/ai-eos:decide approve autopilot`; any edit voids the approval. See the [developer guide](docs/developer-guide.md#autopilot-18) |
 | `require_plan_approval` | `true` | Plans need an approval before implementation: automatic inside an approved envelope, otherwise `/ai-eos:decide approve plan` |
 | `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
-| `max_parallel_agents` | `7` | Agents dispatched at once (max 10), background reviewers included |
+| `max_parallel_agents` | `25` | Agents dispatched at once (max 50), background reviewers included. Per model family: `models.max_concurrent` (default opus 8, sonnet 8, haiku the rest) |
 | `scheduling` | `rolling` | `rolling`: dispatch ready tasks from any wave, critical path first. `waves`: one wave at a time (1.5 behaviour). `speculative` (opt-in, 1.9): also start a task whose dependencies are REPORTED but not yet VERIFIED (`⚡`); it is restored and re-queued if one fails |
 | `verification` | `rolling` | `rolling`: verify each task as it reports, while others run. `wave`: verify only when no agent runs (1.5 behaviour) |
 | `parallel_checks` | `auto` | Checks `check run-many` runs at once: `auto` = cpus − 1 within 2–8, or a number (1 = serial); a check with `"serial": true` always runs alone |

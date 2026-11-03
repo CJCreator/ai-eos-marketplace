@@ -80,6 +80,6 @@ and append a **Correction** section with the failing check, the evidence ID, the
 ## Parallelism
 
 `tasks ready` enforces dependencies, ownership overlap with running and already-picked tasks, and
-`max_parallel_agents` minus running locks. Background reviewers hold a reservation, which uses no slot (only task
+`max_parallel_agents` (default 25) minus running locks, and also within `models.max_concurrent` (default opus 8, sonnet 8, haiku the rest): `tasks ready` already applies both, so dispatch exactly what it lists. Background reviewers hold a reservation, which uses no slot (only task
 locks count): dispatch tasks at full width while they run. Launch each dispatchable set together in one message. Never dispatch a task that is not in
 the list, and never edit files a running task owns.

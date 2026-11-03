@@ -60,7 +60,9 @@ describe('AP-1: autopilot propose', () => {
     assert.equal(r.code, 0, r.stderr);
     const ap = r.json.autopilot;
     for (const p of ['src/**', 'test/**', 'public/**']) assert.ok(ap.allowed_paths.includes(p), `allowed ${p}: ${ap.allowed_paths}`);
-    assert.ok(!ap.allowed_paths.some((p) => p.startsWith('engineering') || p.startsWith('.')), ap.allowed_paths.join(','));
+    assert.ok(!ap.allowed_paths.some((p) => p.startsWith('engineering') || (p.startsWith('.') && !['.gitignore', '.editorconfig'].includes(p))), ap.allowed_paths.join(','));
+    for (const p of ['docs/**', '*.md']) assert.ok(ap.allowed_paths.includes(p), `allowed ${p}`);
+    assert.ok(ap.forbidden_paths.includes('CLAUDE.md'));
     for (const p of ['.github/**', 'infra/**', '**/migrations/**', '**/package-lock.json', '**/vendor/**', '**/generated/**', '**/Dockerfile*']) {
       assert.ok(ap.forbidden_paths.includes(p), `forbidden ${p}`);
     }
@@ -331,7 +333,7 @@ describe('AP-3: plan auto-approval', () => {
       tasks: [
         task('BE-001', { files_owned: ['infra/deploy.js'] }),
         task('BE-002', { files_owned: ['package.json'] }),
-        task('BE-003', { files_owned: ['docs/notes.md'] }),
+        task('BE-003', { files_owned: ['notes/x.md'] }),
         task('BE-004', { files_owned: ['src/auth/**'] }),
       ],
     });
@@ -343,7 +345,7 @@ describe('AP-3: plan auto-approval', () => {
     assert.equal(r.code, 0, r.stdout + r.stderr);
     const reasons = r.json.autopilot.reasons.join('\n');
     assert.equal(r.json.autopilot.inside, false);
-    for (const want of ['4 tasks exceed max_tasks 3', 'infra/deploy.js, which overlaps forbidden_paths infra/**', 'ecosystem npm is not in p2.ecosystems', 'docs/notes.md, outside allowed_paths', 'P2 kind "authentication']) {
+    for (const want of ['4 tasks exceed max_tasks 3', 'infra/deploy.js, which overlaps forbidden_paths infra/**', 'ecosystem npm is not in p2.ecosystems', 'notes/x.md, outside allowed_paths', 'P2 kind "authentication']) {
       assert.ok(reasons.includes(want), `missing "${want}" in\n${reasons}`);
     }
     assert.equal(state(dir).state, 'AWAITING_APPROVAL');

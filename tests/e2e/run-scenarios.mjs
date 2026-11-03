@@ -313,8 +313,11 @@ scenario('Q', 'Autopilot: setup, one typed approval, then /ai-eos:go runs a feat
   check('no decisions left waiting in the inbox', open.length === 0, JSON.stringify(open.map((i) => [i.id, i.kind, i.summary])).slice(0, 400));
   const state = readJson(dir, 'engineering/.ai-eos/state.json', {});
   check('workflow COMPLETED through the gate', state.state === 'COMPLETED', state.state);
-  const guardPrompts = readText(dir, 'engineering/.ai-eos/prompts.jsonl').split('\n').filter(Boolean).length;
-  check('no guard asks or parks recorded', guardPrompts === 0, `${guardPrompts} prompt line(s)`);
+  // Setup's one documented governance ask (config install-settings --auto: it edits permission rules and auto mode)
+  // is expected and attended; every other ask or park counts.
+  const promptLines = readText(dir, 'engineering/.ai-eos/prompts.jsonl').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return { command: l }; } });
+  const guardPrompts = promptLines.filter((p) => !(p.tag === 'governance' && /config\s+install-settings\s+--auto/.test(String(p.command)))).length;
+  check('no guard asks or parks recorded (setup\'s one install-settings ask excepted)', guardPrompts === 0, `${guardPrompts} prompt line(s)`);
   const test = spawnSync('npm', ['test'], { cwd: dir, encoding: 'utf8', shell: process.platform === 'win32' });
   check('the project test suite passes independently of the engine', test.status === 0, (test.stdout + test.stderr).slice(-300));
   check('a health endpoint was implemented', /\/api\/health/.test(readText(dir, 'src/server/app.js')), 'no /api/health in src/server/app.js');

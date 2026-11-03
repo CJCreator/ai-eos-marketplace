@@ -1,10 +1,30 @@
 // PreToolUse(Write|Edit|NotebookEdit): protected files, plan-approval gate, task file
 // ownership, read-only agent confinement, P2 sensitive paths, plan-definition and off-plan rules.
 // Paths are canonicalized first. The decision logic is shared with `aieos guard explain --write`.
+import fs from 'node:fs';
+import { autopilotStatus } from '../../scripts/lib/autopilot.mjs';
 import { applyAutopilot, guardContext, logGuardPrompt } from '../../scripts/lib/guardctx.mjs';
 import { absFromInput, hookRoot, preToolDecision, runHook } from '../../scripts/lib/hookio.mjs';
 import { relToRoot } from '../../scripts/lib/paths.mjs';
-import { actorOf } from '../../scripts/lib/policy.mjs';
+import { actorOf, writeDecision } from '../../scripts/lib/policy.mjs';
+import { manifestChangeTouchesDependencies } from '../../scripts/lib/policy/paths.mjs';
+
+/** For a package.json Edit/Write: does the change touch a dependency section? null when unknown (not a manifest change). */
+function manifestTouchesDependencies(input, ti, abs, rel) {
+  if (!rel || !/(^|\/)package\.json$/.test(rel)) return null;
+  try {
+    const before = fs.readFileSync(abs, 'utf8');
+    let after;
+    if (input.tool_name === 'Edit' && typeof ti.old_string === 'string' && typeof ti.new_string === 'string') {
+      if (!before.includes(ti.old_string)) return null;
+      after = ti.replace_all ? before.split(ti.old_string).join(ti.new_string) : before.replace(ti.old_string, () => ti.new_string);
+    } else if (input.tool_name === 'Write' && typeof ti.content === 'string') after = ti.content;
+    else return null;
+    return manifestChangeTouchesDependencies(before, after);
+  } catch {
+    return null;
+  }
+}
 
 runHook('guard-write', async (input) => {
   const ti = input.tool_input || {};
@@ -15,7 +35,22 @@ runHook('guard-write', async (input) => {
   const rel = unc ? null : relToRoot(abs, root);
   const actor = actorOf(input.agent_type, input.agent_id);
   const context = guardContext(root, { actor, toolName: input.tool_name });
-  const checked = context.writeCheck(rel, abs, unc);
+  let checked = context.writeCheck(rel, abs, unc);
+  // A package.json change that leaves the dependency sections alone is no P2 dependency change: decide again with that fact.
+  if (checked?.decision === 'ask' && checked.tag === 'p2' && !unc && manifestTouchesDependencies(input, ti, abs, rel) === false) {
+    const planFiles = context.planActive ? (context.tasks || []).flatMap((x) => x.files_owned || []) : [];
+    checked = writeDecision({
+      rel, abs, actor, hasWorkspace: context.ws, config: context.config, workflowState: context.workflowState,
+      planApprovalValid: context.planCovered, locks: context.locks, reservations: context.reservations, planFiles, ownedFiles: (context.tasks || []).flatMap((x) => x.files_owned || []),
+      autoAllow: context.autoAllow, unc, edit: { touchesDependencies: false },
+    });
+  }
+  // Plan first: under a valid autopilot policy a source edit before any plan is a plain deny, never parked.
+  if (checked?.decision === 'ask' && checked.plan_first) {
+    let valid = false;
+    try { valid = Boolean(autopilotStatus(root)?.valid); } catch { /* policy unreadable: keep the ask */ }
+    if (valid) checked = { decision: 'deny', reason: `${rel ?? abs}: plan first. The workflow has no approved plan yet, so source edits are paused; finish analysis and planning (tasks own the files), then implement.`, autopilot: 'plan_first' };
+  }
   // Autopilot (valid approved policy only): allow inside the envelope, keep never-list asks, park the rest.
   const target = rel ?? abs;
   const d = applyAutopilot(root, checked, { context, actor, toolName: input.tool_name || 'Write', key: `write:${target}`, subject: target, rel });

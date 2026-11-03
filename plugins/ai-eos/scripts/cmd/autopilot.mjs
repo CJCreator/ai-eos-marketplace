@@ -1,6 +1,6 @@
 // `aieos autopilot propose|status|evaluate|replan`. There is deliberately no `approve`: the envelope is
 // approved only by the developer typing /ai-eos:decide approve autopilot (UserPromptExpansion hook).
-import { autopilotStatus, autoReplanAllowed, DECIDE_LINE, evaluatePlan, proposeAutopilot } from '../lib/autopilot.mjs';
+import { autopilotStatus, autoReplanAllowed, DECIDE_LINE, evaluatePlan, maybeApproveByIntent, proposeAutopilot } from '../lib/autopilot.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { planEstimate, taskMinutes } from '../lib/estimate.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
@@ -53,13 +53,14 @@ export async function run({ root, args, flags, out }) {
     if (errors.length) throw new RuleError(`ai-eos.config.json is invalid; fix it before proposing the envelope`, errors);
     const dryRun = Boolean(flags['dry-run']);
     const r = proposeAutopilot(root, { config, dryRun });
+    const byIntent = dryRun ? null : maybeApproveByIntent(root, { previous: r.previous, block: r.block, config });
     const head = dryRun
       ? (!r.previous ? 'Dry run: would propose a new autopilot envelope (nothing written)'
         : r.hash_changed ? 'Dry run: the autopilot envelope would change (nothing written)' : 'Dry run: the autopilot envelope would stay unchanged (nothing written)')
       : (!r.previous ? 'Proposed the autopilot envelope in engineering/ai-eos.config.json → autopilot'
         : r.hash_changed ? 'Updated the autopilot envelope (changes below)' : 'The autopilot envelope is unchanged');
     const lines = [];
-    if (r.approval_voided) {
+    if (r.approval_voided && !byIntent?.approved_by_intent) {
       // Prominent: the developer must see that their earlier approval stops counting.
       lines.push(
         '!'.repeat(72),
@@ -72,16 +73,20 @@ export async function run({ root, args, flags, out }) {
       );
     }
     lines.push(head);
-    if (r.changed.length && r.previous && !r.approval_voided) lines.push('', 'Changes:', ...r.changed.map((d) => `  ${d}`));
+    if (r.changed.length && r.previous && !(r.approval_voided && !byIntent?.approved_by_intent)) lines.push('', 'Changes:', ...r.changed.map((d) => `  ${d}`));
     lines.push('', 'Summary:', ...r.block.summary.map((l) => `  - ${l}`));
     const s = autopilotStatus(root);
     // After a dry run the status is still the pre-change one; report what it would become.
     const validAfter = dryRun ? s.valid && !r.hash_changed : s.valid;
+    if (byIntent?.approved_by_intent) lines.push('', `Approved by your typed --approve-envelope: ${byIntent.approval.id} (source UserPromptExpansion)`);
+    else if (byIntent) lines.push('', `--approve-envelope did not approve the envelope: ${byIntent.intent_refused}.`);
     if (!validAfter) lines.push('', `Review the autopilot envelope in engineering/ai-eos.config.json (summary above). To approve it, type ${DECIDE_LINE}`);
     out.print(lines.join('\n'), {
       ok: true, dry_run: r.dry_run, written: r.written, hash_changed: r.hash_changed, changed: r.changed,
       approval_voided: r.approval_voided, voided_approval: r.voided_approval,
-      autopilot: r.block, hash: r.hash, facts: r.facts, status: publicStatus(s), next: validAfter ? null : DECIDE_LINE,
+      autopilot: r.block, hash: r.hash, facts: r.facts, status: publicStatus(s),
+      ...(byIntent ? (byIntent.approved_by_intent ? { approved_by_intent: true, approval: byIntent.approval } : { approved_by_intent: false, intent_refused: byIntent.intent_refused }) : {}),
+      next: validAfter ? null : DECIDE_LINE,
     });
     return 0;
   }

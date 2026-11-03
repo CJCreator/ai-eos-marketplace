@@ -8,12 +8,12 @@
 //
 // This module deliberately does not import policy.mjs (policy.mjs imports NEVER_TAGS from here).
 import path from 'node:path';
-import { activeApproval, addApproval, approvalStatus, recordAttempt } from './approvals.mjs';
-import { AUTOPILOT_UNHASHED, autopilotBlockHash, canonicalJson, rawAutopilot } from './config.mjs';
+import { activeApproval, addApproval, approvalStatus, loadApprovals, recordAttempt } from './approvals.mjs';
+import { AUTOPILOT_UNHASHED, autopilotBlockHash, canonicalJson, loadConfig, rawAutopilot } from './config.mjs';
 import { detect } from './detect.mjs';
 import { matchAny, matchGlob, staticPrefix } from './glob.mjs';
 import { openItem } from './inbox.mjs';
-import { readJson, readText, sha256Text, updateJson } from './io.mjs';
+import { nowIso, readJson, readText, sha256Text, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan, stripGenerated } from './plan.mjs';
 import { validateWith } from './schema.mjs';
@@ -471,3 +471,103 @@ export function proposeAutopilot(root, { config, dryRun = false }) {
 }
 
 export const DECIDE_LINE = '/ai-eos:decide approve autopilot';
+
+// ---------------------------------------------------------------- approval by typed intent (1.9.1)
+
+export const INTENT_TTL_MS = 30 * 60 * 1000;
+export const intentPath = (root) => path.join(workspace(root).dot, 'autopilot-intent.json');
+
+/**
+ * Record the developer's intent to approve the envelope that the next `aieos autopilot propose` writes.
+ * Called ONLY by the UserPromptExpansion hook on a typed `/ai-eos:setup --approve-envelope`; no CLI path.
+ */
+export function recordApprovalIntent(root, { sessionId = null, now = Date.now() } = {}) {
+  const intent = {
+    session_id: sessionId, requested_at: new Date(now).toISOString(), expires_at: new Date(now + INTENT_TTL_MS).toISOString(),
+    consumed_at: null, source: 'UserPromptExpansion',
+  };
+  updateJson(intentPath(root), {}, (data) => {
+    for (const k of Object.keys(data)) delete data[k];
+    Object.assign(data, intent);
+  });
+  return intent;
+}
+
+/** The intent when it exists, is unexpired and unconsumed; else null. */
+export function validIntent(root, now = Date.now()) {
+  const i = readJson(intentPath(root), null);
+  if (!i || typeof i !== 'object' || i.source !== 'UserPromptExpansion' || i.consumed_at) return null;
+  const exp = Date.parse(i.expires_at);
+  return Number.isFinite(exp) && exp > now ? i : null;
+}
+
+const asArr = (v) => (Array.isArray(v) ? v : []);
+const gained = (prev, next) => asArr(next).filter((x) => !asArr(prev).includes(x));
+
+/** Why `next` (a hashed envelope) is wider than the approved `prev` snapshot; [] when equal or narrower. */
+export function wideningReasons(prev, next) {
+  const r = [];
+  const p = prev || {};
+  const n = next || {};
+  for (const x of gained(p.allowed_paths, n.allowed_paths)) r.push(`allowed_paths gains ${x}`);
+  for (const x of gained(n.forbidden_paths, p.forbidden_paths)) r.push(`forbidden_paths loses ${x}`);
+  for (const x of gained(p.p2?.allow, n.p2?.allow)) r.push(`p2.allow gains ${x}`);
+  for (const x of gained(p.p2?.ecosystems, n.p2?.ecosystems)) r.push(`p2.ecosystems gains ${x}`);
+  for (const x of gained(p.p2?.dependency_allowlist, n.p2?.dependency_allowlist)) r.push(`p2.dependency_allowlist gains ${x}`);
+  for (const k of ['max_tasks', 'max_estimate_minutes']) {
+    if (Number(n[k]) > Number(p[k])) r.push(`${k} increases (${p[k]} → ${n[k]})`);
+  }
+  const pr = { ...RECOVERY_DEFAULTS, ...(p.recovery || {}) };
+  for (const [k, v] of Object.entries(n.recovery || {})) {
+    if (Number(v) > Number(pr[k] ?? 0)) r.push(`recovery.${k} increases (${pr[k] ?? 0} → ${v})`);
+  }
+  if (p.commit === false && n.commit === true) r.push('commit false → true');
+  for (const x of gained(n.questions?.ask || QUESTION_CATEGORIES, p.questions?.ask || QUESTION_CATEGORIES)) r.push(`questions.ask loses ${x}`);
+  return r;
+}
+
+/** True when `next` is wider than the approved `prev` snapshot (enabled false→true is not widening). */
+export function isWidening(prevSnapshot, next) {
+  return wideningReasons(prevSnapshot, next).length > 0;
+}
+
+/** The last autopilot approval that stored a snapshot (active or superseded), or null. */
+function lastSnapshot(root) {
+  const { approvals } = loadApprovals(root);
+  for (let i = approvals.length - 1; i >= 0; i--) {
+    const a = approvals[i];
+    if (a.type === 'autopilot' && a.snapshot && typeof a.snapshot === 'object') return a.snapshot;
+  }
+  return null;
+}
+
+/**
+ * After `aieos autopilot propose` wrote the block: approve it when the developer typed
+ * `/ai-eos:setup --approve-envelope` (a valid intent) and the block is safe to take as is. The intent is
+ * consumed by this call either way. Returns null without a valid intent, else
+ * { approved_by_intent, approval?, intent_refused? }.
+ */
+export function maybeApproveByIntent(root, { previous = null, block, config = null } = {}) {
+  const intent = validIntent(root);
+  if (!intent) return null;
+  updateJson(intentPath(root), {}, (d) => { d.consumed_at = nowIso(); });
+  const refuse = (reason) => ({ approved_by_intent: false, intent_refused: reason });
+  if (!block) return refuse('no envelope was written');
+  const snapshot = lastSnapshot(root);
+  if (!snapshot) {
+    if ((block.p2?.dependency_allowlist || []).length) return refuse('p2.dependency_allowlist is not empty; review it and approve it yourself');
+    let fresh;
+    try {
+      fresh = deriveEnvelope(root, { config: config || loadConfig(root).config, previous }).block;
+    } catch (err) {
+      return refuse(`could not re-derive the envelope: ${err.message}`);
+    }
+    if (canonicalJson(hashedEnvelope(fresh)) !== canonicalJson(hashedEnvelope(block))) return refuse('the envelope differs from the one derived from the analysis (it was edited)');
+  } else {
+    const reasons = wideningReasons(snapshot, hashedEnvelope(block));
+    if (reasons.length) return refuse(`the envelope is wider than the approved one: ${reasons.slice(0, 5).join('; ')}`);
+  }
+  const result = approveAutopilot(root, { source: 'UserPromptExpansion', sessionId: intent.session_id });
+  if (!result.ok) return refuse(result.reason);
+  return { approved_by_intent: true, approval: result.record };
+}

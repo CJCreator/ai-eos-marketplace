@@ -15,7 +15,7 @@
     ],
     "UserPromptExpansion": [
       {
-        "matcher": "^ai-eos:(decide|plan|release|verify|review)$",
+        "matcher": "^ai-eos:(decide|setup|plan|release|verify|review)$",
         "hooks": [
           {
             "type": "command",

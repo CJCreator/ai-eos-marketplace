@@ -1,7 +1,7 @@
 ---
 name: decide
 description: AI-EOS human decisions in one command. Answers an inbox item (`D-NNN <option>`), approves the autopilot envelope, a plan or a release, accepts a finding's risk, reopens a recovery item or unblocks the workflow. The hook records each decision from the developer's typed command; this command only reports the result.
-argument-hint: "D-NNN <option> [CODE] | approve autopilot|plan|release | accept F-NNN <reason> | reopen REC-NNN <reason> | unblock <STATE> <reason>"
+argument-hint: "D-NNN <option> [CODE] | recommended [permission] [question] [recovery] | approve autopilot|plan|release | accept F-NNN <reason> | reopen REC-NNN <reason> | unblock <STATE> <reason>"
 disable-model-invocation: true
 ---
 
@@ -24,6 +24,7 @@ there is no CLI path to one, and writing approval, inbox or recovery records is 
 | `/ai-eos:decide D-NNN <option> <CODE>` | the same answer with the one-time reply code from a notification (`D-003 · reply code 7F2K`), typed in any session attached to the repository (remote and mobile too). A wrong or expired code is refused |
 | `/ai-eos:decide D-NNN raise <usd>` / `stop` | a `budget` item: raise the cap to `<usd>` and dispatch again, or stop the run (running agents have finished) |
 | `/ai-eos:decide D-NNN allow-similar` | offered on a parked call only when the item has a `similar` descriptor; a **feature-scoped grant** (`G-NNN` in `inbox.json → grants[]`) that also allows later calls of the same kind in this workflow, see below |
+| `/ai-eos:decide recommended [permission] [question] [recovery]` | answers every **open** item of those kinds (default: all three) with its `recommended` option, through the same path as `D-NNN <option>` (a permission `allow` is the one-shot grant, a question answer goes to `requirements.md`, a recovery `reopen` reopens). It never answers `plan`, `budget` or `unblock` items, nor one without a recommendation, nor `allow-similar`; it lists each of those as skipped with the exact `/ai-eos:decide D-NNN <option>` line to type. Typed by the developer only, there is no CLI path |
 | `/ai-eos:decide approve autopilot` | the autopilot policy approval, bound to the hash of the `autopilot` block in `engineering/ai-eos.config.json` |
 | `/ai-eos:decide approve plan` | the plan approval, bound to the plan's SHA-256 |
 | `/ai-eos:decide approve release` | the release approval |

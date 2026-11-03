@@ -46,7 +46,8 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   const workflowState = state?.state ?? null;
   const planActive = PLAN_ACTIVE.includes(workflowState);
   const autoAllow = ws && config.auto_allow !== false;
-  const planFiles = planActive ? tasks.flatMap((t) => t.files_owned || []) : [];
+  const ownedFiles = tasks.flatMap((t) => t.files_owned || []);
+  const planFiles = planActive ? ownedFiles : [];
 
   let releaseApproved = false;
   if (ws && state?.release?.status === 'APPROVED') {
@@ -132,7 +133,7 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   };
 
   const writeCheck = (rel, abs = `${root}/${rel}`, unc = false) => writeDecision({
-    rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, reservations, planFiles, autoAllow, unc,
+    rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, reservations, planFiles, ownedFiles, autoAllow, unc,
     sibling: rel === null ? siblingWorktreeOf(root, abs) : null,
   });
 
@@ -351,6 +352,11 @@ export function applyAutopilot(root, result, { context, actor, toolName = 'Bash'
     ? (result.concerns?.length ? result.concerns : (result.tags || ['other']).map((t) => ({ category: t, reason: result.reasons.join(' '), paths: null })))
     : [{ category: result.category || result.tag || 'other', reason: result.reason, paths: rel ? [rel] : null }];
   const never = neverSet();
+  // plan_first (a source change before any plan exists): a plain deny, never parked in the inbox.
+  if (result.plan_first || concerns.some((c) => c.plan_first)) {
+    const why = 'plan first. The workflow has no approved plan yet, so source edits are paused; finish analysis and planning (tasks own the files), then implement.';
+    return isCommand ? { ...result, decision: 'deny', reasons: [why], autopilot: 'plan_first' } : { ...result, decision: 'deny', reason: why, autopilot: 'plan_first' };
+  }
   if (concerns.some((c) => never.has(c.category) || never.has(String(c.category).split(':')[0]))) return { ...result, autopilot: 'never' };
   const reasonText = isCommand ? result.reasons.join(' ') : result.reason;
   const allow = (why) => (isCommand

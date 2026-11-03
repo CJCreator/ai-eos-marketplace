@@ -41,7 +41,7 @@ runHook('guard-write', async (input) => {
     const planFiles = context.planActive ? (context.tasks || []).flatMap((x) => x.files_owned || []) : [];
     checked = writeDecision({
       rel, abs, actor, hasWorkspace: context.ws, config: context.config, workflowState: context.workflowState,
-      planApprovalValid: context.planCovered, locks: context.locks, reservations: context.reservations, planFiles,
+      planApprovalValid: context.planCovered, locks: context.locks, reservations: context.reservations, planFiles, ownedFiles: (context.tasks || []).flatMap((x) => x.files_owned || []),
       autoAllow: context.autoAllow, unc, edit: { touchesDependencies: false },
     });
   }

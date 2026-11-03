@@ -4,6 +4,23 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [Unreleased]
+
+### Changed (guard: fewer parked steps under autopilot)
+
+- Dependency installs of plain registry names in allowed ecosystems are allowed with an empty allowlist (git/url/file,
+  global and sudo installs still park); each is noted in `autopilot-notes.jsonl`.
+- `autopilot propose` also allows `docs/**`, root `*.md` and detected root config; `CLAUDE.md` is forbidden.
+- Implementers may write logs, build output and gitignored paths; unowned in-envelope paths are an `off_plan` allow.
+- Planned manifest, auth and security edits owned by a task are placed by the envelope; `package.json` edits that
+  leave the dependency sections alone are no P2 change. A source edit before any plan is a plain deny (no inbox item).
+- Owned, clean scripts run without a prompt; `--check`, `-c` and `bun test` are no longer treated as script runs;
+  inline writes to literal in-project paths go through the write gate; `git merge|pull --ff-only`, `git stash pop`,
+  scoped `tar`/`unzip`, `pkill node`, loopback `curl` are allowed.
+- Scoped `rm`, `rimraf` and `git restore` on owned paths, `git branch -d` of a merged branch, `grep -r` of a named
+  subdirectory, `.env.example`, `rsync` to local paths and `docker compose config` no longer prompt or park.
+- `git_config`, `git_remote` and `replan` join the never list. Short-flag parsing fixed.
+
 ## [1.9.1] - 2026-11-03
 
 The plugin can be fetched before any command runs (release tags are created by CI), first contact is guided, and

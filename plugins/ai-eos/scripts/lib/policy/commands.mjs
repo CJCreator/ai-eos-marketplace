@@ -703,7 +703,7 @@ export function evaluateCommand(command, ctx = {}) {
       }
       if (relIsArtifact(rel)) continue;
       const d = ctx.writeCheck(rel);
-      if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, `${who} writes ${rel}: ${d.reason}`, d.category || d.tag || 'off_plan', { paths: [rel] });
+      if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, `${who} writes ${rel}: ${d.reason}`, d.category || d.tag || 'off_plan', { paths: [rel], ...(d.plan_first ? { plan_first: true } : {}) });
     }
   };
   const gctx = { ...ctx, extraSecret };
@@ -1179,7 +1179,7 @@ export function evaluateCommand(command, ctx = {}) {
       if (!/^engineering\//i.test(relPath) && relPath.split('/').slice(0, -1).some((seg) => ARTIFACT_DIRS.has(seg))) continue;
       if (ctx.writeCheck) {
         const d = ctx.writeCheck(relPath);
-        if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason, d.category || d.tag || (d.decision === 'ask' ? 'off_plan' : null), { paths: [relPath] });
+        if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason, d.category || d.tag || (d.decision === 'ask' ? 'off_plan' : null), { paths: [relPath], ...(d.plan_first ? { plan_first: true } : {}) });
       }
     }
 
@@ -1292,7 +1292,7 @@ export function evaluateCommand(command, ctx = {}) {
   // `categories`/`concerns` carry the fine-grained category of each ask (see ASK_CATEGORIES), with the
   // paths and packages the autopilot policy needs to place it inside or outside the envelope.
   const tags = [...new Set(atWorst.map((r) => coarseTag(r.tag)))];
-  const concerns = atWorst.map((r) => ({ category: r.tag || 'other', reason: r.reason, paths: r.paths ?? null, ...(r.branches ? { branches: r.branches } : {}), packages: r.packages ?? null, ecosystem: r.ecosystem ?? null, manager: r.manager ?? null }));
+  const concerns = atWorst.map((r) => ({ category: r.tag || 'other', reason: r.reason, paths: r.paths ?? null, ...(r.branches ? { branches: r.branches } : {}), ...(r.plan_first ? { plan_first: true } : {}), packages: r.packages ?? null, ecosystem: r.ecosystem ?? null, manager: r.manager ?? null }));
   const categories = [...new Set(concerns.map((c) => c.category))];
   if (!worst && aieosOnly) return { decision: 'allow', reasons: ['AI-EOS engine command'], claim, aieosOnly, tags: [], categories: [], concerns: [] };
   if (!worst && ctx.autoAllow) {

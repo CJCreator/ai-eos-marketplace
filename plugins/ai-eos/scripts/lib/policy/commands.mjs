@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { matchAny } from '../glob.mjs';
 import { normalizeAbs, toPosix } from '../paths.mjs';
 import { baseName, parseCommand, SHELLS } from '../shell.mjs';
@@ -134,6 +135,10 @@ function destroysRoot(t, cwd, ctx) {
   const r = resolveTarget(clean.replace(/\/?\*$/, '') || '.', cwd, ctx);
   if (r.unknown) return 'unknown';
   return r.rel === '' || r.rel === null || r.outside === true;
+}
+
+function relIsArtifact(rel) {
+  return !/^engineering\//i.test(rel) && rel.split('/').slice(0, -1).some((seg) => ARTIFACT_DIRS.has(seg));
 }
 
 function isArtifactTarget(target) {
@@ -436,12 +441,120 @@ export function shellWriteTargets(command, ctx = {}) {
       cwd = r.unknown || r.rel === null || r.rel === undefined ? null : r.rel;
       continue;
     }
+    // Paths a fast-forward merge/pull or `stash pop` brought in count as touched, so running one of them
+    // as a script is still judged by the modified-script rule.
+    if (head === 'git' && ctx.root) {
+      const { args: gargs } = gitParse(args);
+      const pulled = /^(merge|pull)$/.test(gargs[0] || '') ? ['diff', '--name-only', 'ORIG_HEAD', 'HEAD'] : (gargs[0] === 'stash' && gargs[1] === 'pop' ? ['diff', '--name-only', 'HEAD'] : null);
+      if (pulled) {
+        const g = spawnSync('git', pulled, { cwd: ctx.root, encoding: 'utf8', timeout: GIT_TIMEOUT, windowsHide: true });
+        if (!g.error && g.status === 0) for (const rel of g.stdout.split('\n').map((x) => x.trim()).filter(Boolean)) targets.add(rel);
+      }
+    }
     for (const w of segmentWriteWords(seg, head, args)) {
       const r = resolveTarget(w, cwd, ctx);
       if (!r.unknown && !r.devnull && typeof r.rel === 'string' && r.rel && !/[*?[{]/.test(r.rel)) targets.add(r.rel);
     }
   }
   return [...targets];
+}
+
+// ---- helpers for the autonomy-oriented exemptions (modified scripts, inline writes, bulk writes)
+const NETWORK_TEXT = /\b(fetch\s*\(|XMLHttpRequest|WebSocket|child_process|execSync|spawnSync|execFile|subprocess|os\.system|urllib|requests\.|http\.client|socket\b|axios|node:https?|require\(\s*['"]https?['"]\)|from\s+['"]https?['"]|curl\b|wget\b|ssh\b|Invoke-WebRequest|Invoke-RestMethod|net\.WebClient)/i;
+const DESTRUCTIVE_API_TEXT = /unlink|rmSync|rmdirSync|rmtree|rename|os\.replace|fs\.rm\b|\.rm\(|os\.remove|\bremove\(|Remove-Item|rmdir/i;
+// Calls that write a literal, project-relative path as their first argument.
+const LITERAL_WRITE_RES = [
+  /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|createWriteStream)\(\s*(['"`])([^'"`$\\\n]+)\1/g,
+  /\bopen\(\s*(['"])([^'"\\\n]+)\1\s*,\s*['"][wax+][^'"]*['"]/g,
+  /\bPath\(\s*(['"])([^'"\\\n]+)\1\s*\)\.(?:write_text|write_bytes)\(/g,
+  /\b(?:Set-Content|Out-File|Add-Content)\s+(?:-(?:Path|FilePath)\s+)?(['"])([^'"\\\n$]+)\1/gi,
+];
+const GIT_TIMEOUT = 5000;
+
+/** Literal write targets of an inline script: { literals[], dynamic } (dynamic: some write has no literal path). */
+function literalWrites(text) {
+  const literals = [];
+  let rest = String(text);
+  for (const re of LITERAL_WRITE_RES) {
+    rest = rest.replace(re, (m, _q, p) => {
+      literals.push(p);
+      return ' ';
+    });
+  }
+  // A bare `.write(` writes to a handle opened elsewhere; any open() of a non-literal path is still seen above.
+  return { literals, dynamic: WRITE_API_TEXT.test(rest.replace(/\.write\(/g, ' ')) };
+}
+
+/** Paths git reports as changed in the working tree of root, or null when it cannot tell. */
+function gitDirtyPaths(root) {
+  if (!root) return null;
+  const r = spawnSync('git', ['status', '--porcelain', '-z'], { cwd: root, encoding: 'utf8', timeout: GIT_TIMEOUT, windowsHide: true });
+  if (r.error || r.status !== 0) return null;
+  const parts = r.stdout.split('\0').filter(Boolean);
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const st = parts[i].slice(0, 2);
+    out.push(parts[i].slice(3));
+    if (/[RC]/.test(st)) out.push(parts[++i] || '');
+  }
+  return out.filter(Boolean);
+}
+
+/** Is this project-relative path somewhere an agent's write could never be waved through? */
+function protectedRel(rel, ctx) {
+  return targetTouchesEngine(rel) || isVcsInternal(rel) || isSecretPath(rel, ctx.config?.guards?.extra_secret_paths || [])
+    || matchAny(rel, GOVERNANCE_FILES, opts({ anchored: true }));
+}
+
+/** Does the ownership gate (the Write/Edit decision) let the actor change this file? */
+function writeAllowed(rel, ctx) {
+  if (!ctx.writeCheck || typeof rel !== 'string' || !rel || protectedRel(rel, ctx)) return false;
+  const d = ctx.writeCheck(rel);
+  return !(d?.decision === 'deny' || d?.decision === 'ask');
+}
+
+/**
+ * Can the guard let a script an agent wrote run? It must be a file the actor owns under the approved
+ * plan (the Write/Edit gate allows it) and a cheap content scan must find no writes, network or secrets.
+ */
+function ownedCleanScript(rel, ctx) {
+  if (!ctx.autoAllow || !writeAllowed(rel, ctx)) return false;
+  try {
+    const abs = path.join(ctx.root, rel);
+    const st = fs.statSync(abs);
+    if (!st.isFile() || st.size > 256 * 1024) return false;
+    const text = fs.readFileSync(abs, 'utf8');
+    return !(WRITE_API_TEXT.test(text) || NETWORK_TEXT.test(text) || ENV_ACCESS_TEXT.test(text) || SECRET_FILE_TEXT.test(text) || ENGINE_RECORD_TEXT.test(text));
+  } catch {
+    return false;
+  }
+}
+
+/** tar/unzip extracting into an explicit in-project directory (-C / --directory / -d) that the write gate allows. */
+function extractDestOk(head, args, cwd, ctx) {
+  if (head === 'tar' && args.some((x) => /^(-P|--absolute-names)$/.test(x))) return false;
+  let dest = null;
+  for (let i = 0; i < args.length; i++) {
+    const x = args[i];
+    if ((head === 'tar' && (x === '-C' || x === '--directory' || /^-[a-zA-Z]+C$/.test(x))) || (head === 'unzip' && x === '-d')) dest = args[i + 1];
+    else if (head === 'tar' && /^--directory=/.test(x)) dest = x.slice(12);
+    else if (head === 'unzip' && /^-d.+/.test(x)) dest = x.slice(2);
+  }
+  if (!dest) return false;
+  const r = resolveTarget(dest, cwd, ctx);
+  if (r.unknown || typeof r.rel !== 'string' || !r.rel || /^engineering\//i.test(r.rel) || protectedRel(r.rel, ctx)) return false;
+  return relIsArtifact(`${r.rel}/x`) || writeAllowed(`${r.rel}/x`, ctx);
+}
+
+const LOOPBACK = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/\s]*@)?(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)(?::\d+)?(?:[/?#]|$)/i;
+/** Are all network endpoints named in a curl/nc/telnet command line loopback addresses? */
+function loopbackOnly(head, args) {
+  if (['curl', 'wget'].includes(head)) {
+    const urls = args.filter((x) => /^[a-z][a-z0-9+.-]*:\/\//i.test(x) || /^[\w.-]+\.[a-z]{2,}(:\d+)?(\/|$)/i.test(x) || LOOPBACK.test(x));
+    return urls.length > 0 && urls.every((x) => LOOPBACK.test(x));
+  }
+  const hosts = positional(args).filter((x) => !/^\d+(-\d+)?$/.test(x));
+  return hosts.length > 0 && hosts.every((x) => LOOPBACK.test(x));
 }
 
 /**
@@ -486,6 +599,34 @@ export function evaluateCommand(command, ctx = {}) {
     removalPaths.push(...(rels?.length ? rels : [null]));
   };
   const planned = (kind) => Boolean(ctx.plannedChange && ctx.plannedChange(kind));
+  // An inline/stdin script that writes files: destructive APIs and any non-literal path ask; writes to
+  // literal in-project paths go through the same ownership gate as the Write/Edit tools (off-plan asks
+  // carry the paths, so the autopilot envelope can place them).
+  const inlineWriteAsk = (text, who, category) => {
+    const generic = `${who} writes or deletes files the guard cannot see; confirm it.`;
+    const { literals, dynamic } = literalWrites(text);
+    if (DESTRUCTIVE_API_TEXT.test(text) || dynamic || !literals.length) {
+      push('ask', generic, category);
+      return;
+    }
+    for (const lit of literals) {
+      const r = resolveTarget(lit, cwd, ctx);
+      if (r.unknown || r.devnull || typeof r.rel !== 'string' || !r.rel || protectedRel(r.rel, ctx)) {
+        push('ask', generic, category);
+        return;
+      }
+    }
+    for (const lit of literals) {
+      const rel = resolveTarget(lit, cwd, ctx).rel;
+      if (/^engineering\//i.test(rel) || !(ctx.writeCheck)) {
+        push('ask', generic, category);
+        return;
+      }
+      if (relIsArtifact(rel)) continue;
+      const d = ctx.writeCheck(rel);
+      if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, `${who} writes ${rel}: ${d.reason}`, d.category || d.tag || 'off_plan', { paths: [rel] });
+    }
+  };
   const gctx = { ...ctx, extraSecret };
 
   if (/(^|[\s;&|])([\w:.-]+)\s*\(\)\s*\{\s*\2\s*\|\s*\2\s*&\s*\}\s*;?\s*\2(?![\w])/.test(rawAll)) push('deny', 'Fork bomb pattern.');
@@ -502,7 +643,7 @@ export function evaluateCommand(command, ctx = {}) {
 
   for (const seg of segments) {
     if (seg.depthExceeded) {
-      push('ask', 'Command nesting is too deep to analyze safely; confirm it.', 'nesting');
+      push('ask', 'Command nesting is too deep to analyze safely; split it into simple separate commands (one step per call), or confirm it.', 'nesting');
       aieosOnly = false;
       continue;
     }
@@ -579,7 +720,12 @@ export function evaluateCommand(command, ctx = {}) {
           }
           const inner = evaluateCommand(underlying, { ...ctx, checkCommand: null, actor: { kind: 'main' } });
           if (inner.decision === 'deny' || inner.decision === 'ask') {
-            push(inner.decision, `The check's command is guarded (${checkId || recId}): ${inner.reasons.join(' ')}`, 'check_command');
+            if (inner.decision === 'ask' && inner.concerns?.length) {
+              // Forward the inner concerns' categories and paths so the autopilot can place each one.
+              for (const c of inner.concerns) {
+                push('ask', `The check's command is guarded (${checkId || recId}): ${c.reason}`, c.category || 'check_command', { paths: c.paths ?? undefined, packages: c.packages ?? undefined, ecosystem: c.ecosystem ?? undefined, manager: c.manager ?? undefined });
+              }
+            } else push(inner.decision, `The check's command is guarded (${checkId || recId}): ${inner.reasons.join(' ')}`, 'check_command');
             clean = false;
           }
         }
@@ -633,9 +779,18 @@ export function evaluateCommand(command, ctx = {}) {
         }
         // Scripts fed on stdin: `node < file`.
         for (const r of seg.redirects) if (/^\d*<$/.test(r.op)) scripts.push(r.target);
-        if (!args.includes('--test') && !args.some((x) => /^(-c|-e|-m|-p|--eval|--print|-Command|-EncodedCommand)$/i.test(x))) {
+        // --check / --syntax-check / -c parse without executing; `bun test` / `deno test` run the test runner.
+        // (only before the script name: after it the flag belongs to the script).
+        const firstPos = args.findIndex((x) => !x.startsWith('-'));
+        const checkOnly = args.some((x, i) => /^(--check|--syntax-check)$/.test(x) && (firstPos === -1 || i < firstPos));
+        if (!args.includes('--test') && !checkOnly && !args.some((x) => /^(-c|-e|-m|-p|--eval|--print|-Command|-EncodedCommand)$/i.test(x))) {
           const fileFlag = args.findIndex((x) => /^-File$/i.test(x));
-          scripts.push(fileFlag !== -1 ? args[fileFlag + 1] : positional(args).find((x) => x !== '-' && x !== '--'));
+          let pos = positional(args).filter((x) => x !== '-' && x !== '--');
+          if (['bun', 'deno'].includes(head)) {
+            if (pos[0] === 'test') pos = [];
+            else if (pos[0] === 'run') pos = pos.slice(1);
+          }
+          scripts.push(fileFlag !== -1 ? args[fileFlag + 1] : pos[0]);
         }
       }
       const isValidation = ctx.validationCommands?.has(raw.trim()) || ctx.validationCommands?.has(rawAll.trim());
@@ -652,7 +807,10 @@ export function evaluateCommand(command, ctx = {}) {
         const touched = ctx.touched();
         const hit = touched.has(key) || [...touched].some((t) => t.startsWith(`${key}/`));
         if (hit) {
-          push('ask', `${script} was modified during this workflow; running it executes code the guard cannot inspect. Confirm it (the plan's validation commands and test files run without asking).`, 'modified_script');
+          // A script the actor owns under the approved plan whose content shows no writes, network or
+          // secrets runs without a prompt (the same trust `npm test` gets); anything else asks.
+          if (ownedCleanScript(relScript, ctx)) continue;
+          push('ask', `${script} was modified during this workflow; running it executes code the guard cannot inspect. Confirm it (the plan's validation commands and test files run without asking).`, 'modified_script', { paths: [relScript] });
           break;
         }
       }
@@ -684,7 +842,7 @@ export function evaluateCommand(command, ctx = {}) {
           push('deny', `${actor.agentType} is read-only: scripts that write files are not allowed.`);
         } else if (WRITE_API_TEXT.test(body)) {
           if (actor.kind === 'aieos-impl') push('deny', 'Scripts fed to an interpreter can write anywhere; change files with the Write/Edit tools instead.');
-          else if (ctx.autoAllow) push('ask', `A script fed to ${head} writes or deletes files the guard cannot see; confirm it.`, 'stdin_script');
+          else if (ctx.autoAllow) inlineWriteAsk(body, `A script fed to ${head}`, 'stdin_script');
         }
       } else if (seg.piped) {
         push('ask', `${head} is reading commands from a pipe; confirm what it runs.`, 'pipe_exec');
@@ -695,7 +853,7 @@ export function evaluateCommand(command, ctx = {}) {
     const inline = (['node', 'nodejs', 'deno', 'bun'].includes(head) && args.some((x) => /^(-e|-p|--eval|--print|eval)(=|$)/.test(x))) ||
       (['python', 'python3', 'py', 'pypy'].includes(head) && args.includes('-c')) ||
       (['perl', 'ruby', 'php', 'lua', 'osascript'].includes(head) && args.some((x) => /^-[a-zA-Z]*[erE]$/.test(x))) ||
-      (['powershell', 'pwsh'].includes(head));
+      (['powershell', 'pwsh'].includes(head) && args.some((x) => /^-(c|command)$/i.test(x)));
     if (['powershell', 'pwsh'].includes(head) && args.some((x) => /^-(e|ec|enc|encodedcommand)$/i.test(x))) {
       push('deny', 'Encoded PowerShell commands cannot be inspected.');
     }
@@ -708,21 +866,32 @@ export function evaluateCommand(command, ctx = {}) {
       if (actor.kind === 'aieos-readonly' && WRITE_API_TEXT.test(raw)) push('deny', `${actor.agentType} is read-only: inline scripts that write files are not allowed.`);
       else if (WRITE_API_TEXT.test(raw)) {
         if (actor.kind === 'aieos-impl') push('deny', 'Inline scripts can write anywhere; change files with the Write/Edit tools instead.');
-        else if (ctx.autoAllow) push('ask', 'This inline script writes or deletes files the guard cannot see; confirm it.', 'inline_script');
+        else if (ctx.autoAllow) inlineWriteAsk(raw, 'This inline script', 'inline_script');
       }
     }
 
     // Bulk writers and patch appliers: the files they change cannot be enumerated from the command line.
     {
       const { args: gargs } = gitParse(args);
-      const gitBulk = head === 'git' && (/^(apply|am|cherry-pick|revert|checkout-index|merge|pull)$/.test(gargs[0] || '') || (gargs[0] === 'stash' && /^(pop|apply)$/.test(gargs[1] || '')));
-      const xargsDelete = false;
+      const gitSub = head === 'git' ? (gargs[0] || '') : '';
+      const gitBulk = head === 'git' && (/^(apply|am|cherry-pick|revert|checkout-index|merge|pull)$/.test(gitSub) || (gitSub === 'stash' && /^(pop|apply)$/.test(gargs[1] || '')));
       const bulk = gitBulk || head === 'patch' || (BULK_WRITERS.has(head) && !(head === 'tar' && args.some((x) => /^-?[a-zA-Z]*[ct]/.test(x) && !/x/.test(x))) && !args.includes('--list') && !args.includes('-l'))
         || (head === 'gawk' && args.includes('-i'));
-      if (xargsDelete) {
-        if (actor.kind === 'aieos-impl') push('deny', 'Deleting files through xargs hides the targets from the guard; name them directly.');
-        else push('ask', 'Deleting files fed through xargs; confirm what is removed.', 'removal');
-      } else if (bulk) {
+      let exempt = false;
+      if (bulk && gitBulk && actor.kind === 'main') {
+        // Fast-forward merges/pulls and `stash pop` move already-reviewed commits or the actor's own stash
+        // into the tree: fine when the tree is clean or every local change is inside the envelope.
+        const ffOnly = /^(merge|pull)$/.test(gitSub) && gargs.includes('--ff-only') && !gargs.includes('--no-ff');
+        const pop = gitSub === 'stash' && gargs[1] === 'pop';
+        if (ffOnly || pop) {
+          const dirty = gitDirtyPaths(ctx.root);
+          exempt = dirty !== null && dirty.every((rel) => writeAllowed(rel, ctx));
+        }
+      } else if (bulk && (head === 'tar' || head === 'unzip')) {
+        // Archive extractors into an explicit in-project directory the ownership gate allows.
+        exempt = extractDestOk(head, args, cwd, ctx);
+      }
+      if (bulk && !exempt) {
         if (actor.kind === 'aieos-impl') push('deny', `${head}${gargs[0] ? ` ${gargs[0]}` : ''} writes files the guard cannot enumerate; agents change files with the Write/Edit tools only.`);
         else if (ctx.autoAllow) push('ask', `${head}${gargs[0] ? ` ${gargs[0]}` : ''} writes files the guard cannot enumerate; confirm it.`, 'bulk_write');
       }
@@ -931,7 +1100,7 @@ export function evaluateCommand(command, ctx = {}) {
       if (!/^engineering\//i.test(relPath) && relPath.split('/').slice(0, -1).some((seg) => ARTIFACT_DIRS.has(seg))) continue;
       if (ctx.writeCheck) {
         const d = ctx.writeCheck(relPath);
-        if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason, d.category || d.tag || null, { paths: [relPath] });
+        if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason, d.category || d.tag || (d.decision === 'ask' ? 'off_plan' : null), { paths: [relPath] });
       }
     }
 
@@ -1005,13 +1174,21 @@ export function evaluateCommand(command, ctx = {}) {
         push('ask', `Removing ${head} resources.`, 'container_remove');
       }
       if (['kill', 'pkill', 'killall', 'taskkill', 'stop-process'].includes(head) && (args.includes('-9') || args.includes('/F') || args.includes('-KILL') || head !== 'kill')) {
-        push('ask', 'Force-killing processes.', 'process_kill');
+        // pkill/killall of dev-runtime names (node, python, npm) with a plain signal and no sudo is routine cleanup.
+        const names = positional(args);
+        const harmlessKill = ['pkill', 'killall'].includes(head) && names.length > 0 && !/\bsudo\b/.test(rawAll)
+          && !args.some((x, i) => /^-(9|KILL|SIGKILL)$/i.test(x) || (/^-s$/.test(x) && /^(9|KILL|SIGKILL)$/i.test(args[i + 1] || '')))
+          && names.every((n) => /^(node|nodejs|python[0-9.]*|npm|npx)(\s|$)/.test(n));
+        if (!harmlessKill) push('ask', 'Force-killing processes.', 'process_kill');
       }
       if (['systemctl', 'service', 'launchctl', 'sc'].includes(head) && /\b(stop|disable|restart|delete|unload|remove)\b/.test(args.join(' '))) push('ask', 'Changing system services.', 'system_service');
       if (head === 'crontab' && args.includes('-r')) push('ask', 'Removing the crontab.', 'crontab');
-      if ((head === 'curl' && args.some((x) => /^(-T|--upload-file|-F|--form|--data-binary|-d|--data)$/.test(x)) && args.some((x) => x.startsWith('@') || /=@/.test(x) || /^-T$|^--upload-file$/.test(x))) ||
+      // curl/nc/telnet to a loopback address without -e/-c and without piped or redirected input stay on the machine.
+      const localOnly = (head === 'curl' || (['nc', 'ncat', 'netcat', 'telnet'].includes(head) && !args.some((x) => /^(-e|-c|--exec|--sh-exec|--lua-exec)$/.test(x)) && !seg.piped && !body && !seg.redirects.some((r) => /^\d*<$/.test(r.op))))
+        && loopbackOnly(head, args);
+      if (!localOnly && ((head === 'curl' && args.some((x) => /^(-T|--upload-file|-F|--form|--data-binary|-d|--data)$/.test(x)) && args.some((x) => x.startsWith('@') || /=@/.test(x) || /^-T$|^--upload-file$/.test(x))) ||
         ['scp', 'sftp'].includes(head) || (head === 'rsync' && positional(args).some((x) => /^[^/]*:/.test(x) && !/^[A-Za-z]:/.test(x))) ||
-        ['nc', 'ncat', 'netcat', 'socat'].includes(head)) {
+        ['nc', 'ncat', 'netcat', 'socat'].includes(head))) {
         push('ask', 'Uploads data to a remote host; repository contents must not leave the machine without authorization.', 'network_upload');
       }
       if (head === 'ssh' && positional(args).length > 1) push('ask', 'Running commands on a remote host; confirm it.', 'remote_exec');

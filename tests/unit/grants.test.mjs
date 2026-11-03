@@ -155,7 +155,7 @@ describe('allow-similar end to end (guard → inbox → typed decide → guard)'
     assert.deepEqual(item(dir, id).similar, { category: 'process_kill', scope: { head: 'pkill -f' } });
     decide(dir, `${id} allow-similar`);
     assert.equal(decisionOf(bash(dir, 'pkill -f vite')), 'allow');
-    assert.equal(decisionOf(bash(dir, 'pkill node')), 'deny', 'other head');
+    assert.equal(decisionOf(bash(dir, 'pkill -9 node')), 'deny', 'other head');
   });
 
   test('never offered without a descriptor; allow-similar is then refused', () => {

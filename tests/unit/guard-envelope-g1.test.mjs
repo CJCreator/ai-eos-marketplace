@@ -95,6 +95,7 @@ describe('G1: hook round trip', () => {
     assert.match(read(dir, 'engineering/.ai-eos/autopilot-notes.jsonl'), /"packages":\["vitest"\]/);
     const bad = bash('npm i -g vitest');
     assert.notEqual(bad.json?.hookSpecificOutput?.permissionDecision, 'allow');
-    assert.ok(!fs.readFileSync(path.join(dir, 'engineering/.ai-eos/autopilot-notes.jsonl'), 'utf8').includes('-g'));
+    const notes = fs.readFileSync(path.join(dir, 'engineering/.ai-eos/autopilot-notes.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.ok(!notes.some((n) => /\s(-g|--global)(\s|$)/.test(n.command || '')), 'the global install left no FYI note');
   });
 });

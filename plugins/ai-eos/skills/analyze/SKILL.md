@@ -48,24 +48,39 @@ Arguments: `$ARGUMENTS`
 ## 3. Dispatch analysts
 
 Ad-hoc task IDs use reserved prefixes; NNN is the next number not present in `engineering/.ai-eos/reports/`.
-Every analyst is **bound** to its ID: before the dispatch message, reserve each ID with
-`AIEOS lock reserve <ID> --agent <type>` (one call per agent, for example
-`AIEOS lock reserve REPO-004 --agent repository-analyst`), and start each agent's prompt with
-"Run `aieos claim <ID>` first." (the AIEOS path spelled out). The hook binds the agent to its reservation on that
-call; an analyst may then write only its own fragment, and an unbound one is denied ("run `aieos claim <ID>` first").
-A reservation is not a file lock and takes no parallel slot; it is released when the agent stops. A refused
-reservation (the ID is already reserved) means another agent holds it: take the next number.
+Every analyst is **bound** to its ID and **admitted** by the engine: before the dispatch message, reserve the IDs
+with `AIEOS lock reserve --ids <ID,ID,…> --agent <type>`, one call per agent type (for example
+`AIEOS lock reserve --ids REPO-004,REPO-005,REPO-006 --agent repository-analyst`; one ID is fine). It returns
+`{ admitted: [{ id, model, spilled_from? }], queued: [{ id, reason }] }`. Launch only the **admitted** IDs, each on the
+`model` its reservation returned, and start each agent's prompt with "Run `aieos claim <ID>` first." (the AIEOS path
+spelled out). The hook binds the agent to its reservation on that call; an analyst may then write only its own
+fragment, and an unbound one is denied ("run `aieos claim <ID>` first"). A reservation is not a file lock: it counts
+against the per-model capacity (which is why an ID may be queued) and is released when the agent stops. Keep the
+**queued** IDs: a shard keeps its ID, so the merge order does not change. Each time an analyst finishes, call
+`AIEOS lock reserve --ids <the queued IDs> --agent <type>` again and launch the ones now admitted, until none is
+queued. A refused reservation (the ID is already reserved) means another agent holds it: take the next number.
 
-1. `AIEOS config models --json` → `agents.<name>` is the `model` for each analyst below (omit it when `inherit`).
+1. `AIEOS config models --json` → `agents.<name>` is the `model` for an analyst whose reservation returns none
+   (omit it when `inherit`).
 2. **Fan-out plan** (skip what the flags exclude):
    - **Shards.** Unless `--requirements-only`: `AIEOS analyze shards --json` → `{ files, shards: [{ id, globs, files }] }`
-     (≤ `max_parallel_agents` − 2 shards of similar size, about 300 files each). One shard → one repository analyst
+     (about 150 files per shard: `ceil(files / 150)` shards of similar size, at most 16 by default, or
+     `AIEOS_MAX_SHARDS`; `--max N` overrides). The count is no longer bounded by `max_parallel_agents`: shards beyond the admitted capacity queue
+     (above) and start as analysts finish. One shard → one repository analyst
      as before. **Refresh** mode (an earlier survey exists and this request touches a few modules): one repository
      analyst refreshes that survey (changed modules and files, plus the areas this request touches); no shards.
    - **Sources.** Several requirement source files → one requirement analyst per source, each with a reserved REQ
      ID range above the highest existing ID (`REQ-100…199`, `REQ-200…299`, …). One source → one analyst.
-3. Reserve every task ID below (`AIEOS lock reserve <ID> --agent <type>`, one call each), then launch **in one
-   message** (all run in parallel). Task IDs are consecutive and follow shard and source order
+   - **Architecture.** Unless `--requirements-only`: `AIEOS analyze needs --kind architecture --json` →
+     `{ needed, reason }`, run **before** the survey is refreshed or its Summary rewritten. `needed: false` only when
+     `engineering/architecture.md` exists and no source file changed since the commit the survey records
+     (documentation, tests and `engineering/` do not count): skip the architecture analyst, keep the current
+     `architecture.md`, and say so in one line with the reason. When freshness cannot be determined it answers
+     `needed: true`, and the analyst runs.
+3. Reserve the single analysts first (`AIEOS lock reserve --ids REQAN-NNN --agent requirement-analyst`, and
+   `--ids ARCHAN-NNN --agent architecture-analyst` when step 2 found it needed), then every repository analyst in one
+   batch (`--agent repository-analyst`), so the few long-running analysts are admitted first. Launch **in one
+   message** everything admitted (all run in parallel). Task IDs are consecutive and follow shard and source order
    (S1 → `REPO-004`, S2 → `REPO-005`, …): the merge orders fragments by task ID.
    - Unless `--repo-only`: `ai-eos:requirement-analyst` (task `REQAN-NNN`) with the source text or path, the
      instruction to preserve existing REQ IDs and to write new requirements with `Status | proposed`, and "write
@@ -76,8 +91,9 @@ reservation (the ID is already reserved) means another agent holds it: take the 
      and maps the request's features to code with evidence. Sharded: one per shard (`REPO-NNN` each), given the
      shard ID, its globs and "shard mode: write only engineering/.ai-eos/analysis/<TASK_ID>.md". Unsharded: one
      (`REPO-NNN`) writing `repo-analysis.md`, in refresh mode when it applies (above).
-   - Unless `--requirements-only`: `ai-eos:architecture-analyst` (task `ARCHAN-NNN`): same inputs. It works from the
-     code and the request, and writes `engineering/architecture.md`.
+   - Unless `--requirements-only`, and only when `analyze needs --kind architecture` said `needed`:
+     `ai-eos:architecture-analyst` (task `ARCHAN-NNN`): same inputs. It works from the code and the request, and
+     writes `engineering/architecture.md`.
 4. When all have reported: `AIEOS analyze merge` (sharded; `--kind survey` is the default) places the survey fragments between
    `<!-- ai-eos:survey:start -->` and `<!-- ai-eos:survey:end -->` in `repo-analysis.md`, in shard order;
    `AIEOS analyze merge --kind requirements` (several sources) places the requirement fragments in `requirements.md`.
@@ -90,6 +106,11 @@ reservation (the ID is already reserved) means another agent holds it: take the 
    its survey does not cover.
 6. Agents may run in the background. Wait for their completion notifications. The SubagentStop hook validates each
    report and stores it in `engineering/.ai-eos/reports/`; invalid reports are sent back to the agent automatically.
+   As each analyst finishes, re-reserve and launch the queued ones (above); the merge waits for every shard.
+7. Unless `--requirements-only`, once every analyst has reported: record the analysed commit in the survey's Summary
+   (outside the survey markers) as `Analysed commit: <git rev-parse HEAD>`. `AIEOS analyze needs` reads it to tell
+   whether `architecture.md` is still current; a survey without it makes the next run dispatch the architecture
+   analyst again.
 
 ## 4. Review the results (do not accept blindly)
 

@@ -84,9 +84,10 @@ Workspace   init · state get | state set <STATE> --reason <text> · archive [--
             config validate | config models [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto] | config install-settings --check [--json] (read-only: are the permissions installed?)
 Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
             events list [--last N] [--type t1,t2] [--since SEQ] · events tail (last 20)
-            analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers)
+            analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers) · analyze needs [--kind architecture] [--json] (is the architecture analyst needed? false only when architecture.md is current)
 Planning    plan check [--submit] · plan merge (task-planner drafts → tasks.json, then plan check) · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
+            tasks settle [--dry-run] [--json] (REPORTED tasks: low-risk ones are verified in one pass, the rest come back as needs_attention)
             lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] · report prompts [--json] · integrate check
 Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}']
@@ -126,7 +127,8 @@ export async function main(argv) {
     process.stdout.write(HELP + '\n');
     return 0;
   }
-  const modulePath = COMMANDS[command];
+  // `tasks settle` (risk-tiered batch verification) is its own module; the other `tasks` subcommands stay in cmd/tasks.mjs.
+  const modulePath = command === 'tasks' && args[0] === 'settle' ? '../cmd/settle.mjs' : COMMANDS[command];
   if (!modulePath) {
     process.stderr.write(`Unknown command "${command}".\n\n${HELP}\n`);
     return 2;

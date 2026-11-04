@@ -4,7 +4,7 @@ import { formatDuration, planCost, planEstimate, taskCosts, taskMinutes } from '
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { table, writeSection } from '../lib/markers.mjs';
 import { workspace } from '../lib/paths.mjs';
-import { planCheck, planHash } from '../lib/plan.mjs';
+import { planCheck, planHash, timeBudgetMinutes } from '../lib/plan.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
 import { autoApprovePlan, renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
 import { autopilotStatus, evaluatePlan, park } from '../lib/autopilot.mjs';
@@ -59,23 +59,29 @@ export function parallelismLine(p) {
   return `parallelism: ${p.tasks} task(s), ${p.waves} wave(s), max width ${p.max_width}; critical path ${p.critical_path.join(' → ') || '—'} (weight ${p.critical_length} of ${p.total_weight}); speedup ×${p.speedup}`;
 }
 
-/** `estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)` plus where the minutes come from. */
+/**
+ * `estimate: ~1h10m with 7 slot(s) (waves ~2h05m, one agent ~4h30m; default minutes)` plus where the minutes come
+ * from and, when the simulation has it, the estimate under `scheduling: "speculative"` (1.10.0).
+ */
 export function estimateLine(e) {
   const from = e.source === 'history' ? `minutes from history, ${e.samples} recorded duration(s)` : 'default minutes';
-  return `estimate: ${formatDuration(e.rolling_ms)} with ${e.slots} slot(s) (waves ${formatDuration(e.waves_ms)}, one agent ${formatDuration(e.serial_ms)}; ${from})`;
+  const spec = Number.isFinite(e.speculative_ms) ? `; with scheduling "speculative": ${formatDuration(e.speculative_ms)}` : '';
+  return `estimate: ${formatDuration(e.rolling_ms)} with ${e.slots} slot(s) (waves ${formatDuration(e.waves_ms)}, one agent ${formatDuration(e.serial_ms)}; ${from})${spec}`;
 }
 
 /**
- * Duration estimate of a checked plan (P7) and, when it exceeds `time_budget_minutes`, a warning naming
- * the L/XL tasks on the critical path to split. Mutates check.warnings; returns the estimate or null.
+ * Duration estimate of a checked plan (P7) and, when it exceeds `time_budget_minutes` (480 when the config has
+ * none), a warning naming the L/XL tasks on the critical path to split. Mutates check.warnings; returns the
+ * estimate or null. `config` is also passed to the estimator so per-model caps apply when it supports them.
  */
 export function addEstimate(root, config, check) {
   if (!check.plan?.tasks?.length) return null;
   const tasks = check.plan.tasks.filter((t) => t && typeof t.task_id === 'string');
-  const estimate = planEstimate({ tasks }, taskMinutes(root, config), { slots: config.max_parallel_agents });
-  const budget = config.time_budget_minutes;
-  estimate.time_budget_minutes = budget ?? null;
-  estimate.over_budget = Boolean(budget && estimate.rolling_ms > budget * 60000);
+  const estimate = planEstimate({ tasks }, taskMinutes(root, config), { slots: config.max_parallel_agents, config });
+  const { minutes: budget, source } = timeBudgetMinutes(config);
+  estimate.time_budget_minutes = budget;
+  estimate.time_budget_source = source;
+  estimate.over_budget = estimate.rolling_ms > budget * 60000;
   if (estimate.over_budget) {
     const byId = new Map(tasks.map((t) => [t.task_id, t]));
     const path = check.parallelism?.critical_path || [];
@@ -84,7 +90,7 @@ export function addEstimate(root, config, check) {
     const what = split.length
       ? `split the L/XL task(s) on the critical path: ${split.map((id) => `${id} (${byId.get(id).complexity})`).join(', ')}`
       : `no L/XL task is on the critical path (${path.join(' → ') || '—'}); shorten the dependency chain or reduce scope`;
-    check.warnings.push(`Estimated ${formatDuration(estimate.rolling_ms)} exceeds time_budget_minutes ${budget}: ${what}`);
+    check.warnings.push(`Estimated ${formatDuration(estimate.rolling_ms)} exceeds time_budget_minutes ${budget}${source === 'default' ? ' (the default; set time_budget_minutes in ai-eos.config.json to change it)' : ''}: ${what}`);
   }
   // Cost (1.9.0): USD per complexity from usage.json history, the same way as the minutes; null without history.
   estimate.cost = planCost({ tasks }, taskCosts(root));

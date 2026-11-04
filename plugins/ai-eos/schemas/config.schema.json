@@ -11,7 +11,10 @@
     "schema_version": { "const": 1 },
     "require_plan_approval": { "type": "boolean" },
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
-    "max_parallel_agents": { "type": "integer", "minimum": 1, "maximum": 50 },
+    "max_parallel_agents": {
+      "description": "Overall safety ceiling on agents running at once: task agents, analysts, planners and reviewers together. The per-model caps (models.max_concurrent) normally bound the pool first.",
+      "type": "integer", "minimum": 1, "maximum": 100
+    },
     "scheduling": {
       "description": "rolling (default): dispatch any ready task from any wave, critical path first, whenever a slot is free. waves: 1.5.0 behaviour, only the first wave with a ready task. speculative (opt-in): also dispatch a task whose dependencies are REPORTED, not yet VERIFIED; a failed dependency cancels it, reverts its owned files and re-queues it.",
       "enum": ["rolling", "waves", "speculative"]
@@ -42,9 +45,37 @@
           }
         },
         "max_concurrent": {
-          "description": "Most agents running at once per model family (null = no limit of its own; max_parallel_agents still caps the total).",
+          "description": "Most agents of any kind (task agents, analysts, planners, reviewers) running at once per model family: fable, opus, sonnet, haiku (null = no limit of its own; max_parallel_agents still caps the total). Defaults: fable, opus and sonnet 5, haiku none.",
           "type": "object",
+          "properties": {
+            "fable": { "type": ["integer", "null"], "minimum": 1 },
+            "opus": { "type": ["integer", "null"], "minimum": 1 },
+            "sonnet": { "type": ["integer", "null"], "minimum": 1 },
+            "haiku": { "type": ["integer", "null"], "minimum": 1 }
+          },
           "additionalProperties": { "type": ["integer", "null"], "minimum": 1 }
+        },
+        "spill": {
+          "description": "Spill-down: when a model family is at its cap, eligible work runs on the next cheaper family with room instead of waiting, never below its floor. Never spilled (they wait for their own model): P2 tasks, critical priority, recovery work, regulated security and code review, agents pinned in models.agents. enabled=false restores plain waiting.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "floor_by_complexity": {
+              "description": "Lowest family an implementation task of that complexity may spill to (default XS/S/M haiku, L sonnet, XL opus = waits).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "XS": { "$ref": "#/$defs/spillFloor" }, "S": { "$ref": "#/$defs/spillFloor" }, "M": { "$ref": "#/$defs/spillFloor" },
+                "L": { "$ref": "#/$defs/spillFloor" }, "XL": { "$ref": "#/$defs/spillFloor" }
+              }
+            },
+            "floor_by_agent": {
+              "description": "Lowest family an analyst, planner or reviewer (and release-engineer) may spill to; null = never spills. Default: repository-analyst haiku, task-planner and code-reviewer sonnet (small, non-sensitive scope), the rest null. An entry here wins over floor_by_complexity for that agent.",
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/spillFloor" }
+            }
+          }
         },
         "sensitive_min": { "type": ["string", "null"] },
         "escalate_on_recovery": { "type": "boolean" },
@@ -70,8 +101,20 @@
       }
     },
     "time_budget_minutes": {
-      "description": "When the rolling estimate of a plan exceeds this, `plan check` warns and names the L/XL critical-path tasks to split. null = no budget.",
+      "description": "When the rolling estimate of a plan exceeds this, `plan check` warns and names the L/XL critical-path tasks to split. null or absent = the default of 480 minutes; set a large number to relax it.",
       "type": ["integer", "null"], "minimum": 1
+    },
+    "packet_delivery": {
+      "description": "How `tasks dispatch` hands a task to its agent. \"pointer\" (default): a short prompt that tells the agent to run `aieos claim` and `aieos task packet` itself. \"inline\": the full packet is the prompt.",
+      "enum": ["pointer", "inline"]
+    },
+    "review": {
+      "description": "Incremental review cadence.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_pending": { "description": "An incremental review is due once this many verified tasks are pending review, or when agent slots would otherwise sit idle. Default 8.", "type": "integer", "minimum": 1 }
+      }
     },
     "overdue_factor": {
       "description": "A running task is OVERDUE once it has run longer than this × its estimate (lock list, tasks ready, status, live view).",
@@ -244,6 +287,7 @@
     }
   },
   "$defs": {
+    "spillFloor": { "description": "A model family to spill down to, or null for no spill.", "enum": ["fable", "opus", "sonnet", "haiku", null] },
     "stringList": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "category": {
       "enum": ["build", "lint", "typecheck", "unit", "integration", "e2e", "regression", "security", "dependency", "accessibility", "performance", "documentation", "other"]

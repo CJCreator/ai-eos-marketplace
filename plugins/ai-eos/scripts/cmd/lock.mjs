@@ -1,17 +1,21 @@
-import { adhocAgentFor, loadReservations, releaseReservation, reserve } from '../lib/adhoc.mjs';
+import { adhocAgentFor, loadReservations, releaseReservation, reserveMany } from '../lib/adhoc.mjs';
 import { approvalStatus } from '../lib/approvals.mjs';
+import { admit, agentFamily, countInUse, familyOf } from '../lib/capacity.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
+import { appendEvent } from '../lib/events.mjs';
 import { addLock, annotateLocks, loadLocks, removeLock } from '../lib/locks.mjs';
+import { modelCaps, recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
 import { syncApprovalState } from '../lib/preconditions.mjs';
+import { loadRecovery } from '../lib/recovery.mjs';
 import { speculativeDeps } from '../lib/schedule.mjs';
 import { cancelSpeculativeTask, reconcileSpeculative, recordSpeculative, runningSpeculative, supersedeSpeculative } from '../lib/speculative.mjs';
 import { loadState, setTaskState, setWorkflowState, taskState } from '../lib/state.mjs';
 
 const RUNNABLE_WORKFLOW = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
 const LOCKABLE_TASK = ['PENDING', 'READY', 'FAILED', 'REPORTED', 'VERIFIED'];
-const USAGE = 'Usage: aieos lock acquire|release <TASK> · aieos lock release <TASK> --reason speculative · aieos lock reserve <ID> --agent <type> · aieos lock release <ID> · aieos lock release --stale · aieos lock sweep · aieos lock list';
+const USAGE = 'Usage: aieos lock acquire|release <TASK> · aieos lock release <TASK> --reason speculative · aieos lock reserve <ID> --agent <type> [--model <family>] [--scope small] · aieos lock reserve --ids A,B,C --agent <type> [--model <family>] [--scope small] · aieos lock release <ID> · aieos lock release --stale · aieos lock sweep · aieos lock list';
 
 const restoreText = (r) => {
   const parts = [`${r.restore.restored.length} file(s) restored`, `${r.restore.deleted.length} created file(s) deleted`];
@@ -23,6 +27,37 @@ const cancelText = (r) => (r.cancelled
   ? `Cancelled the speculative start of ${r.task_id}${r.restore ? `: ${restoreText(r)}` : ''}; ${r.task_id} is READY again (stop its agent if it still runs; its writes are no longer allowed)`
   : `${r.task_id}: ${r.skipped}`);
 
+/** The model family a running task lock counts as: the one recorded at dispatch, else its routing now (plan, state, recovery). */
+function lockFamilies(root, config) {
+  let plan = null;
+  try { plan = loadPlan(root).plan; } catch { plan = null; }
+  const state = loadState(root);
+  const recovery = loadRecovery(root);
+  return (lock) => {
+    const task = taskById(plan, lock.task_id);
+    return familyOf(resolveModel(config, { agent: task?.agent ?? lock.agent, task, recoveryLevel: recoveryLevel(recovery, lock.task_id, state) }).model);
+  };
+}
+
+/** What is running now: { by_family, total } over the task locks and the ad-hoc reservations (`reservations` defaults to the stored ones). */
+function ledgerOf(root, config, reservations = loadReservations(root)) {
+  return countInUse({
+    locks: loadLocks(root).locks,
+    reservations,
+    lockFamily: lockFamilies(root, config),
+    reservationFamily: (r) => agentFamily(config, r.agent),
+  });
+}
+
+const capacityView = (config, ledger) => ({ ceiling: config.max_parallel_agents, in_use: ledger.total, caps: modelCaps(config), by_family: ledger.by_family });
+
+/** `--ids A,B,C` (or the one positional ID) as a de-duplicated list. */
+function reserveIds(id, flags) {
+  if (flags.ids !== undefined && (flags.ids === true || id)) throw new UsageError(USAGE);
+  const list = flags.ids !== undefined ? String(flags.ids).split(/[\s,]+/) : [id];
+  return [...new Set(list.map((x) => String(x || '').trim()).filter(Boolean))];
+}
+
 export async function run({ root, args, flags, out }) {
   const [sub, taskId] = args;
   const { config } = loadConfig(root);
@@ -33,12 +68,16 @@ export async function run({ root, args, flags, out }) {
       : '');
     const reservations = loadReservations(root);
     const lockText = locks.map((l) => `${l.speculative ? '⚡' : ''}${l.task_id} ${l.agent_type} ${l.agent_id ? `bound ${l.agent_id}` : 'unclaimed'} idle ${l.idle_minutes}m${l.stale ? ' STALE (no activity; release with `aieos lock release --stale` if its agent never reported)' : ''}${overdueText(l)} owns ${l.files_owned.join(', ')}`).join('\n') || 'no active locks';
-    // Ad-hoc reservations (analysts, planners, reviewers) are not file-ownership locks and take no parallel slot.
+    // Ad-hoc reservations (analysts, planners, reviewers) are not file-ownership locks, but they count against the model caps and the ceiling.
     const resText = reservations.length
-      ? `\nReservations (ad-hoc, no file ownership):\n${reservations.map((r) => `${r.id} ${r.agent_type} ${r.agent_id ? `bound ${r.agent_id}` : 'unclaimed'} reserved ${r.reserved_at}`).join('\n')}`
+      ? `\nReservations (ad-hoc, no file ownership):\n${reservations.map((r) => `${r.id} ${r.agent_type} ${r.agent_id ? `bound ${r.agent_id}` : 'unclaimed'} reserved ${r.reserved_at}${r.model ? ` model ${r.model}${r.spilled_from ? ` (spilled from ${r.spilled_from})` : ''}` : ''}`).join('\n')}`
       : '';
-    out.print(lockText + resText, {
-      locks, stale: locks.filter((l) => l.stale).map((l) => l.task_id), overdue: locks.filter((l) => l.overdue).map((l) => l.task_id), reservations,
+    const ledger = ledgerOf(root, config, reservations);
+    const capText = Object.keys(modelCaps(config)).length || ledger.total
+      ? `\nCapacity: ${ledger.total} of ${config.max_parallel_agents} agents${Object.entries(modelCaps(config)).map(([f, c]) => `, ${f} ${ledger.by_family[f] || 0}/${c}`).join('')}`
+      : '';
+    out.print(lockText + resText + capText, {
+      locks, stale: locks.filter((l) => l.stale).map((l) => l.task_id), overdue: locks.filter((l) => l.overdue).map((l) => l.task_id), reservations, capacity: capacityView(config, ledger),
     });
     return 0;
   }
@@ -66,17 +105,56 @@ export async function run({ root, args, flags, out }) {
     return 0;
   }
   if (sub === 'reserve') {
-    if (!taskId || !flags.agent || flags.agent === true) throw new UsageError(USAGE);
-    let planTask = false;
-    try { planTask = Boolean(taskById(loadPlan(root).plan, taskId)); } catch { planTask = false; }
-    if (planTask || loadLocks(root).locks.some((l) => l.task_id === taskId)) throw new RuleError(`${taskId} is a plan task; reserve a different ID`);
-    let reservation;
-    try {
-      reservation = reserve(root, taskId, String(flags.agent));
-    } catch (err) {
-      throw new RuleError(`Cannot reserve ${taskId}: ${err.message}`);
+    if (!flags.agent || flags.agent === true) throw new UsageError(USAGE);
+    if (flags.model !== undefined && (flags.model === true || !String(flags.model).trim())) throw new UsageError(USAGE);
+    if (flags.scope !== undefined && flags.scope !== 'small') throw new UsageError('--scope accepts only "small" (a small, non-sensitive review scope)');
+    const batch = flags.ids !== undefined;
+    const ids = reserveIds(taskId, flags);
+    if (!ids.length) throw new UsageError(USAGE);
+    let plan = null;
+    try { plan = loadPlan(root).plan; } catch { plan = null; }
+    const locked = new Set(loadLocks(root).locks.map((l) => l.task_id));
+    for (const id of ids) {
+      if (taskById(plan, id) || locked.has(id)) throw new RuleError(`${id} is a plan task; reserve a different ID`);
     }
-    out.print(`Reserved ${taskId} for ${reservation.agent_type}; its first action must be \`aieos claim ${taskId}\``, { ok: true, reservation });
+    // Admission: the running task locks and the ad-hoc reservations count against the per-model caps and the
+    // overall ceiling. An ID that finds its family full spills down when it may (lib/capacity.mjs) or is queued: it
+    // creates no reservation, and the orchestrator reserves it again once a SubagentStop has freed capacity.
+    const lockFamily = lockFamilies(root, config);
+    const locks = loadLocks(root).locks;
+    const request = { model: flags.model === undefined ? null : String(flags.model).trim(), scope: flags.scope === 'small' ? 'small' : null };
+    let result;
+    try {
+      result = reserveMany(root, ids, String(flags.agent), ({ agent }, reservations) => {
+        const ledger = countInUse({ locks, reservations, lockFamily, reservationFamily: (r) => agentFamily(config, r.agent) });
+        return admit(ledger, { agent, ...request }, config);
+      });
+    } catch (err) {
+      throw new RuleError(`Cannot reserve ${ids.join(', ')}: ${err.message}`);
+    }
+    const admitted = result.admitted.map((r) => ({ id: r.id, model: r.model ?? null, ...(r.spilled_from ? { spilled_from: r.spilled_from } : {}) }));
+    const queued = result.queued;
+    if (queued.length) {
+      try { appendEvent(root, 'held_by_model', { tasks: queued.map((q) => ({ task_id: q.id, model: q.model ?? null, cap: q.cap ?? null, adhoc: true })), agent_type: String(flags.agent) }); } catch { /* observer only */ }
+    }
+    const ledger = ledgerOf(root, config);
+    const launch = (a) => `${a.id}${a.model && a.model !== 'inherit' ? ` on model "${a.model}"` : ''}${a.spilled_from ? ` (spilled from ${a.spilled_from}: its family is full)` : ''}`;
+    const queuedText = queued.length
+      ? `Not reserved, queued (capacity): ${queued.map((q) => `${q.id} (${q.reason})`).join('; ')}. Run \`aieos lock reserve ${queued.length === 1 && !batch ? queued[0].id : `--ids ${queued.map((q) => q.id).join(',')}`} --agent ${String(flags.agent)}\` again after a running agent stops and frees capacity (SubagentStop); launch nothing for them until then.`
+      : '';
+    if (!batch) {
+      const [reservation] = result.admitted;
+      const text = reservation
+        ? `Reserved ${taskId} for ${reservation.agent_type}; its first action must be \`aieos claim ${taskId}\`${reservation.model && reservation.model !== 'inherit' ? `. Launch it with model "${reservation.model}"${reservation.spilled_from ? ` (spilled from ${reservation.spilled_from}: its family is full)` : ''}` : ''}`
+        : queuedText;
+      out.print(text, { ok: true, reservation: reservation ?? null, admitted, queued, capacity: capacityView(config, ledger) });
+      return 0;
+    }
+    const text = [
+      admitted.length ? `Reserved ${admitted.length} of ${ids.length}: ${admitted.map(launch).join(', ')}. Each agent's first action must be \`aieos claim <ID>\`.` : '',
+      queuedText,
+    ].filter(Boolean).join('\n');
+    out.print(text, { ok: true, admitted, queued, reservations: result.admitted, capacity: capacityView(config, ledger) });
     return 0;
   }
   if (!taskId || !['acquire', 'release'].includes(sub)) throw new UsageError(USAGE);
@@ -124,9 +202,12 @@ export async function run({ root, args, flags, out }) {
  * Lock a task for execution after checking the workflow, approval, task state and dependencies. Under
  * `scheduling: "speculative"` dependencies that are REPORTED (one level deep, lib/schedule.mjs speculativeDeps)
  * are accepted too: the start is recorded (lib/speculative.mjs) so it can be undone if one of them fails.
+ * `model` (1.10.0): the model family the agent runs on (`tasks dispatch` passes its post-spill routing, `spilledFrom`
+ * the family it was spilled down from); recorded on the lock so the per-model caps count the task against the family it
+ * really uses. Without one the routing at this moment is recorded (a model that is no capped family records nothing).
  * Returns the lock (`lock.speculative.deps` set for a speculative start).
  */
-export function acquireLock(root, task, { config = loadConfig(root).config } = {}) {
+export function acquireLock(root, task, { config = loadConfig(root).config, model, spilledFrom = null } = {}) {
   syncApprovalState(root);
   const speculativeMode = config?.scheduling === 'speculative';
   // Settle earlier guesses first: a failed dependency frees its dependents' slots and files before this pick.
@@ -155,9 +236,15 @@ export function acquireLock(root, task, { config = loadConfig(root).config } = {
   // Record before the lock exists, so the agent cannot write anything the record does not cover.
   if (speculative) recordSpeculative(root, task, speculative);
   else if (runningSpeculative(root, taskId)) supersedeSpeculative(root, taskId);
+  let family = model === undefined ? null : familyOf(model);
+  if (model === undefined) {
+    try {
+      family = familyOf(resolveModel(config, { agent: task.agent, task, recoveryLevel: recoveryLevel(loadRecovery(root), taskId, state) }).model);
+    } catch { family = null; }
+  }
   let lock;
   try {
-    lock = addLock(root, task, { speculative });
+    lock = addLock(root, task, { speculative, model: family, spilledFrom: family ? spilledFrom : null });
   } catch (err) {
     if (speculative) supersedeSpeculative(root, taskId);
     throw new RuleError(err.message);

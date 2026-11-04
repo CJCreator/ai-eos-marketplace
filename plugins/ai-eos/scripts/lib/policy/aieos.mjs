@@ -56,7 +56,7 @@ export const SUBAGENT_AIEOS = (p, args) => {
   // 1.9.1: `install-settings --check` and `notify detect` (without --write) only read; writing the settings file stays a governance ask.
   if (a === 'config' && b === 'install-settings') return args.includes('--check');
   if (a === 'notify') return b === 'detect' && !args.includes('--write');
-  const ro = { analyze: ['shards'], state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list', 'affected'], worktree: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing', 'prompts'], inbox: ['list'], autopilot: ['status', 'evaluate'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
+  const ro = { analyze: ['shards', 'needs'], state: ['get'], tasks: ['ready', 'waves'], task: ['packet', 'show'], lock: ['list'], check: ['list', 'affected'], worktree: ['list'], recovery: ['list'], finding: ['list'], report: ['validate', 'timing', 'prompts'], inbox: ['list'], autopilot: ['status', 'evaluate'], approval: ['status'], release: ['status'], review: ['pending', 'status'], config: ['validate', 'models', 'settings-template'], guard: ['explain'] };
   return Boolean(ro[a]?.includes(b ?? ro[a][0]));
 };
 // Engine subcommands the orchestrator may auto-run (the engine itself enforces their rules).
@@ -64,7 +64,10 @@ export const ORCHESTRATOR_AIEOS = (p) => {
   const [a, b] = p;
   if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive', 'resume'].includes(a)) return true;
   const ops = {
-    analyze: ['shards', 'merge'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
+    // `tasks settle` runs the checks of low-risk REPORTED tasks and marks them done: main session only (SUBAGENT_AIEOS
+    // does not list it, so subagents are denied). It runs only checks whose command the guard finds clean (lib/settle.mjs
+    // asks the same guard `check run` goes through); `lock reserve --ids A,B --agent T` is the same `lock reserve`.
+    analyze: ['shards', 'merge', 'needs'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch', 'settle'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
     recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark'],
     autopilot: ['propose', 'replan'], inbox: ['park'], notify: ['detect', 'test'],
   };

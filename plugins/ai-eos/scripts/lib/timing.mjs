@@ -144,7 +144,7 @@ export function stageConcurrency(history, intervals, now, source = null) {
 /** Concurrency per stage for a workflow, from `agent` events or (older workflows) task timestamps. */
 export function buildConcurrency(root, state, now) {
   let events = [];
-  try { events = readEvents(root, { types: ['agent'] }); } catch { /* no log */ }
+  try { events = readEvents(root, { types: ['agent'], all: true }); } catch { /* no log */ }
   let intervals = agentIntervals(events, now);
   let source = 'agent_events';
   if (!events.length) {
@@ -152,6 +152,66 @@ export function buildConcurrency(root, state, now) {
     source = intervals.length ? 'task_timestamps' : null;
   }
   return stageConcurrency(state?.history, intervals, now, source);
+}
+
+/**
+ * Queue and model use from the dispatch, held_by_model, blocked_by_overlap, spilled and settle events:
+ *   queue    { tasks, total_wait_ms, max_wait_ms, by_cause: { model_cap|ownership: { tasks, total_wait_ms } } }
+ *            (a task's wait = its first dispatch minus the first time it was ready but held back)
+ *   spilled  { count, by_route: { 'sonnet→haiku': n } }
+ *   by_model { family: { tasks, agent_ms } }  (the family each task actually ran on, from its last dispatch event)
+ *   settle   { batches, settled, needs_attention }
+ * `tasks` are the rows of buildTiming (task_id, model, agent_ms). Reads the rotated logs too.
+ */
+export function capacityTiming(root, tasks = []) {
+  let events = [];
+  try { events = readEvents(root, { types: ['dispatch', 'held_by_model', 'blocked_by_overlap', 'spilled', 'settle'], all: true }); } catch { /* no log */ }
+  const firstHeld = new Map();
+  const firstDispatch = new Map();
+  const lastDispatch = new Map();
+  const byRoute = {};
+  const settle = { batches: 0, settled: 0, needs_attention: 0 };
+  for (const e of events) {
+    const at = Date.parse(e.ts);
+    if (e.type === 'held_by_model' || e.type === 'blocked_by_overlap') {
+      for (const t of Array.isArray(e.tasks) ? e.tasks : []) {
+        if (t?.task_id && !firstHeld.has(t.task_id) && Number.isFinite(at)) firstHeld.set(t.task_id, { at, cause: e.type === 'held_by_model' ? 'model_cap' : 'ownership' });
+      }
+    } else if (e.type === 'dispatch' && e.task_id) {
+      if (!firstDispatch.has(e.task_id) && Number.isFinite(at)) firstDispatch.set(e.task_id, at);
+      lastDispatch.set(e.task_id, e.model);
+    } else if (e.type === 'spilled') {
+      for (const t of Array.isArray(e.tasks) ? e.tasks : []) {
+        const key = `${t.from}→${t.to}`;
+        byRoute[key] = (byRoute[key] || 0) + 1;
+      }
+    } else if (e.type === 'settle') {
+      settle.batches++;
+      settle.settled += Array.isArray(e.settled) ? e.settled.length : 0;
+      settle.needs_attention += Array.isArray(e.needs_attention) ? e.needs_attention.length : 0;
+    }
+  }
+  const queue = { tasks: 0, total_wait_ms: 0, max_wait_ms: 0, by_cause: {} };
+  for (const [id, held] of firstHeld) {
+    const dispatched = firstDispatch.get(id);
+    if (dispatched === undefined || dispatched < held.at) continue;
+    const wait = dispatched - held.at;
+    queue.tasks++;
+    queue.total_wait_ms += wait;
+    queue.max_wait_ms = Math.max(queue.max_wait_ms, wait);
+    const c = (queue.by_cause[held.cause] ||= { tasks: 0, total_wait_ms: 0 });
+    c.tasks++;
+    c.total_wait_ms += wait;
+  }
+  const byModel = {};
+  for (const k of tasks) {
+    if (!Number.isFinite(k.agent_ms)) continue;
+    const family = lastDispatch.get(k.task_id) || k.model;
+    const m = (byModel[family] ||= { tasks: 0, agent_ms: 0 });
+    m.tasks++;
+    m.agent_ms += k.agent_ms;
+  }
+  return { queue, spilled: { count: Object.values(byRoute).reduce((n, v) => n + v, 0), by_route: byRoute }, by_model: byModel, settle };
 }
 
 export function buildTiming(root, now = new Date().toISOString(), { tokens = false } = {}) {
@@ -206,7 +266,7 @@ export function buildTiming(root, now = new Date().toISOString(), { tokens = fal
 
   return {
     workflow: { state: state.state, since: h[0]?.at ?? null, elapsed_ms: ms(h[0]?.at, now) },
-    stages, concurrency: buildConcurrency(root, state, now), speculative: speculativeTiming(root), tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
+    stages, concurrency: buildConcurrency(root, state, now), speculative: speculativeTiming(root), capacity: capacityTiming(root, tasks), tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
     prompts: { count: prompts.length, by_actor: byActor, last: prompts.slice(-5) },
     adhoc_agents: adhoc,
     ...(tokens ? { usage: usage ? { workflow: usageRow(usage.workflow), by_phase: usage.by_phase || {}, by_agent: usage.by_agent || {}, updated_at: usage.updated_at ?? null } : null } : {}),
@@ -229,6 +289,20 @@ export function renderTiming(t) {
       const note = c.flag === 'serial' ? '  serial' : HUMAN_WAIT.has(s) ? '  (human wait)' : '';
       lines.push(`  ${s.padEnd(18)} wall ${fmt(c.wall_ms).padStart(7)}  agent ${fmt(c.agent_ms).padStart(7)}  avg ${c.avg.toFixed(2).padStart(5)}  peak ${String(c.peak).padStart(2)}  solo ${fmt(c.solo_ms).padStart(7)} (${pct}%)  ${String(c.agents).padStart(2)} agent(s)${note}`);
     }
+  }
+  const cap = t.capacity;
+  if (cap) {
+    const models = Object.entries(cap.by_model || {}).sort((a, b) => b[1].agent_ms - a[1].agent_ms);
+    if (models.length) {
+      lines.push('', 'Model use (the model each task ran on; agent = dispatch → report):');
+      for (const [m, v] of models) lines.push(`  ${m.padEnd(8)} ${String(v.tasks).padStart(3)} task(s)  agent ${fmt(v.agent_ms).padStart(7)}`);
+    }
+    if (cap.spilled?.count) lines.push(`Spill-down: ${cap.spilled.count} task(s) ran on a cheaper model because their own was at its cap (${Object.entries(cap.spilled.by_route).map(([r, n]) => `${r}: ${n}`).join(', ')}).`);
+    if (cap.queue?.tasks) {
+      const causes = Object.entries(cap.queue.by_cause).map(([c, v]) => `${c === 'model_cap' ? 'model cap' : 'file ownership'}: ${v.tasks} task(s), ${fmt(v.total_wait_ms)}`).join('; ');
+      lines.push(`Queue: ${cap.queue.tasks} ready task(s) waited ${fmt(cap.queue.total_wait_ms)} in total, longest ${fmt(cap.queue.max_wait_ms)} (${causes}).`);
+    }
+    if (cap.settle?.batches) lines.push(`Batch verification: ${cap.settle.batches} settle run(s) settled ${cap.settle.settled} task(s); ${cap.settle.needs_attention} needed attention.`);
   }
   if (t.tasks.length) {
     lines.push('', 'Tasks (agent = dispatch → report; verify = report → VERIFIED):');

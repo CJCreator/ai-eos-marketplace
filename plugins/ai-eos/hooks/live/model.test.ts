@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { EMPTY_BOARD } from './contract'
+import { DEFAULT_MAX_PARALLEL_AGENTS, EMPTY_BOARD } from './contract'
 import type { Board, LogEvent } from './contract'
 import { readLiveConfig, readProgressFromState } from './reader'
 import type { Reader } from './reader'
@@ -128,7 +128,7 @@ test('rolling dispatch: rank, critical path, slots and a wave span', async () =>
   expect(be2?.critical).toBe(true)
   expect(be2?.rank).toBe(1)
   expect(board.tasks.find((t) => t.task_id === 'FE-001')?.critical).toBe(false)
-  expect(board.slots).toEqual({ running: 2, max: 7 })
+  expect(board.slots).toEqual({ running: 2, max: DEFAULT_MAX_PARALLEL_AGENTS })
   expect(withSlots(board, 5).slots).toEqual({ running: 2, max: 5 })
   expect(waveSpan(board)).toEqual({ from: 1, to: 2 })
   expect(waveSpanText(board)).toBe('wave 1–2')
@@ -185,14 +185,14 @@ test('a board stored before 1.6.0 (no slots, review or scheduling) still folds',
   delete old.concurrent_checks
   const board = applyEvents(old, [ev('review', { task_ids: [], reviewer: 'code-reviewer' })], NOW)
   expect(board.review?.events).toBe(1)
-  expect(board.slots).toEqual({ running: 0, max: 7 })
+  expect(board.slots).toEqual({ running: 0, max: DEFAULT_MAX_PARALLEL_AGENTS })
 })
 
-test('max_parallel_agents is read from the top level of the config, defaulting to 25', async () => {
+test('max_parallel_agents is read from the top level of the config, defaulting to 50', async () => {
   const fsWith = (text: string) => ({ fs: { read: async () => text, exists: async () => true } }) as unknown as Reader
   expect((await readLiveConfig(fsWith('{"max_parallel_agents": 4, "live": {"motion": "off"}}'))).max_parallel_agents).toBe(4)
-  expect((await readLiveConfig(fsWith('{"max_parallel_agents": 0}'))).max_parallel_agents).toBe(25)
-  expect((await readLiveConfig(fsWith('not json'))).max_parallel_agents).toBe(25)
+  expect((await readLiveConfig(fsWith('{"max_parallel_agents": 0}'))).max_parallel_agents).toBe(50)
+  expect((await readLiveConfig(fsWith('not json'))).max_parallel_agents).toBe(50)
 })
 
 test('progress events carry eta_ms; an event without the field keeps the last one; the state file seeds it', async () => {

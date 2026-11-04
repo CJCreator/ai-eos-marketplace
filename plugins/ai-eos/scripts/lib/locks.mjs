@@ -19,8 +19,11 @@ export function loadLocks(root) {
  * Add a lock for a task. Throws when the task is already locked or ownership overlaps. `speculative`
  * (1.9.0): the REPORTED dependencies a speculative start relies on; recorded on the lock as
  * `speculative: { deps }` and on the event as `speculative: true` (the live view draws ⚡).
+ * `model` (1.10.0): the model family the agent runs on, recorded on the lock (and the event) so the per-model
+ * caps count a task against the family it really uses, also after a spill-down (`spilledFrom`: the family it
+ * would have used) or a later change of its recovery level. Locks without one are counted by routing.
  */
-export function addLock(root, task, { speculative = null } = {}) {
+export function addLock(root, task, { speculative = null, model = null, spilledFrom = null } = {}) {
   const lock = updateJson(workspace(root).locks, EMPTY, (data) => {
     if (data.locks.some((l) => l.task_id === task.task_id)) {
       throw new Error(`${task.task_id} is already locked`);
@@ -40,11 +43,16 @@ export function addLock(root, task, { speculative = null } = {}) {
       agent_id: null,
       bound_at: null,
       ...(speculative ? { speculative: { deps: [...speculative] } } : {}),
+      ...(model ? { model } : {}),
+      ...(model && spilledFrom ? { spilled_from: spilledFrom } : {}),
     };
     data.locks.push(lock);
     return lock;
   });
-  appendEvent(root, 'lock', { task_id: task.task_id, action: 'acquired', agent_id: null, ...(speculative ? { speculative: true, deps: [...speculative] } : {}) });
+  appendEvent(root, 'lock', {
+    task_id: task.task_id, action: 'acquired', agent_id: null, ...(speculative ? { speculative: true, deps: [...speculative] } : {}),
+    ...(model ? { model } : {}), ...(model && spilledFrom ? { spilled_from: spilledFrom } : {}),
+  });
   return lock;
 }
 

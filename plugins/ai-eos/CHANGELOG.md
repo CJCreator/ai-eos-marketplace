@@ -4,11 +4,63 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
-## [Unreleased]
+## [1.10.0] - 2026-11-04
 
-### Changed (parallelism)
+Faster plans: wider agent fan-out in every phase, capped per model, with cheaper models taking the overflow, and less
+serial work for the orchestrator. Nothing here was timed on a real long run: `aieos report timing` now shows where
+the time goes (queue wait by cause, model use, spill-down, batch verification) so the effect can be measured.
 
-- `max_parallel_agents` defaults to 25 (maximum 50). New `models.max_concurrent` (default opus 8, sonnet 8, haiku/other models the rest) caps how many agents of one model family run at once; `tasks ready|dispatch` skip over-cap tasks and report `held_by_model`, so the other models still fill the slots. Set a value to `null` to lift a cap.
+### Changed (parallelism and model caps)
+
+- Per-model caps now cover every agent: task agents, analysts, planners and reviewers. `models.max_concurrent` defaults
+  to fable, opus and sonnet 5 each, haiku no cap. `max_parallel_agents` is an overall safety ceiling (default 50,
+  maximum 100) that also counts ad-hoc reservations.
+- **Spill-down** (`models.spill`): when a family is at its cap, eligible work runs on the next cheaper family instead of
+  waiting. Floors: XS, S and M → haiku, L → sonnet, XL waits; repository-analyst → haiku, task-planner and (small,
+  non-sensitive scope) code-reviewer → sonnet. P2, critical, recovery work, regulated review, pinned agents and the
+  other analysts never spill. Critical-path tasks are placed first, so they get the scarce slots. `enabled: false`
+  restores plain waiting.
+- `aieos lock reserve --ids A,B,C --agent <type> [--model <m>] [--scope small]` admits ad-hoc agents through the same
+  ledger and returns `admitted` (with the model to launch on) and `queued`. `lock list` shows `capacity`.
+  `tasks ready|dispatch` report `held_by_model` and `spilled`, and the chosen model is recorded on the lock and the
+  `dispatch` event. `tasks dispatch` resolves the model before locking, so `ready` and `dispatch` agree for FAILED tasks.
+- Critical-path ranking uses history-calibrated minutes plus ownership-serialization edges instead of fixed weights.
+  `plan check` and `autopilot` estimates honour the caps and spill.
+- Glob overlap is segment- and extension-aware (`src/**/*.ts` vs `*.tsx`, `docs/**/*.md` vs `*.png`, `*.json` vs `src/**`
+  are disjoint), conservatively: only provably disjoint pairs stop serializing tasks. A `FAIL (concurrent)` now needs a
+  running task whose files overlap the check's `paths`.
+
+### Added (orchestrator throughput)
+
+- `aieos tasks settle [--dry-run] [--json]`: risk-tiered batch verification. REPORTED tasks of complexity ≤ M that are
+  not P2 or critical, have no open recovery item or blocker finding and changed only owned files get one shared
+  `check run-many --if-stale` (plus scoped runs) and `task done`; everything else is returned as `needs_attention` for
+  the existing diff review and recovery. It never recovers or marks a failing task, and never runs a check the guard
+  would ask about.
+- `packet_delivery: "pointer"` (default): `tasks dispatch` returns a short `prompt` (claim, then `aieos task packet`)
+  instead of the 3 KB packet; `"inline"` keeps the old behaviour. `packet` stays in the JSON.
+
+### Changed (review, verify, planning and analysis)
+
+- Reviews are sized on the pending scope (`config models --review --scope pending`): small, non-sensitive scopes run on
+  sonnet. The security review is needed only for sensitive paths, P2 tasks or regulated projects (`review mark --reason
+  skipped-low-risk` records a skip; the final security review always runs). Cadence is `review.min_pending` (8) or idle
+  slots instead of every ~3 tasks. `review pending --slices N` splits the pending scope into balanced slices, one
+  reviewer each; the QA coverage review is per requirement group. Reviewers no longer re-run the tests.
+- Planner guidance targets S–M tasks, merges trivial requirements and requires `paths`/`scoped_command` on every
+  check. `plan check` warns (advisory) about unscoped checks, more than 40% XS tasks, an XL task on the critical path
+  and an estimate over `time_budget_minutes` (default 480), and prints the speculative estimate. Plans of more than 3
+  requirements fan out to task planners in groups of 2–4.
+- Analysis shards are about 150 files each (up to 16). `aieos analyze needs --kind architecture` skips the architecture
+  analyst when `architecture.md` is current (setup records `Analysed commit: <sha>`). Plan-stage baselines use `--if-stale`.
+- Autopilot proposals allow 20/30/45 tasks and 240/360/480 minutes (small/medium/large repositories); envelopes approved
+  earlier keep their own limits.
+
+### Changed (measurement)
+
+- `report timing` adds model use, spill-down, queue wait by cause (model cap, file ownership) and settle batches.
+  New events: `held_by_model`, `blocked_by_overlap`, `spilled`, `settle`. Rotated event logs are kept as
+  `events.<n>.jsonl` (up to 10) instead of overwriting `events.1.jsonl`, and timing reads them all.
 
 ### Changed (guard: fewer parked steps under autopilot)
 

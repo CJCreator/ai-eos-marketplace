@@ -1,8 +1,10 @@
+import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
-import { markReviewed, REVIEW_KINDS, reviewStatus } from '../lib/review.mjs';
+import { describeSlices, markReviewed, pendingScope, REVIEW_KINDS, reviewMinPending, reviewStatus, securityReviewNeeded, sliceScope } from '../lib/review.mjs';
 
-const USAGE = 'Usage: aieos review pending [--kind code|security] [--json] · aieos review mark <TASK...> [--kind code|security] [--reviewer REVIEW-NNN] · aieos review status [--kind code|security]';
+const USAGE = 'Usage: aieos review pending [--kind code|security] [--slices N] [--stage incremental|final] [--json] · aieos review mark <TASK...> [--kind code|security] [--reviewer REVIEW-NNN] [--reason skipped-low-risk] · aieos review status [--kind code|security]';
+export const SKIP_REASON = 'skipped-low-risk';
 
 function kindOf(flags) {
   if (flags.kind === undefined) return 'code';
@@ -11,35 +13,93 @@ function kindOf(flags) {
   return kind;
 }
 
+// incremental (default): tasks not yet reviewed; final: also the tasks whose only record is a skipped review.
+function stageOf(flags) {
+  if (flags.stage === undefined) return 'incremental';
+  const stage = typeof flags.stage === 'string' ? flags.stage.toLowerCase() : '';
+  if (!['incremental', 'final'].includes(stage)) throw new UsageError(`--stage must be incremental or final\n${USAGE}`);
+  return stage;
+}
+
+function slicesOf(flags) {
+  if (flags.slices === undefined) return null;
+  const n = Number(flags.slices);
+  if (!Number.isInteger(n) || n < 1 || n > 50) throw new UsageError(`--slices must be a whole number from 1 to 50\n${USAGE}`);
+  return n;
+}
+
 export async function run({ root, args, flags, out }) {
   const [sub = 'pending', ...rest] = args;
   if (sub === 'pending') {
     const kind = kindOf(flags);
-    const s = reviewStatus(root, { kind });
+    const stage = stageOf(flags);
+    const final = stage === 'final';
+    const slices = slicesOf(flags);
+    const { config } = loadConfig(root);
+    const s = reviewStatus(root, { kind, final });
+    const minPending = reviewMinPending(config);
+    const empty = s.pending.length === 0 && s.unowned.length === 0;
+    const data = {
+      kind, stage, pending: s.pending, unowned: s.unowned,
+      min_pending: minPending, due: s.pending.length >= minPending,
+      needed: !empty, reason: empty ? 'nothing to review' : null,
+    };
     const lines = [];
     for (const p of s.pending) lines.push(`${p.task_id} ${p.agent} (${p.reason}): ${p.files.join(', ') || 'no files'}`);
     if (s.unowned.length) lines.push(`Unowned changes: ${s.unowned.join(', ')}`);
     if (!s.git) lines.push('(not a git repository: only report files are considered)');
-    out.print(lines.join('\n') || `Nothing to review (${kind}): every VERIFIED task was reviewed and nothing changed since.`, {
-      kind, pending: s.pending, unowned: s.unowned,
-    });
+    // Security review only where it is needed (the final review always runs).
+    if (kind === 'security' && !final && !empty) {
+      const files = [...new Set([...s.pending.flatMap((p) => p.files), ...s.unowned])];
+      const risk = securityReviewNeeded(root, { task_ids: s.pending.map((p) => p.task_id), files }, { config });
+      data.needed = risk.needed;
+      data.reason = risk.reason;
+      data.risk = { sensitive: risk.sensitive, p2_tasks: risk.p2_tasks, regulated: risk.regulated };
+      if (risk.needed) {
+        lines.push(`Security review needed (${risk.reason}).`);
+      } else {
+        data.skip_reason = SKIP_REASON;
+        const ids = s.pending.map((p) => p.task_id);
+        lines.push(`Security review not needed (${risk.reason}). Record it: aieos review mark ${ids.join(' ')} --kind security --reason ${SKIP_REASON}`);
+      }
+    }
+    if (slices !== null) {
+      const scope = pendingScope(root, { kind, final, config });
+      const parts = describeSlices(root, scope, sliceScope(scope, slices), { kind, config, final });
+      data.slices = parts;
+      data.slice_count = parts.length;
+      data.scope = { files: scope.files.length, lines: scope.lines, sensitive: scope.sensitive, base: scope.base };
+      for (const p of parts) {
+        const who = [...p.task_ids, ...(p.unowned.length ? ['unowned changes'] : [])].join(', ');
+        const sens = p.sensitive.length ? `, sensitive: ${p.sensitive.join(', ')}` : '';
+        lines.push(`Slice ${p.index}/${parts.length}: ${who} (${p.lines} line(s), ${p.files.length} file(s)${sens}) -> ${p.model}${p.needed ? '' : ` [skip: ${p.needed_reason}]`}`);
+      }
+    }
+    out.print(lines.join('\n') || `Nothing to review (${kind}): every VERIFIED task was reviewed and nothing changed since.`, data);
     return 0;
   }
   if (sub === 'status') {
     const kind = kindOf(flags);
+    const { config } = loadConfig(root);
     const s = reviewStatus(root, { kind });
-    const data = { kind, verified: s.verified.length, reviewed: s.reviewed.length, pending: s.pending.length, unowned: s.unowned.length, pending_tasks: s.pending.map((p) => p.task_id) };
-    out.print(`Review (${kind}): ${data.reviewed} reviewed · ${data.pending} pending${data.pending ? ` (${data.pending_tasks.join(', ')})` : ''} · ${data.unowned} unowned changed file(s) · ${data.verified} VERIFIED`, data);
+    const min = reviewMinPending(config);
+    const data = {
+      kind, verified: s.verified.length, reviewed: s.reviewed.length, skipped: s.skipped.length, pending: s.pending.length, unowned: s.unowned.length,
+      pending_tasks: s.pending.map((p) => p.task_id), min_pending: min, due: s.pending.length >= min,
+    };
+    out.print(`Review (${kind}): ${data.reviewed} reviewed${data.skipped ? ` (${data.skipped} skipped as low risk)` : ''} · ${data.pending} pending${data.pending ? ` (${data.pending_tasks.join(', ')})` : ''} · ${data.unowned} unowned changed file(s) · ${data.verified} VERIFIED`, data);
     return 0;
   }
   if (sub === 'mark') {
     const kind = kindOf(flags);
     if (!rest.length) throw new UsageError(USAGE);
+    if (flags.reason === true || flags.reason === '') throw new UsageError(`--reason needs a value, for example --reason ${SKIP_REASON}\n${USAGE}`);
     const reviewer = typeof flags.reviewer === 'string' ? flags.reviewer : null;
-    const { marked, errors } = markReviewed(root, rest, { reviewer, kind });
+    const reason = typeof flags.reason === 'string' ? flags.reason : null;
+    const { marked, errors } = markReviewed(root, rest, { reviewer, kind, reason });
     if (errors.length) throw new RuleError('Cannot record the review', errors);
-    appendEvent(root, 'review', { task_ids: marked.map((m) => m.task_id), reviewer, kind });
-    out.print(`Reviewed (${kind}) ${marked.map((m) => m.task_id).join(', ')}${reviewer ? ` by ${reviewer}` : ''}`, { ok: true, kind, reviewer, marked });
+    appendEvent(root, 'review', { task_ids: marked.map((m) => m.task_id), reviewer, kind, ...(reason ? { reason } : {}) });
+    out.print(`${reason && !reviewer ? 'Recorded without a reviewer' : 'Reviewed'} (${kind}) ${marked.map((m) => m.task_id).join(', ')}${reviewer ? ` by ${reviewer}` : ''}${reason ? ` (${reason})` : ''}`, { ok: true, kind, reviewer, reason, marked });
     return 0;
   }
   throw new UsageError(USAGE);

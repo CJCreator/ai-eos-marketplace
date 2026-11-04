@@ -97,6 +97,76 @@ export function computeWaves(tasks) {
   return { waves, serialized, cycle: null };
 }
 
+// ---------------------------------------------------------------- advisory plan-shape warnings (1.10.0)
+// Warnings only: none of these is an error, none blocks approval or submission. They steer the plan toward
+// small tasks that run side by side and checks whose PASS is reused (path-fresh) instead of re-run in full.
+
+/** More XS tasks than this share of the plan (once it has more than XS_MIN_TASKS tasks) is a merge candidate. */
+export const XS_SHARE_LIMIT = 0.4;
+export const XS_MIN_TASKS = 8;
+/** `time_budget_minutes` used when the config has none (null or absent): ~8 h. */
+export const DEFAULT_TIME_BUDGET_MINUTES = 480;
+// Whole-repo checks by nature (a build, a lint, a typecheck, a dependency or secret scan are always affected).
+const WHOLE_REPO_CATEGORIES = new Set(['build', 'lint', 'typecheck', 'dependency', 'security']);
+
+const idList = (ids, max = 3) => (ids.length > max ? `${ids.slice(0, max).join(', ')} and ${ids.length - max} more` : ids.join(', '));
+
+/** Effective time budget in minutes: the configured positive number, else DEFAULT_TIME_BUDGET_MINUTES. */
+export function timeBudgetMinutes(config) {
+  const n = Number(config?.time_budget_minutes);
+  return config?.time_budget_minutes != null && Number.isFinite(n) && n > 0 ? { minutes: n, source: 'config' } : { minutes: DEFAULT_TIME_BUDGET_MINUTES, source: 'default' };
+}
+
+/**
+ * Advisory shape warnings over normalized tasks (pure):
+ * - a check (catalog of config.checks and the tasks' validation) without `paths` and without `scoped_command`
+ *   re-runs in full at every stage instead of reusing a path-fresh PASS (whole-repo categories are exempt);
+ * - more than XS_SHARE_LIMIT of the tasks are XS when there are more than XS_MIN_TASKS tasks: merge them;
+ * - an XL task on the critical path (`criticalPath`: task IDs) delays every dependent.
+ */
+export function planShapeWarnings(tasks, { config = null, criticalPath = [] } = {}) {
+  const warnings = [];
+  const byId = new Map(tasks.map((t) => [t.task_id, t]));
+
+  const checks = new Map();
+  const entry = (id) => {
+    if (!checks.has(id)) checks.set(id, { paths: false, scoped: false, whole: false, tasks: [] });
+    return checks.get(id);
+  };
+  for (const c of config?.checks || []) {
+    if (!c?.check_id) continue;
+    const e = entry(c.check_id);
+    e.paths ||= Array.isArray(c.paths) && c.paths.length > 0;
+    e.scoped ||= Boolean(c.scoped_command);
+    e.whole ||= WHOLE_REPO_CATEGORIES.has(c.category);
+  }
+  for (const t of tasks) {
+    for (const v of t.validation || []) {
+      if (!v?.check_id) continue;
+      const e = entry(v.check_id);
+      e.paths ||= Array.isArray(v.paths) && v.paths.length > 0;
+      e.scoped ||= Boolean(v.scoped_command);
+      e.whole ||= WHOLE_REPO_CATEGORIES.has(v.category);
+      if (!e.tasks.includes(t.task_id)) e.tasks.push(t.task_id);
+    }
+  }
+  for (const [checkId, e] of checks) {
+    if (!e.tasks.length || e.paths || e.scoped || e.whole) continue;
+    warnings.push(`${checkId} (${idList(e.tasks)}) has neither paths nor scoped_command, so integration, the gate and recovery re-run it in full instead of reusing a path-fresh PASS: add \`paths\` (root-anchored globs of the code and tests it covers) and, where the runner takes file arguments, a \`scoped_command\` with {files} (a deliberate whole-repo check may stay as it is)`);
+  }
+
+  const xs = tasks.filter((t) => t.complexity === 'XS');
+  if (tasks.length > XS_MIN_TASKS && xs.length / tasks.length > XS_SHARE_LIMIT) {
+    warnings.push(`${xs.length} of ${tasks.length} tasks (${Math.round((xs.length / tasks.length) * 100)}%) are XS, more than ${Math.round(XS_SHARE_LIMIT * 100)}%: merge adjacent trivial tasks (same agent, neighbouring files) into one S/M task, since every task costs a dispatch, a report and a verification (${idList(xs.map((t) => t.task_id), 8)})`);
+  }
+
+  const xl = criticalPath.filter((id) => byId.get(id)?.complexity === 'XL');
+  if (xl.length) {
+    warnings.push(`${xl.join(', ')} ${xl.length > 1 ? 'are' : 'is'} XL on the critical path (${criticalPath.join(' → ')}): split ${xl.length > 1 ? 'them' : 'it'} into S/M tasks with narrow ownership so the dependents can start sooner`);
+  }
+  return warnings;
+}
+
 /** Full deterministic plan validation. Returns { ok, errors, warnings, waves, plan, hash }. */
 export function planCheck(root, config) {
   const errors = [];
@@ -195,6 +265,9 @@ export function planCheck(root, config) {
     warnings.push(`${s.task} serialized after ${s.conflicts_with} (file ownership may overlap${globs.length ? `: ${globs.join(', ')}` : ''})`);
   }
 
+  const par = parallelism({ tasks }, waves);
+  warnings.push(...planShapeWarnings(tasks, { config, criticalPath: par.critical_path }));
+
   const unique = [...new Set(errors)];
   return {
     ok: unique.length === 0,
@@ -203,7 +276,7 @@ export function planCheck(root, config) {
     warnings: [...new Set(warnings)],
     waves,
     serialized,
-    parallelism: parallelism({ tasks }, waves),
+    parallelism: par,
     plan,
     hash: planHash(root),
   };

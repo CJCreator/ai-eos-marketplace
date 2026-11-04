@@ -174,29 +174,32 @@ test('tasks dispatch: rolling takes the critical path, waves keeps priority orde
   assert.equal(rolling.json.scheduling, 'rolling');
   assert.deepEqual(rolling.json.critical_path, ['TA-001', 'TB-001']);
   const [d] = rolling.json.dispatches;
-  assert.deepEqual([d.task_id, d.wave, d.rank, d.critical], ['TA-001', 1, 10, true]);
+  // rank is minutes of the remaining chain since 1.10.0: TA (S 10 + 2 verify) then TB (XL 60 + 2 verify).
+  assert.deepEqual([d.task_id, d.wave, d.rank, d.critical], ['TA-001', 1, 74, true]);
   const events = read(rolling.dir, 'engineering/.ai-eos/events.jsonl').trim().split('\n').map((l) => JSON.parse(l));
   const ev = events.find((e) => e.type === 'dispatch' && e.task_id === 'TA-001');
-  assert.deepEqual([ev.scheduling, ev.rank, ev.critical, ev.wave], ['rolling', 10, true, 1]);
+  assert.deepEqual([ev.scheduling, ev.rank, ev.critical, ev.wave], ['rolling', 74, true, 1]);
 
   const waves = run('waves');
   assert.equal(waves.json.scheduling, 'waves');
   assert.deepEqual(waves.json.dispatches.map((x) => [x.task_id, x.wave, x.critical]), [['TC-001', 1, false]], '1.5.0: wave 1 by priority');
 });
 
-test('models.max_concurrent caps opus and sonnet while other models fill the slots', () => {
+test('models.max_concurrent (default fable/opus/sonnet 5, haiku none) caps each family while other models fill the slots', () => {
   const mk = (id) => ({ task_id: id, files_owned: [`src/${id}/**`], depends_on: [], agent: 'backend-engineer', complexity: 'M', priority: 'normal' });
   const tasks = Array.from({ length: 30 }, (_, i) => mk(`T-${String(i).padStart(3, '0')}`));
   const family = (id) => (Number(id.slice(2)) < 12 ? 'opus' : Number(id.slice(2)) < 24 ? 'sonnet' : 'haiku');
-  const r = selectDispatchable({ plan: { tasks }, state: stateOf({}), locks: { locks: [] }, config: { max_parallel_agents: 25 }, modelOf: family });
+  const r = selectDispatchable({ plan: { tasks }, state: stateOf({}), locks: { locks: [] }, config: { max_parallel_agents: 50 }, modelOf: family });
   const count = (f) => r.dispatchable.filter((id) => family(id) === f).length;
-  assert.equal(count('opus'), 8);
-  assert.equal(count('sonnet'), 8);
+  assert.equal(count('opus'), 5);
+  assert.equal(count('sonnet'), 5);
   assert.equal(count('haiku'), 6);
-  assert.equal(r.dispatchable.length, 22);
-  assert.ok(r.held_by_model.length > 0);
-  const lowered = selectDispatchable({ plan: { tasks }, state: stateOf({}), locks: { locks: [] }, config: { max_parallel_agents: 25, models: { max_concurrent: { opus: 5, sonnet: 5 } } }, modelOf: family });
-  assert.equal(lowered.dispatchable.filter((id) => family(id) === 'opus').length, 5);
+  assert.equal(r.dispatchable.length, 16);
+  assert.equal(r.held_by_model.length, 14);
+  assert.deepEqual(r.spilled, [], 'no spillOf: nothing spills, over-cap tasks are held back');
+  const raised = selectDispatchable({ plan: { tasks }, state: stateOf({}), locks: { locks: [] }, config: { max_parallel_agents: 50, models: { max_concurrent: { opus: 8, sonnet: 8 } } }, modelOf: family });
+  assert.equal(raised.dispatchable.filter((id) => family(id) === 'opus').length, 8);
+  assert.equal(raised.dispatchable.filter((id) => family(id) === 'sonnet').length, 8);
   const off = selectDispatchable({ plan: { tasks }, state: stateOf({}), locks: { locks: [] }, config: { max_parallel_agents: 25, models: { enabled: false } }, modelOf: family });
   assert.equal(off.dispatchable.length, 25);
 });

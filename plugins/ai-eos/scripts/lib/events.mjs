@@ -18,15 +18,44 @@
 //   tool      { tool, agent_type, agent_id, task_id, summary } (a file written or command run; redacted)
 //   progress  { percent, phase }
 //   archive   { workflow_id, archive_dir, final_state }
-//   review    { task_ids, reviewer }                         (incremental review recorded by `aieos review mark`)
+//   review    { task_ids, reviewer, reason }                 (incremental review recorded by `aieos review mark`; reason e.g. 'skipped-low-risk')
 //   usage     { scope: 'workflow'|'agent'|'task'|'phase', id, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd, model }
+//   held_by_model     { tasks: [{ task_id, model, cap, adhoc? }], scheduling }   (ready work that waited because its model family was at its cap)
+//   blocked_by_overlap { tasks: [{ task_id, conflicts_with }], scheduling }      (ready work that waited because its files_owned overlapped a running task)
+//   spilled   { tasks: [{ task_id, from, to, cap }], scheduling }                 (work dispatched on a cheaper family because its own was full)
+//   settle    { settled, needs_attention, skipped, checks }                       (`aieos tasks settle`: counts and task ids of one batch verification)
+// dispatch and the lock `acquired` event also carry `model` (the family the task actually runs on) and `spilled_from`.
+//
+// Rotation: a log over 5 MB moves to the next free events.<n>.jsonl (events.1.jsonl is the oldest) and seq restarts in the
+// fresh events.jsonl. At most MAX_ROTATED rotated logs are kept. `readEvents(root, { all: true })` reads them all, oldest first.
 import fs from 'node:fs';
 import { nowIso, withLock } from './io.mjs';
 import { workspace } from './paths.mjs';
 
 export const EVENTS_FILE = 'events.jsonl';
 const ROTATE_BYTES = 5 * 1024 * 1024;
+const MAX_ROTATED = 10;
 const SUMMARY_MAX = 160;
+
+/** The rotated logs of this workspace, oldest first (events.1.jsonl, events.2.jsonl, …). */
+export function rotatedEventFiles(root) {
+  const dot = workspace(root).dot;
+  let names = [];
+  try { names = fs.readdirSync(dot); } catch { return []; }
+  return names.map((n) => /^events\.(\d+)\.jsonl$/.exec(n)).filter(Boolean)
+    .sort((a, b) => Number(a[1]) - Number(b[1])).map((m) => `${dot}/${m[0]}`);
+}
+
+/** Move the full log to the next free events.<n>.jsonl and drop the oldest beyond MAX_ROTATED. Never overwrites. */
+function rotate(root, file) {
+  const dot = workspace(root).dot;
+  const existing = rotatedEventFiles(root);
+  const last = existing.length ? Number(/events\.(\d+)\.jsonl$/.exec(existing[existing.length - 1])[1]) : 0;
+  fs.renameSync(file, `${dot}/events.${last + 1}.jsonl`);
+  for (const old of [...existing].slice(0, Math.max(0, existing.length + 1 - MAX_ROTATED))) {
+    try { fs.rmSync(old, { force: true }); } catch { /* best effort */ }
+  }
+}
 
 export function eventsPath(root) {
   return `${workspace(root).dot}/${EVENTS_FILE}`;
@@ -52,7 +81,7 @@ export function appendEvent(root, type, fields = {}) {
       try {
         const st = fs.statSync(file);
         if (st.size > ROTATE_BYTES) {
-          fs.renameSync(file, `${ws.dot}/events.1.jsonl`);
+          rotate(root, file);
         } else if (st.size > 0) {
           seq = lastSeq(file) + 1;
         }
@@ -89,21 +118,26 @@ function lastSeq(file) {
 
 /**
  * Read events. `since` skips sequence numbers up to and including it; `types` filters; `last`
- * keeps the newest N. Corrupt lines are skipped.
+ * keeps the newest N. Corrupt lines are skipped. `all: true` also reads the rotated logs, oldest first
+ * (for whole-run analysis such as `aieos report timing`; seq restarts per file, so use `since` without it).
  */
-export function readEvents(root, { since = 0, types = null, last = null } = {}) {
-  const file = eventsPath(root);
-  if (!fs.existsSync(file)) return [];
+export function readEvents(root, { since = 0, types = null, last = null, all = false } = {}) {
+  const current = eventsPath(root);
+  const files = [...(all ? rotatedEventFiles(root) : []), ...(fs.existsSync(current) ? [current] : [])];
   const want = types ? new Set(types) : null;
   const out = [];
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-    if (!line) continue;
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    if (!e || typeof e !== 'object' || typeof e.type !== 'string') continue;
-    if (since && e.seq <= since) continue;
-    if (want && !want.has(e.type)) continue;
-    out.push(e);
+  for (const file of files) {
+    let text = '';
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      if (!e || typeof e !== 'object' || typeof e.type !== 'string') continue;
+      if (since && e.seq <= since) continue;
+      if (want && !want.has(e.type)) continue;
+      out.push(e);
+    }
   }
   return last ? out.slice(-last) : out;
 }

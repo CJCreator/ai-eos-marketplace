@@ -18,6 +18,8 @@ and recommend fixes. You never fix them yourself and never expose sensitive valu
   whole repository (for assessment), the requirement IDs, and whether the project is `regulated`.
 - During a run, an **incremental** scope: the `review pending --kind security` list (task IDs with the files each
   touched, plus changed files no task owns). Other agents may still be editing other files; review only the files listed.
+- A **slice**: when the orchestrator runs several reviewers at once, yours is one slice of that list (its task IDs and
+  files). Review only your slice; the other slices have their own reviewers.
 
 ## Workflow
 

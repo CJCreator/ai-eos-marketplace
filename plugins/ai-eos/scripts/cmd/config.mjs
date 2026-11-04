@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../lib/config.mjs';
-import { spawnSync } from 'node:child_process';
 import { agentModels, BY_COMPLEXITY, reviewModels } from '../lib/models.mjs';
-import { sensitiveKind } from '../lib/policy.mjs';
+import { measureFiles, pendingScope, REVIEW_KINDS, securityReviewNeeded } from '../lib/review.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { pluginRoot } from '../lib/paths.mjs';
 import { installSettingsStatus } from '../lib/settings-check.mjs';
@@ -35,14 +34,39 @@ export async function run({ root, args, flags = {}, out }) {
     return 0;
   }
   if (sub === 'models' && flags.review) {
-    // Reviewer models sized to the change under review (git diff against the base plus untracked files).
+    // Reviewer models sized to the change under review. Default scope `branch`: the whole git diff against the base
+    // plus untracked files (the final review). `--scope pending [--kind code|security]`: only the files of VERIFIED
+    // tasks not yet reviewed for that kind (both kinds when --kind is absent) plus unowned changes (incremental review).
     const { config } = loadConfig(root);
-    const diff = measureDiff(root, flags.base && flags.base !== true ? String(flags.base) : null, config);
+    const base = flags.base && flags.base !== true ? String(flags.base) : null;
+    const scope = flags.scope === undefined ? 'branch' : String(flags.scope).toLowerCase();
+    if (!['branch', 'pending'].includes(scope)) throw new UsageError('--scope must be branch (the whole diff, the default) or pending (VERIFIED tasks not yet reviewed)');
+    if (flags.kind !== undefined && !REVIEW_KINDS.includes(String(flags.kind).toLowerCase())) throw new UsageError(`--kind must be one of: ${REVIEW_KINDS.join(', ')}`);
+    let diff;
+    let pending = null;
+    let security = null;
+    if (scope === 'pending') {
+      const kind = flags.kind === undefined ? null : String(flags.kind).toLowerCase();
+      const ps = pendingScope(root, { kind, config, base });
+      diff = { base: ps.base, files: ps.files.length, lines: ps.lines, sensitive: ps.sensitive };
+      pending = ps.tasks.map((t) => t.task_id);
+      if (kind !== 'code') {
+        const risk = securityReviewNeeded(root, { task_ids: pending, files: ps.files }, { config });
+        security = { needed: ps.files.length > 0 && risk.needed, reason: ps.files.length > 0 ? risk.reason : 'nothing pending' };
+      }
+    } else {
+      diff = measureDiff(root, base, config);
+    }
     const models = reviewModels(config, diff);
+    const where = scope === 'pending' ? ` in the pending scope (${pending.length} task(s))` : '';
     out.print(
-      [`Review of ${diff.files} file(s), ${diff.lines} changed line(s) against ${diff.base}${diff.sensitive.length ? `; sensitive: ${diff.sensitive.join(', ')}` : ''}:`,
-        ...Object.entries(models).map(([a, r]) => `  ${a.padEnd(22)} ${r.model.padEnd(8)} ${r.reason}`)].join('\n'),
-      { ok: true, diff, review_models: Object.fromEntries(Object.entries(models).map(([a, r]) => [a, r.model])), reasons: models },
+      [`Review of ${diff.files} file(s), ${diff.lines} changed line(s)${where} against ${diff.base}${diff.sensitive.length ? `; sensitive: ${diff.sensitive.join(', ')}` : ''}:`,
+        ...Object.entries(models).map(([a, r]) => `  ${a.padEnd(22)} ${r.model.padEnd(8)} ${r.reason}`),
+        ...(security ? [`  security review ${security.needed ? 'needed' : 'not needed'}: ${security.reason}`] : [])].join('\n'),
+      {
+        ok: true, scope, diff, review_models: Object.fromEntries(Object.entries(models).map(([a, r]) => [a, r.model])), reasons: models,
+        ...(pending ? { pending_tasks: pending, ...(security ? { security } : {}) } : {}),
+      },
     );
     return 0;
   }
@@ -122,7 +146,7 @@ export async function run({ root, args, flags = {}, out }) {
     out.print(lines.join(' '), { ok: true, file, added, user_file: userFile, ...(suggestedAdded ? { suggested_added: suggestedAdded } : {}) });
     return 0;
   }
-  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--base <ref>]] | aieos config settings-template | aieos config install-settings [--check] [--local] [--auto] [--apply-suggested]');
+  throw new UsageError('Usage: aieos config validate | aieos config models [--review [--scope branch|pending] [--kind code|security] [--base <ref>]] | aieos config settings-template | aieos config install-settings [--check] [--local] [--auto] [--apply-suggested]');
 }
 
 /**
@@ -159,33 +183,8 @@ export function mergeSettings(current, template, { local = false } = {}) {
   return out;
 }
 
-/** Changed lines/files (excluding engineering/) between a base and the working tree, plus untracked files. */
+/** Changed lines/files (excluding engineering/) between a base and the working tree, plus untracked files: the whole branch. */
 export function measureDiff(root, base, config) {
-  const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
-  let ref = base;
-  if (!ref) {
-    for (const cand of ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']) {
-      const mb = git('merge-base', 'HEAD', cand);
-      if (mb.status === 0 && mb.stdout.trim()) { ref = mb.stdout.trim(); break; }
-    }
-  }
-  if (!ref) ref = git('rev-parse', '--verify', '-q', 'HEAD').status === 0 ? 'HEAD' : null;
-  let lines = 0;
-  const files = new Set();
-  if (ref) {
-    const r = git('diff', '--numstat', ref, '--', '.', ':(exclude)engineering');
-    for (const row of (r.stdout || '').split('\n').filter(Boolean)) {
-      const [add, del, file] = row.split('\t');
-      lines += (Number(add) || 0) + (Number(del) || 0);
-      files.add(file);
-    }
-  }
-  const untracked = git('ls-files', '--others', '--exclude-standard', '--', '.', ':(exclude)engineering');
-  for (const file of (untracked.stdout || '').split('\n').filter(Boolean)) {
-    files.add(file);
-    try { lines += fs.readFileSync(path.join(root, file), 'utf8').split('\n').length; } catch { /* unreadable: counted as a file only */ }
-  }
-  const extra = config.guards?.extra_sensitive_paths || [];
-  const sensitive = [...files].filter((f) => sensitiveKind(f, extra));
-  return { base: ref || 'working tree', files: files.size, lines, sensitive };
+  const { base: ref, files, lines, sensitive } = measureFiles(root, { base, extra: config.guards?.extra_sensitive_paths || [] });
+  return { base: ref, files, lines, sensitive };
 }

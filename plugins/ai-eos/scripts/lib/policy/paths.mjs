@@ -118,7 +118,10 @@ export function isEngineProtected(rel) {
 export function targetTouchesEngine(rel) {
   if (isEngineProtected(rel)) return true;
   if (/[*?[{]/.test(rel)) {
-    return ENGINE_PROTECTED.some((g) => globsMayOverlap(rel, g, opts({ anchored: true }))) || globsMayOverlap(rel, 'engineering/.ai-eos/**', opts({ anchored: true }));
+    // A shell target names an entry and a recursive command (rm -r *, mv, cp -r) reaches everything below it, so a target
+    // that could be an ancestor of engine records counts: prefix-compatible, not the segment-precise ownership test.
+    const touch = opts({ anchored: true, prefixOnly: true });
+    return ENGINE_PROTECTED.some((g) => globsMayOverlap(rel, g, touch)) || globsMayOverlap(rel, 'engineering/.ai-eos/**', touch);
   }
   return false;
 }

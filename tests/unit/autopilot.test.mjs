@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
-import { approveAutopilot, autopilotStatus, autoReplanAllowed, evaluatePlan, NEVER_TAGS } from '../../plugins/ai-eos/scripts/lib/autopilot.mjs';
+import { approveAutopilot, autopilotStatus, autoReplanAllowed, evaluatePlan, LIMIT_FOR, LIMITS, NEVER_TAGS } from '../../plugins/ai-eos/scripts/lib/autopilot.mjs';
 import { autopilotHash, loadApprovals } from '../../plugins/ai-eos/scripts/lib/approvals.mjs';
 import { autopilotBlockHash, canonicalJson } from '../../plugins/ai-eos/scripts/lib/config.mjs';
 import { validateWith } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
@@ -67,8 +67,8 @@ describe('AP-1: autopilot propose', () => {
       assert.ok(ap.forbidden_paths.includes(p), `forbidden ${p}`);
     }
     assert.deepEqual(ap.p2, { allow: ['dependency_add'], ecosystems: ['npm'], dependency_allowlist: [] });
-    assert.equal(ap.max_tasks, 12);
-    assert.equal(ap.max_estimate_minutes, 180);
+    assert.equal(ap.max_tasks, 20, 'a small repository proposes 20 tasks');
+    assert.equal(ap.max_estimate_minutes, 240, 'and 240 minutes');
     assert.deepEqual(ap.recovery, { auto_reopen: 1, auto_replan: 1 });
     assert.equal(ap.commit, true);
     assert.deepEqual(ap.questions.ask, ['security', 'data_loss', 'scope_conflict']);
@@ -77,6 +77,7 @@ describe('AP-1: autopilot propose', () => {
     assert.match(summary, /allowed_paths src\/\*\*: .*code file/);
     assert.match(summary, /p2\.dependency_add: allowed for npm \(package\.json\)/);
     assert.match(summary, /small repository \(\d+ source file/);
+    assert.match(summary, /max_tasks 20, max_estimate_minutes 240 \(~4 h\)/, 'the limits are in the summary');
     assert.match(summary, /checks: 1 registered \(CHK-UNIT\)/);
     // The rest of the config is preserved and the result validates.
     const c = cfg(dir);
@@ -85,6 +86,43 @@ describe('AP-1: autopilot propose', () => {
     assert.deepEqual(validateWith('config', c), []);
     assert.equal(r.json.status.valid, false);
     assert.equal(r.json.next, '/ai-eos:decide approve autopilot');
+  });
+
+  test('1.10 limits: small 20 tasks / 240 min, medium 30 / 360, large 45 / 480, chosen by source file count', () => {
+    assert.deepEqual(LIMITS.map(({ size, max_tasks: t, max_estimate_minutes: m }) => [size, t, m]), [
+      ['small', 20, 240], ['medium', 30, 360], ['large', 45, 480],
+    ]);
+    for (const [files, size] of [[0, 'small'], [500, 'small'], [501, 'medium'], [5000, 'medium'], [5001, 'large'], [90000, 'large']]) {
+      assert.equal(LIMIT_FOR(files).size, size, `${files} files`);
+    }
+    // Every proposed tier validates against the config schema (max_tasks ≤ 500) and widens the old 12/18/25 and 180/270/360.
+    for (const [limit, old] of [[LIMITS[0], [12, 180]], [LIMITS[1], [18, 270]], [LIMITS[2], [25, 360]]]) {
+      assert.deepEqual(validateWith('config', { schema_version: 1, autopilot: { allowed_paths: ['src/**'], forbidden_paths: ['.github/**'], max_tasks: limit.max_tasks, max_estimate_minutes: limit.max_estimate_minutes } }), []);
+      assert.ok(limit.max_tasks > old[0] && limit.max_estimate_minutes > old[1]);
+    }
+  });
+
+  test('propose prints the limits and a task budget that fits an 8 hour plan', () => {
+    const dir = project();
+    const r = aieos(dir, ['autopilot', 'propose']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^Limits: 20 tasks, 240 min \(small repository\); a larger plan is parked for you$/m);
+    assert.match(r.stdout, /max_tasks 20, max_estimate_minutes 240 \(~4 h\): small repository/);
+    const json = aieos(dir, ['autopilot', 'propose', '--json']).json;
+    assert.deepEqual(json.limits, { max_tasks: 20, max_estimate_minutes: 240, size: 'small' });
+  });
+
+  test('an envelope approved with the old 12/180 limits stays valid; only a new proposal moves to the new numbers', () => {
+    const dir = project();
+    aieos(dir, ['autopilot', 'propose']);
+    editAutopilot(dir, (ap) => { ap.max_tasks = 12; ap.max_estimate_minutes = 180; });
+    approveAutopilot(dir, { source: 'UserPromptExpansion', sessionId: 's' });
+    assert.equal(autopilotStatus(dir).valid, true, 'validation reads the approved block, not LIMITS');
+    const v = evaluatePlan({ tasks: [task('BE-001')] }, cfg(dir), { rolling_ms: 200 * 60000 }, { root: dir });
+    assert.ok(v.reasons.some((x) => /estimate 200 min exceeds max_estimate_minutes 180/.test(x)), `the approved 180 min limit still binds: ${v.reasons.join('; ')}`);
+    const re = aieos(dir, ['autopilot', 'propose', '--json']).json;
+    assert.equal(re.approval_voided, true, 're-proposing widens the envelope: the developer approves it again');
+    assert.ok(re.changed.includes('~ max_tasks: 12 → 20') && re.changed.includes('~ max_estimate_minutes: 180 → 240'), re.changed.join('\n'));
   });
 
   test('is idempotent and shows a diff when the repository changes', () => {
@@ -366,9 +404,9 @@ describe('AP-3: plan auto-approval', () => {
     aieos(dir, ['autopilot', 'propose']);
     const config = cfg(dir);
     const plan = { tasks: [task('BE-001', { files_deleted: ['public/app.js'] }), task('BE-002', { files_owned: ['engineering/ai-eos.config.json'] })] };
-    const v = evaluatePlan(plan, config, { rolling_ms: 200 * 60000 }, { root: dir });
+    const v = evaluatePlan(plan, config, { rolling_ms: 300 * 60000 }, { root: dir });
     assert.equal(v.inside, false);
-    assert.ok(v.reasons.some((x) => /estimate 200 min exceeds max_estimate_minutes 180/.test(x)), v.reasons.join('\n'));
+    assert.ok(v.reasons.some((x) => /estimate 300 min exceeds max_estimate_minutes 240/.test(x)), v.reasons.join('\n'));
     assert.ok(v.reasons.some((x) => /governance/.test(x)), v.reasons.join('\n'));
     assert.ok(v.reasons.includes('BE-001 deletes public/app.js, which it does not own'), v.reasons.join('\n'));
     write(dir, 'engineering/.ai-eos/inbox.json', { items: [{ id: 'D-001', kind: 'question', category: 'security', summary: 'Who may delete tasks?', status: 'open', options: [], blocks: [] }] });

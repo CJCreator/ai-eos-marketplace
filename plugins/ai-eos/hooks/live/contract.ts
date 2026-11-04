@@ -12,7 +12,7 @@ export const EMPTY_USAGE: Usage = {
 }
 
 /** `max_parallel_agents` when the config does not say (mirrored from scripts/lib/config.mjs). */
-export const DEFAULT_MAX_PARALLEL_AGENTS = 25
+export const DEFAULT_MAX_PARALLEL_AGENTS = 50
 
 /** `overdue_factor` when the config does not say: a running task past 2 × its estimate is overdue (mirrored from scripts/lib/config.mjs). */
 export const DEFAULT_OVERDUE_FACTOR = 2

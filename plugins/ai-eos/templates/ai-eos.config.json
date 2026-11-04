@@ -12,6 +12,7 @@
   "time_budget_minutes": 480,
   "packet_delivery": "pointer",
   "review": { "min_pending": 8 },
+  "verify_budget_minutes": 20,
   "overdue_factor": 2,
   "commit_on_ship": false,
   "auto_allow": true,

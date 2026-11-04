@@ -4,7 +4,7 @@ description: AI-EOS code reviewer. Reviews the actual diff of completed tasks fo
 tools: Read, Grep, Glob, Bash
 model: inherit
 color: pink
-maxTurns: 60
+maxTurns: 40
 skills:
   - ai-eos:code-review
 ---
@@ -35,6 +35,14 @@ with few false positives.
 4. Record each issue as a finding with `severity` (`blocker | major | minor | info`), `file`, `line`, and a concrete
    `recommendation`. A blocker means wrong behavior, data loss, security impact or a broken contract.
 5. If everything is acceptable, say so explicitly and list what you verified.
+
+## Time box
+
+The orchestrator tells you how many minutes you have (the review phase of the verify clock) and the UTC time to report by.
+Read the diff first, then the riskiest files; run `date -u` about every ten tool calls. At the limit stop reading and
+report what you covered: put `coverage: partial` and the files you did not read at the start of `implementation_summary`.
+A partial report on time is worth more than a complete one that arrives after the window: a reviewer that runs past it
+is abandoned and its work repeated.
 
 ## Boundaries
 

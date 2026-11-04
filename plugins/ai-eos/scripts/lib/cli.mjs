@@ -8,7 +8,7 @@ const BOOLEAN_FLAGS = new Set([
 
 // Flags that are boolean only for one command (elsewhere they take a value: `recovery open --check CHK`,
 // `guard explain --write <path>`).
-const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['write']) };
+const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['write']), review: new Set(['start', 'park']) };
 
 export function parseArgs(argv) {
   const command = argv.find((a) => Object.hasOwn(COMMAND_BOOLEAN_FLAGS, a));
@@ -93,7 +93,7 @@ Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>..
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}']
             check affected [--task T | --files a,b | --since-pass] · check run <CHK> --files a,b (scoped run over those files)
             gate [--for release] [--complete]
-            review pending [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] · review status
+            review pending [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] · review status · review clock [--start | --park --reason <text>] [--json] (the verify_budget_minutes window of the final review and checks)
 Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>
             recovery attempt <REC> · recovery list · finding add|resolve|list
             resume [--apply] (locks, reservations and IN_PROGRESS tasks left by a previous session that died; --apply frees them)

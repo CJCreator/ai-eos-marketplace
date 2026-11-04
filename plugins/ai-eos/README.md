@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.10.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.10.1 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -244,6 +244,7 @@ may never decide: [docs/governance.md](docs/governance.md#autopilot).
 | `time_budget_minutes` | `480` | `plan check` warns when the estimate exceeds it and names the critical-path tasks to split (`null` means the default; set a large number to relax it) |
 | `packet_delivery` | `pointer` | `pointer`: `tasks dispatch` hands each agent a short prompt (claim, then `aieos task packet`) instead of re-emitting the whole packet; `inline` keeps the full packet as the prompt |
 | `review.min_pending` | `8` | An incremental review is due once this many verified tasks are pending review, or when slots would otherwise sit idle |
+| `verify_budget_minutes` | `20` | Window for the whole final review and verification (reviews, checks, corrections, re-verification, delta review, gate), split 35 % review / 30 % fix / 65-100 % verify. After it, no new review or correction starts, and a run with a blocker still open parks for you; the gate never passes with an open blocker. `0` = no deadline. `aieos review clock` shows it |
 | `overdue_factor` | `2` | A task running longer than this × its estimate is flagged `OVERDUE` |
 | `commit_on_ship` | `false` | Without an approved envelope, `/ai-eos:go` commits the result after a passing gate (with one, `autopilot.commit` decides) |
 | `guards.concerns` | `ask` | `classifier`: in auto mode, deletions, unplanned P2 and off-plan edits go to Claude Code's classifier instead of you |

@@ -68,7 +68,7 @@ export const ORCHESTRATOR_AIEOS = (p) => {
     // does not list it, so subagents are denied). It runs only checks whose command the guard finds clean (lib/settle.mjs
     // asks the same guard `check run` goes through); `lock reserve --ids A,B --agent T` is the same `lock reserve`.
     analyze: ['shards', 'merge', 'needs'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch', 'settle'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
-    recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark'],
+    recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark', 'clock'],
     autopilot: ['propose', 'replan'], inbox: ['park'], notify: ['detect', 'test'],
   };
   return a === 'gate' || Boolean(ops[a]?.includes(b));

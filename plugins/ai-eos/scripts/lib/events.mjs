@@ -24,6 +24,7 @@
 //   blocked_by_overlap { tasks: [{ task_id, conflicts_with }], scheduling }      (ready work that waited because its files_owned overlapped a running task)
 //   spilled   { tasks: [{ task_id, from, to, cap }], scheduling }                 (work dispatched on a cheaper family because its own was full)
 //   settle    { settled, needs_attention, skipped, checks }                       (`aieos tasks settle`: counts and task ids of one batch verification)
+//   clock     { action: 'started'|'parked', budget_minutes, attempt, reason }     (`aieos review clock`: the final review and verification window, lib/verifyclock.mjs)
 // dispatch and the lock `acquired` event also carry `model` (the family the task actually runs on) and `spilled_from`.
 //
 // Rotation: a log over 5 MB moves to the next free events.<n>.jsonl (events.1.jsonl is the oldest) and seq restarts in the

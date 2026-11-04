@@ -101,8 +101,20 @@
       }
     },
     "time_budget_minutes": {
-      "description": "When the rolling estimate of a plan exceeds this, `plan check` warns and names the L/XL critical-path tasks to split. null = no budget.",
+      "description": "When the rolling estimate of a plan exceeds this, `plan check` warns and names the L/XL critical-path tasks to split. null or absent = the default of 480 minutes; set a large number to relax it.",
       "type": ["integer", "null"], "minimum": 1
+    },
+    "packet_delivery": {
+      "description": "How `tasks dispatch` hands a task to its agent. \"pointer\" (default): a short prompt that tells the agent to run `aieos claim` and `aieos task packet` itself. \"inline\": the full packet is the prompt.",
+      "enum": ["pointer", "inline"]
+    },
+    "review": {
+      "description": "Incremental review cadence.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_pending": { "description": "An incremental review is due once this many verified tasks are pending review, or when agent slots would otherwise sit idle. Default 8.", "type": "integer", "minimum": 1 }
+      }
     },
     "overdue_factor": {
       "description": "A running task is OVERDUE once it has run longer than this × its estimate (lock list, tasks ready, status, live view).",

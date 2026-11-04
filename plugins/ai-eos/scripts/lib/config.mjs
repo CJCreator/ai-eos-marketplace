@@ -33,7 +33,13 @@ export const DEFAULTS = Object.freeze({
   // plus a fixed verification cost per task (scripts/lib/estimate.mjs).
   estimates: { XS: 5, S: 10, M: 20, L: 35, XL: 60, verify_minutes: 2 },
   // `plan check` warns (and names the L/XL critical-path tasks to split) when the rolling estimate exceeds this.
-  time_budget_minutes: null,
+  // null or absent means the default budget of 480 minutes (plan.mjs timeBudgetMinutes); set a large number to relax it.
+  time_budget_minutes: 480,
+  // "pointer": `tasks dispatch` returns a short prompt that tells the agent to claim and fetch its own packet
+  // (the orchestrator re-emits a few lines, not ~3 KB). "inline": the full packet is the prompt, as before.
+  packet_delivery: 'pointer',
+  // Review cadence: an incremental review is due once this many verified tasks are pending review (review.mjs).
+  review: { min_pending: 8 },
   // A running task past overdue_factor × its estimate is OVERDUE (`lock list`, `tasks ready`, status).
   overdue_factor: 2,
   // /ai-eos:go commits the result when true.

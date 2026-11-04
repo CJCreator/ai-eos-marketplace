@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildTrace } from './trace.mjs';
-import { appendEvent } from './events.mjs';
+import { appendEvent, rotatedEventFiles } from './events.mjs';
 import { ENGINEERING_FILES, initWorkspace } from './init.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, exists, nowIso, readText } from './io.mjs';
 import { pluginRoot, workspace } from './paths.mjs';
@@ -75,7 +75,7 @@ export function resetLiveWorkspace(root, { workflowId, archivedTo = null } = {})
   };
   for (const key of RUNTIME_JSON) rm(ws[key]);
   for (const name of RUNTIME_DOT_FILES) rm(`${ws.dot}/${name}`);
-  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, `${ws.dot}/events.1.jsonl`, `${ws.dot}/usage.json`]) rm(target);
+  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, ...rotatedEventFiles(root), `${ws.dot}/usage.json`]) rm(target);
   // analysis/ and drafts/ hold the fan-out fragments and plan drafts (P11/P12) of this workflow.
   for (const d of [ws.reports, ws.evidence, ws.checkpoints, `${ws.dot}/analysis`, `${ws.dot}/drafts`]) rm(d, true);
   for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) rm(path.join(ws.dot, lock));

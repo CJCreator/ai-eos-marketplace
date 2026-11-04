@@ -47,11 +47,13 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
    has none) were editing. No recovery item, no attempt. Re-run it after they report. Any other FAIL: follow the
    `failure-recovery` skill. Blocked agents: read their blockers; resolve them with the developer or re-plan (a plan
    change requires re-approval).
-8. Every ~3 VERIFIED tasks: reserve each reviewer's ID (`aieos lock reserve REVIEW-NNN --agent code-reviewer`,
-   `aieos lock reserve SEC-NNN --agent security-engineer`), then in one message, each prompt starting with
+8. When `aieos review pending --json` reports `due` (8 or more VERIFIED tasks pending review) or slots would
+   otherwise sit idle: reserve each reviewer's ID (`aieos lock reserve --ids REVIEW-NNN,SEC-NNN --agent code-reviewer`
+   for code, the same for `security-engineer`; reviewers count against the per-model caps), launch only the admitted
+   IDs on the `model` returned (re-reserve the queued ones after a SubagentStop), in one message, each prompt starting with
    "Run `aieos claim <ID>` first.": background `ai-eos:code-reviewer` (`REVIEW-NNN`) on
-   `aieos review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on `--kind security`, reserved first (no parallel slot),
-   skipping one whose lists are empty. After its findings are handled:
+   `aieos review pending --kind code --json` and `ai-eos:security-engineer` (`SEC-NNN`) on `--kind security`
+   (`needed: false` means mark it with `--reason skipped-low-risk`), skipping one whose lists are empty. After its findings are handled:
    `aieos review mark <TASK>... --kind code|security --reviewer REVIEW-NNN|SEC-NNN`.
 9. If a completion notification never comes and `aieos lock list` marks the lock `STALE`: `aieos lock release --stale`
    and re-dispatch once.

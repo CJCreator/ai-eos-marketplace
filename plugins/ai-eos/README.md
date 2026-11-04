@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.9.1 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 1.10.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -235,13 +235,15 @@ may never decide: [docs/governance.md](docs/governance.md#autopilot).
 | `autopilot` | absent | The envelope `/ai-eos:setup` proposes (`aieos autopilot propose`): `enabled`, `allowed_paths`, `forbidden_paths`, `p2` (`allow`, `ecosystems`, `dependency_allowlist`), `max_tasks`, `max_estimate_minutes`, `recovery`, `commit`, `questions.ask`, `summary`. Active only after `/ai-eos:decide approve autopilot`; any edit voids the approval. See the [developer guide](docs/developer-guide.md#autopilot-18) |
 | `require_plan_approval` | `true` | Plans need an approval before implementation: automatic inside an approved envelope, otherwise `/ai-eos:decide approve plan` |
 | `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
-| `max_parallel_agents` | `25` | Agents dispatched at once (max 50), background reviewers included. Per model family: `models.max_concurrent` (default opus 8, sonnet 8, haiku the rest) |
+| `max_parallel_agents` | `50` | Overall safety ceiling on agents running at once (max 100): task agents, analysts, planners and reviewers together. What normally bounds the pool is `models.max_concurrent` (default fable, opus and sonnet 5 each, haiku no cap). When a family is full, eligible work runs on the next cheaper model (`models.spill`) instead of waiting; P2, critical, recovery and XL work waits for its own model |
 | `scheduling` | `rolling` | `rolling`: dispatch ready tasks from any wave, critical path first. `waves`: one wave at a time (1.5 behaviour). `speculative` (opt-in, 1.9): also start a task whose dependencies are REPORTED but not yet VERIFIED (`⚡`); it is restored and re-queued if one fails |
 | `verification` | `rolling` | `rolling`: verify each task as it reports, while others run. `wave`: verify only when no agent runs (1.5 behaviour) |
 | `parallel_checks` | `auto` | Checks `check run-many` runs at once: `auto` = cpus − 1 within 2–8, or a number (1 = serial); a check with `"serial": true` always runs alone |
 | `stale_lock_minutes` | `45` | A task lock with no agent activity for this long is flagged stale (`aieos lock release --stale`) |
 | `estimates` | `{XS:5,S:10,M:20,L:35,XL:60}` | Minutes per task complexity for `plan check`'s estimate until 3 past samples exist; `verify_minutes` (2) per task |
-| `time_budget_minutes` | `null` | `plan check` warns when the estimate exceeds it and names the critical-path tasks to split |
+| `time_budget_minutes` | `480` | `plan check` warns when the estimate exceeds it and names the critical-path tasks to split (`null` means the default; set a large number to relax it) |
+| `packet_delivery` | `pointer` | `pointer`: `tasks dispatch` hands each agent a short prompt (claim, then `aieos task packet`) instead of re-emitting the whole packet; `inline` keeps the full packet as the prompt |
+| `review.min_pending` | `8` | An incremental review is due once this many verified tasks are pending review, or when slots would otherwise sit idle |
 | `overdue_factor` | `2` | A task running longer than this × its estimate is flagged `OVERDUE` |
 | `commit_on_ship` | `false` | Without an approved envelope, `/ai-eos:go` commits the result after a passing gate (with one, `autopilot.commit` decides) |
 | `guards.concerns` | `ask` | `classifier`: in auto mode, deletions, unplanned P2 and off-plan edits go to Claude Code's classifier instead of you |

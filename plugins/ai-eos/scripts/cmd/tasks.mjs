@@ -6,7 +6,7 @@ import { UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
 import { taskEstimateMs, taskMinutes } from '../lib/estimate.mjs';
 import { annotateLocks, loadLocks } from '../lib/locks.mjs';
-import { renderPacket } from '../lib/packet.mjs';
+import { dispatchPrompt } from '../lib/packet.mjs';
 import { acquireLock } from './lock.mjs';
 import { recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { taskById } from '../lib/plan.mjs';
@@ -183,7 +183,7 @@ export async function run({ root, args, flags, out }) {
         critical: sel.critical_path.includes(id), estimate_ms: taskEstimateMs(task, sel.est), speculative: sel.speculative?.includes(id) ?? false, description: `${id}: ${task.title}`,
       };
       appendEvent(root, 'dispatch', { ...dispatch, scheduling: sel.scheduling });
-      dispatches.push({ ...dispatch, model_reason: reason, packet: renderPacket(root, task) });
+      dispatches.push({ ...dispatch, model_reason: reason, ...dispatchPrompt(root, task, { config }) });
     }
     // What the scheduler held back this round, for `report timing` (events: held_by_model, blocked_by_overlap,
     // spilled; each { tasks: [...], scheduling }, written only when non-empty; `spilled` lists dispatched tasks only).
@@ -197,7 +197,7 @@ export async function run({ root, args, flags, out }) {
       heldText(sel.held_by_model).slice(2), spilledText(spilled).slice(2),
     ].filter(Boolean).map((n) => `\n\n${n}.`).join('');
     const text = dispatches.length
-      ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.packet}`).join('\n\n')
+      ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.prompt}`).join('\n\n')
       : `Nothing to dispatch (ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${heldText(sel.held_by_model)}${parkedText(sel.parked)}.`;
     const budgetNote = budget.text ? `\n\n${budget.text}` : '';
     out.print(`${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${budgetNote}`, {

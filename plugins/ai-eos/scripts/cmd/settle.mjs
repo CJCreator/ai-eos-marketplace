@@ -7,6 +7,7 @@ import path from 'node:path';
 import { buildCatalog, impactEnabled, listEvidence, normalizeScopeFiles, scopedCommandFor } from '../lib/checks.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { RuleError } from '../lib/errors.mjs';
+import { appendEvent } from '../lib/events.mjs';
 import { explainCommand } from '../lib/guardctx.mjs';
 import { aieosScript } from '../lib/paths.mjs';
 import { resolveParallelChecks } from '../lib/parallelism.mjs';
@@ -140,6 +141,14 @@ export async function run({ root, flags, out }) {
     markDone: (taskId) => markTaskDone(root, taskId, { reasonPrefix: 'settle: ' }),
   };
   const result = await settleTasks(root, io, { dryRun: Boolean(flags['dry-run']) });
+  if (!result.dry_run && (result.settled.length || result.needs_attention.length || result.skipped.length)) {
+    appendEvent(root, 'settle', {
+      settled: result.settled,
+      needs_attention: result.needs_attention.map((a) => a.task_id),
+      skipped: result.skipped.map((s) => s.task_id),
+      checks: result.checks.results.length,
+    });
+  }
   out.print(renderSettle(result), result);
   return 0;
 }

@@ -101,7 +101,7 @@ it to `engineering/ai-eos.config.json → autopilot`, under `proposed_from: <ana
 | `enabled` | `false` switches autopilot off without removing the envelope (1.7 behaviour) | `true` |
 | `p2.allow`, `p2.ecosystems` | P2 kinds allowed inside the envelope (`dependency_add`) and the ecosystems it applies to (`npm`, `pypi`, …) | `aieos detect` and the survey |
 | `p2.dependency_allowlist` | Package name patterns (globs) that may be added without parking; starts empty | (empty) |
-| `max_tasks`, `max_estimate_minutes` | Plan size and the rolling estimate a plan may reach (about 12 tasks / 180 minutes for a small repository, 25 / 360 for a large one) | shard file counts |
+| `max_tasks`, `max_estimate_minutes` | Plan size and the rolling estimate a plan may reach (20 tasks / 240 minutes for a small repository, 45 / 480 for a large one; an envelope approved earlier keeps its own limits) | shard file counts |
 | `recovery` | `{ auto_reopen: 1, auto_replan: 1 }`: budgets autopilot may use after the attempt limit | default |
 | `commit` | Commit after a passing gate (`true`); never push | default |
 | `questions.ask` | Question categories that still reach the developer, through the inbox: `security`, `data_loss`, `scope_conflict` | default |
@@ -232,12 +232,14 @@ These config keys in `engineering/ai-eos.config.json` decide how much runs at on
 
 | Key | Default | Effect |
 |---|---|---|
-| `max_parallel_agents` | `7` | Agent slots, including background reviewers (code and security, one each) |
+| `max_parallel_agents` | `50` | Overall ceiling on agents running at once (max 100): task agents, analysts, planners and reviewers, counting ad-hoc reservations. The per-model caps `models.max_concurrent` (fable, opus, sonnet 5 each; haiku none) normally bind first. A task whose family is full spills down to the next cheaper family (`models.spill`: floors XS/S/M → haiku, L → sonnet, XL waits; never P2, critical or recovery work), so cheap models fill the slots |
 | `scheduling` | `"rolling"` | `rolling`: `tasks ready`/`dispatch` take ready tasks from **any** wave, highest critical-path rank first, skipping one whose `files_owned` overlap a running or already-picked task (listed in `blocked_by_overlap`). `waves`: only the first wave with a ready task, as in 1.5. `speculative` (1.9, opt-in): like `rolling`, and a task whose dependencies are all REPORTED (not yet VERIFIED) may start; if a dependency then fails verification, the dependent is stopped, its owned files restored and it is re-queued. Marked `⚡` in the live view; `report timing` shows time saved and lost |
 | `verification` | `"rolling"` | `rolling`: each task is verified as it reports, while others still run. `wave`: verify only when no lock is held, as in 1.5 |
 | `parallel_checks` | `"auto"` | Checks `check run-many` runs at once: `auto` = max(2, min(8, cpus − 1)); a number wins |
 | `estimates` | `{XS:5,S:10,M:20,L:35,XL:60}` | Minutes per complexity until 3 past samples exist; `verify_minutes` (default 2) is added per task |
-| `time_budget_minutes` | `null` | When the estimate exceeds it, `plan check` warns and names the critical-path tasks to split |
+| `time_budget_minutes` | `480` | When the estimate exceeds it, `plan check` warns and names the critical-path tasks to split (`null` = the default) |
+| `packet_delivery` | `"pointer"` | `tasks dispatch` returns a short `prompt` (claim, then `aieos task packet <ID>`); `"inline"` makes the full packet the prompt. `packet` stays in the JSON either way |
+| `review.min_pending` | `8` | Incremental review cadence: due once this many VERIFIED tasks await review |
 | `overdue_factor` | `2` | A lock running longer than this × its task's estimate is `OVERDUE` |
 
 **Critical path.** A task's rank is its complexity weight (XS 1, S 2, M 3, L 5, XL 8) plus the heaviest chain of
@@ -276,9 +278,9 @@ mandatory check with no lock held, so a regression between tasks cannot slip thr
 (the merge-base diff plus untracked files, matched against ownership and the report's `files_created`/
 `files_modified`) were never reviewed for that kind or changed since their last review, and changed files no task owns:
 `{ pending: [{ task_id, agent, files, reason: "never reviewed" | "changed since review" }], unowned: [path] }`.
-`review status` prints `{ verified, reviewed, pending, unowned, pending_tasks }`. During a run (`/ai-eos:go`), after about three VERIFIED
-tasks the orchestrator dispatches `code-reviewer` (`REVIEW-NNN`, `--kind code`) and `security-engineer` (`SEC-NNN`,
-`--kind security`) in the background on their lists, one slot each, then
+`review status` prints `{ verified, reviewed, pending, unowned, pending_tasks, skipped, min_pending, due }`. During a run (`/ai-eos:go`), once `review pending`
+reports `due` (8 or more VERIFIED tasks pending, `review.min_pending`) or slots would sit idle, the orchestrator dispatches `code-reviewer` (`REVIEW-NNN`, `--kind code`) and `security-engineer` (`SEC-NNN`,
+`--kind security`) in the background on their lists, reserved through the capacity ledger (`lock reserve --ids …`, model returned), then
 `aieos review mark <TASK...> --kind code|security --reviewer …` records `engineering/.ai-eos/review.json`
 (`{ tasks: { T: { code: { fingerprint, reviewed_at, reviewer }, security: { … } } } }`, committed; an old flat record
 reads as `code`) and emits a `review` event. `mark` accepts
@@ -289,7 +291,7 @@ subagents; `review mark` is denied to them. `archive` keeps `review.json` in the
 **Analysis fan-out.** `aieos analyze shards [--max N] --json` splits the tracked source tree (`git ls-files`, else a
 walk; `engineering/` and build-artifact directories excluded) into at most N shards of similar file counts by top-level
 directory, splitting a dominant directory one level deeper: `{ files, shards: [{ id: "S1", globs, files }] }`.
-Default N = min(`max_parallel_agents` − 2, ceil(files / 300)), at least 1. `/ai-eos:setup` and the analysis of `/ai-eos:go` dispatch one
+Default N = min(16, ceil(files / 150)), at least 1 (`AIEOS_MAX_SHARDS` changes the 16). `/ai-eos:setup` and the analysis of `/ai-eos:go` dispatch one
 `repository-analyst` per shard (`REPO-NNN`, consecutive) in the same message as the requirement and architecture
 analysts; each writes only its fragment `engineering/.ai-eos/analysis/<TASK_ID>.md` (policy-enforced). `aieos analyze
 merge` replaces the region between `<!-- ai-eos:survey:start -->` and `<!-- ai-eos:survey:end -->` in
@@ -300,7 +302,7 @@ requirement sources get one `requirement-analyst` each, with a reserved REQ ID r
 small change stays one analyst. Fragments are ordered by task ID, so `REPO-` numbers follow shard order. `archive`
 keeps `analysis/` and `drafts/` in the archive and resets them.
 
-**Planning fan-out.** A plan of more than about 6 requirements, or one spanning several modules, is drafted by
+**Planning fan-out.** A plan of more than 3 requirements (groups of 2–4), or one spanning several modules, is drafted by
 `task-planner` agents (read-only; `PLANDR-NNN`), one per requirement group, dispatched in one message with the
 group's REQ IDs, the survey, a task-ID range (`BE-100…199`) and the other groups' names for cross-group
 dependencies. Each writes only `engineering/.ai-eos/drafts/<TASK_ID>.json` = `{ "tasks": [ … ] }` (task schema;
@@ -323,6 +325,25 @@ each `serial` stage and how to widen it.
 
 **Recovery in parallel.** Failures owned by different tasks with disjoint ownership are corrected at once (one
 recovery item each, one dispatch message); several failures of one task share one correction dispatch.
+
+### Speed levers (1.10)
+
+What decides how long a plan takes, and where to turn it:
+
+| Lever | Where | Effect |
+|---|---|---|
+| Per-model caps | `models.max_concurrent` (fable, opus, sonnet 5; haiku none) | Bounds spend per family across every phase; the ceiling is `max_parallel_agents` (50) |
+| Spill-down | `models.spill` (`enabled`, `floor_by_complexity`, `floor_by_agent`) | A full family hands eligible work to the next cheaper one instead of queueing; `report timing` counts it. Turn it off to wait for the stronger model |
+| Batch verification | `aieos tasks settle` | One shared check run and `task done` for low-risk REPORTED tasks; the orchestrator reads diffs only for `needs_attention` |
+| Pointer prompts | `packet_delivery` | The orchestrator emits a few lines per dispatch instead of the whole packet |
+| Scoped checks | `paths` and `scoped_command` on every check | Integration, gate and recovery reuse path-fresh PASSes instead of rerunning the whole command |
+| Task shape | planner guidance, `plan check` warnings | Fewer, S–M, independent tasks; narrow `files_owned`; no XL on the critical path |
+| Review tiering | `review.min_pending`, `review pending --scope/--slices` | Sonnet for small non-sensitive scopes, security review only where it matters, parallel slices |
+| Speculative scheduling | `scheduling: "speculative"` (opt-in) | Starts dependents on REPORTED dependencies; `plan check` prints its estimate |
+| Autopilot envelope | `autopilot.max_tasks`, `max_estimate_minutes` | Plans inside it are approved without waiting for you |
+
+Measure before and after with `aieos report timing`: the capacity block lists model use, spill-down and how long ready
+tasks waited (model cap vs file ownership); the concurrency table shows which stage ran serially.
 
 ## Impact-based checks (1.7)
 
@@ -421,7 +442,7 @@ its ID the way implementation agents are bound to their locks:
    `aieos lock reserve <ID> --agent <type>`, for example `aieos lock reserve REPO-004 --agent repository-analyst`.
    IDs are `REPO-`, `REQAN-`, `ARCHAN-`, `PLANDR-`, `REVIEW-`, `SEC-`, `ARCHREV-` or `QAREV-` followed by NNN, and
    each prefix belongs to one agent type. The record goes to `engineering/.ai-eos/adhoc.json`. A reservation is not a
-   file lock and takes no parallel slot; reserving an ID twice is refused.
+   file lock, but it counts against the per-model caps and the ceiling: `aieos lock reserve --ids A,B,C --agent <type>` returns `admitted` (launch these, on the `model` returned, which may be a cheaper family) and `queued` (reserve again after a SubagentStop frees capacity); reserving an ID twice is refused.
 2. Each agent's prompt starts with "Run `aieos claim <ID>` first." The PreToolUse hook binds the agent's `agent_id`
    to the reservation on that call.
 3. Policy: an analyst may write `analysis/<ID>.md` and a planner `drafts/<ID>.json` only for the ID bound to its own

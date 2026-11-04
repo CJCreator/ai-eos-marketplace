@@ -65,7 +65,7 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
 
 1. The run stage of `/ai-eos:go` asks the engine for dispatchable tasks (`scripts/lib/schedule.mjs`): ready tasks from any wave
    (dependencies VERIFIED), highest critical-path rank first, ownership disjoint from running and already-picked
-   tasks, ≤ `max_parallel_agents` (default 7) minus running locks. `scheduling: "waves"` restricts it to the first
+   tasks, within the per-model caps (`models.max_concurrent`; a full family spills eligible work to a cheaper one) and the `max_parallel_agents` ceiling (default 50) minus running locks and reservations. `scheduling: "waves"` restricts it to the first
    wave with a ready task.
 2. For each, the orchestrator acquires a lock and renders a **task packet** (task, ownership, acceptance criteria,
    validation commands, report contract, claim command).
@@ -97,8 +97,8 @@ Every stage runs several agents at once where the work splits; the orchestrator 
 
 | Stage | Agents in parallel | Merged by |
 |---|---|---|
-| analyze | one `repository-analyst` per shard (`aieos analyze shards`: ≤ `max_parallel_agents` − 2 shards, ~300 files each, by top-level directory); one `requirement-analyst` per source document (reserved REQ ID ranges); `architecture-analyst` | `aieos analyze merge` (survey markers, shard order); `--kind requirements` |
-| plan | one `task-planner` per requirement group (> ~6 requirements or several modules; disjoint task-ID ranges); small plans written by the orchestrator | `aieos plan merge` (duplicate IDs and unresolved dependencies refused), then `plan check` |
+| analyze | one `repository-analyst` per shard (`aieos analyze shards`: up to 16 shards, ~150 files each, by top-level directory; admitted through the capacity ledger); one `requirement-analyst` per source document (reserved REQ ID ranges); `architecture-analyst` (only when `aieos analyze needs --kind architecture` says it is needed) | `aieos analyze merge` (survey markers, shard order); `--kind requirements` |
+| plan | one `task-planner` per requirement group (> 3 requirements or several modules; groups of 2–4; disjoint task-ID ranges); small plans written by the orchestrator | `aieos plan merge` (duplicate IDs and unresolved dependencies refused), then `plan check` |
 | run | rolling scheduler, critical path first, ownership-disjoint tasks | `task done` per task |
 | review | background `code-reviewer` and `security-engineer` on verified batches | `review mark --kind …` |
 | verify | checks in parallel (`parallel_checks`); `qa-engineer` coverage review in the background from the start; corrections of independent failures in one message | `gate --complete` |

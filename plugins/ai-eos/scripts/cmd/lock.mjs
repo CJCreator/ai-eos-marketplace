@@ -68,7 +68,7 @@ export async function run({ root, args, flags, out }) {
       : '');
     const reservations = loadReservations(root);
     const lockText = locks.map((l) => `${l.speculative ? '⚡' : ''}${l.task_id} ${l.agent_type} ${l.agent_id ? `bound ${l.agent_id}` : 'unclaimed'} idle ${l.idle_minutes}m${l.stale ? ' STALE (no activity; release with `aieos lock release --stale` if its agent never reported)' : ''}${overdueText(l)} owns ${l.files_owned.join(', ')}`).join('\n') || 'no active locks';
-    // Ad-hoc reservations (analysts, planners, reviewers) are not file-ownership locks and take no parallel slot.
+    // Ad-hoc reservations (analysts, planners, reviewers) are not file-ownership locks, but they count against the model caps and the ceiling.
     const resText = reservations.length
       ? `\nReservations (ad-hoc, no file ownership):\n${reservations.map((r) => `${r.id} ${r.agent_type} ${r.agent_id ? `bound ${r.agent_id}` : 'unclaimed'} reserved ${r.reserved_at}${r.model ? ` model ${r.model}${r.spilled_from ? ` (spilled from ${r.spilled_from})` : ''}` : ''}`).join('\n')}`
       : '';

@@ -23,8 +23,9 @@ once per wake (one or more agents finished; do not wait for the others):
     BLOCKED   -> read blockers; resolve with the developer or re-plan
     FAILED    -> re-dispatch once with its blockers/output (lock release + lock acquire), else BLOCKED
     invalid   -> aieos lock release T; aieos lock acquire T; re-dispatch once with the error; else BLOCKED
-    every ~3 VERIFIED: aieos lock reserve REVIEW-NNN --agent code-reviewer   (and SEC-NNN --agent security-engineer)
-                 then ONE message, background, reservation (no slot), skip a reviewer with an empty list,
+    review `due` (8+ VERIFIED pending) or idle slots: aieos lock reserve --ids REVIEW-NNN --agent code-reviewer   (and SEC-NNN --agent security-engineer)
+                 launch only admitted[] on the returned model (queued[]: reserve again after a SubagentStop),
+                 then ONE message, background, skip a reviewer with an empty list (security `needed: false` -> mark it skipped-low-risk),
                  each prompt starting "Run `aieos claim <ID>` first.":
                  code-reviewer     on `aieos review pending --kind code --json`
                  security-engineer on `aieos review pending --kind security --json`
@@ -95,7 +96,12 @@ and append a **Correction** section with the failing check, the evidence ID, the
 
 ## Parallelism
 
-`tasks ready` enforces dependencies, ownership overlap with running and already-picked tasks, and
-`max_parallel_agents` (default 25) minus running locks, and also within `models.max_concurrent` (default opus 8, sonnet 8, haiku the rest): `tasks ready` already applies both, so dispatch exactly what it lists. Background reviewers hold a reservation, which uses no slot (only task
-locks count): dispatch tasks at full width while they run. Launch each dispatchable set together in one message. Never dispatch a task that is not in
-the list, and never edit files a running task owns.
+`tasks ready` enforces dependencies, ownership overlap with running and already-picked tasks, the
+`max_parallel_agents` ceiling (default 50) minus running locks and reservations, and the per-model caps
+`models.max_concurrent` (default fable, opus and sonnet 5, haiku no cap). When a family is full, eligible work
+spills down to the next cheaper family (`models.spill`; P2, critical, recovery and XL work waits instead), and
+`tasks ready` shows the resulting `models` and `spilled`. It already applies all of this, so dispatch exactly what it
+lists, on the model it names. Analysts, planners and reviewers count too: reserve them with
+`aieos lock reserve --ids … --agent …` and launch only the admitted IDs on the returned model. Launch each
+dispatchable set together in one message. Never dispatch a task that is not in the list, and never edit files a
+running task owns.

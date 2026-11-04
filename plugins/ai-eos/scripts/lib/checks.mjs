@@ -10,7 +10,7 @@ import { treeFingerprint } from './fingerprint.mjs';
 import { loadLocks } from './locks.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, listFiles, nowIso, readJson, sha256File, withLock } from './io.mjs';
 import { table, writeSection } from './markers.mjs';
-import { matchAny } from './glob.mjs';
+import { anyOverlap, matchAny } from './glob.mjs';
 import { aieosScript, relToRoot, toPosix, workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
 import { refreshProgress } from './progress.mjs';
@@ -369,8 +369,9 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     record.excluded_owned = concurrency.owned;
   }
   // Rolling verification: a failure seen while other agents were mid-edit may be theirs, not a real regression.
-  // It is labelled concurrent and never counts as a recovery attempt (wave mode keeps 1.5.0 behaviour).
-  if (verdict !== 'PASS' && concurrency.tasks.length && verificationMode(root) === 'rolling') {
+  // It is labelled concurrent and never counts as a recovery attempt (wave mode keeps 1.5.0 behaviour). A check that
+  // declares `paths` can only be disturbed by running tasks whose owned files overlap them: any other failure is real.
+  if (verdict !== 'PASS' && concurrency.tasks.length && verificationMode(root) === 'rolling' && concurrentCanExplain(check, concurrency)) {
     record.concurrent = true;
     record.attempt = null;
   }
@@ -393,7 +394,18 @@ export function concurrentSnapshot(root, locks) {
   const list = (locks ?? loadLocks(root)).locks || [];
   const tasks = [...new Set(list.map((l) => l.task_id).filter(Boolean))].sort();
   const owned = [...new Set(list.flatMap((l) => l.files_owned || []))].sort();
-  return { tasks, owned };
+  return { tasks, owned, entries: list.map((l) => ({ task_id: l.task_id, files_owned: l.files_owned || [] })) };
+}
+
+/**
+ * May the running tasks of `snapshot` (concurrentSnapshot) explain a failure of `check`? A check without `paths`
+ * can fail because of any file, so any running task can. A check with `paths` reads only the files they match:
+ * only a running task whose owned files overlap those paths can have broken it (anchored ownership semantics).
+ */
+export function concurrentCanExplain(check, snapshot) {
+  if (!snapshot.tasks.length) return false;
+  if (!check?.paths?.length) return true;
+  return snapshot.entries.some((l) => anyOverlap(l.files_owned, check.paths, { anchored: true }));
 }
 
 /** The message for a FAIL taken while other tasks were running. */

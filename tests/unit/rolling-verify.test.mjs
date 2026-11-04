@@ -12,7 +12,7 @@ const dirs = [];
 after(() => dirs.forEach(cleanup));
 
 const CHECKER = "const fs = require('fs'); process.exit(fs.readFileSync(process.argv[2], 'utf8').includes('BAD') ? 1 : 0);\n";
-const check = (id, file) => ({ check_id: id, name: id, command: `node chk.cjs ${file}`, category: 'unit' });
+const check = (id, file, paths) => ({ check_id: id, name: id, command: `node chk.cjs ${file}`, category: 'unit', ...(paths ? { paths } : {}) });
 const task = (id, agent, owned, chk) => ({
   task_id: id, requirement_ids: ['REQ-001'], title: `${id} work`, description: `Implement ${id}.`, agent, priority: 'high',
   depends_on: [], files_owned: owned, acceptance_criteria: ['It works'], expected_outputs: ['code'], complexity: 'S', status: 'PENDING',
@@ -20,7 +20,7 @@ const task = (id, agent, owned, chk) => ({
 });
 
 /** Two independent tasks: FE-001 owns src/a/**, BE-002 owns src/b/**. */
-function project({ verification } = {}) {
+function project({ verification, paths = false } = {}) {
   const dir = tempProject(null);
   dirs.push(dir);
   write(dir, 'engineering/ai-eos.config.json', {
@@ -30,8 +30,8 @@ function project({ verification } = {}) {
   write(dir, 'engineering/.ai-eos/tasks.json', {
     schema_version: 1, plan_id: 'PLAN-001',
     tasks: [
-      task('FE-001', 'frontend-engineer', ['src/a/**'], check('CHK-AA', 'src/a/x.js')),
-      task('BE-002', 'backend-engineer', ['src/b/**'], check('CHK-BB', 'src/b/y.js')),
+      task('FE-001', 'frontend-engineer', ['src/a/**'], check('CHK-AA', 'src/a/x.js', paths && ['src/a/**'])),
+      task('BE-002', 'backend-engineer', ['src/b/**'], check('CHK-BB', 'src/b/y.js', paths && ['src/b/**'])),
     ],
   });
   write(dir, 'chk.cjs', CHECKER);
@@ -269,6 +269,65 @@ describe('PAR-4: a FAIL taken while other tasks ran', () => {
     assert.equal(r.json.evidence.concurrent, undefined);
     assert.deepEqual(r.json.evidence.concurrent_tasks, ['FE-001']);
     assert.equal(aieos(dir, ['recovery', 'open', '--check', 'CHK-BB', '--category', 'test']).code, 0);
+  });
+});
+
+describe('PAR-4b: a check with paths is concurrent only when a running task owns files under them', () => {
+  const failOn = (dir, running) => {
+    setTask(dir, 'BE-002', 'REPORTED', { workflow: 'VERIFYING' });
+    lock(dir, ...running);
+    write(dir, 'src/b/y.js', 'BAD\n');
+    return aieos(dir, ['check', 'run', 'CHK-BB', '--json']);
+  };
+
+  test('a running task that owns nothing under the check paths does not explain the failure: real, recovery can open', () => {
+    const dir = project({ paths: true });
+    const r = failOn(dir, [['FE-001', 'frontend-engineer', ['src/a/**']]]);
+    assert.equal(r.code, 1);
+    assert.equal(r.json.evidence.verdict, 'FAIL');
+    assert.equal(r.json.evidence.concurrent, undefined, 'not labelled concurrent');
+    assert.equal(r.json.concurrent, false);
+    assert.deepEqual(r.json.evidence.concurrent_tasks, ['FE-001'], 'the running tasks are still recorded');
+    assert.doesNotMatch(aieos(dir, ['check', 'run', 'CHK-BB']).stdout, /\(concurrent\)/);
+    const open = aieos(dir, ['recovery', 'open', '--check', 'CHK-BB', '--category', 'test']);
+    assert.equal(open.code, 0, open.stdout + open.stderr);
+    assert.equal(recoveryItems(dir).length, 1);
+  });
+
+  test('a running task whose ownership overlaps the check paths keeps the concurrent label', () => {
+    for (const owned of [['src/**'], ['src/b/y.js'], ['src/b/*.js'], ['**/*.js']]) {
+      const dir = project({ paths: true });
+      const r = failOn(dir, [['FE-001', 'frontend-engineer', ['src/a/**']], ['BE-003', 'backend-engineer', owned]]);
+      assert.equal(r.json.evidence.concurrent, true, `owned ${owned.join(',')}`);
+      assert.equal(r.json.evidence.attempt, null);
+      assert.deepEqual(recoveryItems(dir), []);
+      const open = aieos(dir, ['recovery', 'open', '--check', 'CHK-BB', '--category', 'test']);
+      assert.notEqual(open.code, 0);
+      assert.match(open.stdout + open.stderr, /concurrent failure opens no recovery item/);
+    }
+  });
+
+  test('a check without paths keeps the old rule: any running task makes a failure concurrent', () => {
+    const dir = project();
+    const r = failOn(dir, [['FE-001', 'frontend-engineer', ['src/a/**']]]);
+    assert.equal(r.json.evidence.concurrent, true);
+  });
+
+  test('wave mode still treats every failure as real', () => {
+    const dir = project({ paths: true, verification: 'wave' });
+    const r = failOn(dir, [['FE-001', 'frontend-engineer', ['src/b/**']]]);
+    assert.equal(r.json.evidence.concurrent, undefined);
+  });
+
+  test('concurrentCanExplain: the pure rule', async () => {
+    const { concurrentCanExplain } = await import('../../plugins/ai-eos/scripts/lib/checks.mjs');
+    const snap = (...entries) => ({ tasks: entries.map((e) => e[0]), entries: entries.map(([task_id, files_owned]) => ({ task_id, files_owned })) });
+    assert.equal(concurrentCanExplain({ paths: ['src/b/**'] }, snap()), false, 'nothing running');
+    assert.equal(concurrentCanExplain({}, snap(['A-001', ['x/**']])), true, 'no paths: any running task');
+    assert.equal(concurrentCanExplain({ paths: [] }, snap(['A-001', ['x/**']])), true, 'empty paths count as none');
+    assert.equal(concurrentCanExplain({ paths: ['src/b/**'] }, snap(['A-001', ['src/a/**']])), false);
+    assert.equal(concurrentCanExplain({ paths: ['src/b/**'] }, snap(['A-001', ['src/a/**']], ['A-002', ['src/b/z.js']])), true);
+    assert.equal(concurrentCanExplain({ paths: ['src/**/*.ts'] }, snap(['A-001', ['src/**/*.tsx']])), false);
   });
 });
 

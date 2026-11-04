@@ -16,7 +16,7 @@ import { restoreBaseWorkspace } from './worktree.mjs';
 const KEPT_MARKDOWN = new Set(['requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md']);
 const RUNTIME_JSON = ['approvals', 'locks', 'recovery', 'findings', 'touched'];
 // Workflow records without a workspace() key (incremental code review).
-const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json'];
+const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json', 'verify-clock.json'];
 
 /** Rewrite `| Status | <old> |` to `implemented` inside the sections of the given requirement IDs. */
 export function markRequirementsImplemented(text, ids) {

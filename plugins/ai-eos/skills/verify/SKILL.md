@@ -28,10 +28,13 @@ is `BLOCKED` and parked in the inbox.
 1. `AIEOS state get`. If `INTEGRATING`, run `AIEOS state set VERIFYING --reason "verification started"`.
    If `BLOCKED`, report and stop. Run the review procedure (`ai-eos:review`) first if it has not run since the last
    changes.
-2. **Coverage review in the background, first.** If any acceptance criterion may lack a test (compare the task
+2. **Coverage review in the same message as the checks.** If any acceptance criterion may lack a test (compare the task
    checks with the acceptance criteria in `tasks.json`), dispatch `ai-eos:qa-engineer` read-only, `QAREV-NNN` (NNN =
-   next number not present in `engineering/.ai-eos/reports/`), **before** running the checks, in the background; it
-   reads code and writes nothing, so it runs alongside them.
+   next number not present in `engineering/.ai-eos/reports/`), in the **foreground** (`run_in_background: false`) in
+   the same message as the check run, so your turn returns when both are done (never end a turn while an agent you
+   launched is running: in non-interactive runs it is abandoned after about ten minutes). It reads code and writes
+   nothing, so it runs alongside the checks. It works inside the verify clock (`AIEOS review clock`, see `ai-eos:ship`
+   section 2): its prompt carries the time box and it may report `coverage: partial`.
    - **One reviewer per requirement group.** List the requirements that have such a criterion. Up to about 8: one
      reviewer for all of them. More than about 8: split them into groups of 4-8 requirements (requirements that share
      tasks or checks stay in one group), one reviewer per group, consecutive IDs.

@@ -96,7 +96,8 @@ each → `pending[]` (VERIFIED tasks never reviewed for that kind or changed sin
 (changed files no task owns). Reserve each reviewer's ID (`AIEOS lock reserve REVIEW-NNN --agent code-reviewer`,
 `AIEOS lock reserve SEC-NNN --agent security-engineer`, one call each), then in one message dispatch in the background
 `ai-eos:code-reviewer` (`REVIEW-NNN`) on the code list and `ai-eos:security-engineer` (`SEC-NNN`) on the security
-list, each prompt starting with "Run `aieos claim <ID>` first.", `model` from
+list (only while at least two tasks are still to be dispatched or verified; otherwise leave the review to the final stage,
+which covers every unreviewed task, and never end a turn with a reviewer still running), each prompt starting with "Run `aieos claim <ID>` first.", `model` from
 `AIEOS config models --review --json`; skip a reviewer whose lists are both empty. When one reports, handle its
 findings as the review procedure does (confirm, correct inside the owning task, `task done`, `finding resolve`), then
 `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` (or `--kind security --reviewer SEC-NNN`). `review mark`

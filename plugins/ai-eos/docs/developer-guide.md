@@ -240,6 +240,7 @@ These config keys in `engineering/ai-eos.config.json` decide how much runs at on
 | `time_budget_minutes` | `480` | When the estimate exceeds it, `plan check` warns and names the critical-path tasks to split (`null` = the default) |
 | `packet_delivery` | `"pointer"` | `tasks dispatch` returns a short `prompt` (claim, then `aieos task packet <ID>`); `"inline"` makes the full packet the prompt. `packet` stays in the JSON either way |
 | `review.min_pending` | `8` | Incremental review cadence: due once this many VERIFIED tasks await review |
+| `verify_budget_minutes` | `20` | The final review and verification window (below). `0` = no deadline |
 | `overdue_factor` | `2` | A lock running longer than this × its task's estimate is `OVERDUE` |
 
 **Critical path.** A task's rank is its complexity weight (XS 1, S 2, M 3, L 5, XL 8) plus the heaviest chain of
@@ -339,8 +340,22 @@ What decides how long a plan takes, and where to turn it:
 | Scoped checks | `paths` and `scoped_command` on every check | Integration, gate and recovery reuse path-fresh PASSes instead of rerunning the whole command |
 | Task shape | planner guidance, `plan check` warnings | Fewer, S–M, independent tasks; narrow `files_owned`; no XL on the critical path |
 | Review tiering | `review.min_pending`, `review pending --scope/--slices` | Sonnet for small non-sensitive scopes, security review only where it matters, parallel slices |
+| Verify clock | `verify_budget_minutes`, `aieos review clock` | The final review, checks, corrections and gate run in one 20 minute window; reviewers and checks go out in one foreground message and are time-boxed |
 | Speculative scheduling | `scheduling: "speculative"` (opt-in) | Starts dependents on REPORTED dependencies; `plan check` prints its estimate |
 | Autopilot envelope | `autopilot.max_tasks`, `max_estimate_minutes` | Plans inside it are approved without waiting for you |
+
+**The verify clock (1.10.1).** From the end of implementation to a passing gate the run has `verify_budget_minutes`
+(default 20) split into three phases: **review** (35 %: reviewers report, a partial report is fine, the mandatory checks
+run in the same message), **fix** (30 %: confirmed blockers always, confirmed majors while this phase lasts; minor and info
+findings stay open as notes) and **verify** (35 %: stale checks and the delta review together, then the gate).
+`aieos review clock --start` begins it (stored in `engineering/.ai-eos/verify-clock.json`, so a compacted conversation or
+a resume reads the same start), `aieos review clock` shows the phase, `aieos review clock --park --reason "<what is
+open>"` parks it. At expiry nothing new starts; a run with a blocker still open or a mandatory check still failing parks
+for the developer and `/ai-eos:go` opens a fresh window; otherwise the gate runs and the report lists unfixed majors,
+minor findings and partial reviews. The gate keeps its rule: it never passes with an open blocker. Reviewers and checks
+run in the **foreground** in one message: in non-interactive runs (`claude -p`, CI) a turn that ends with background
+agents running abandons them after about ten minutes (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`), which cost one measured
+run about 14 minutes plus a repeated review. `aieos report timing` prints the tail against the budget.
 
 Measure before and after with `aieos report timing`: the capacity block lists model use, spill-down and how long ready
 tasks waited (model cap vs file ownership); the concurrency table shows which stage ran serially.

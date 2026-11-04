@@ -50,9 +50,11 @@ several slices takes consecutive numbers. Reserve every reviewer's IDs before th
 `AIEOS lock reserve ARCHREV-NNN --agent architecture-analyst` (a refused reservation means an ID is taken: use the
 next number). Reviewers count against the model caps like every other agent, so each call returns `admitted[]`
 (`id`, `model`, `spilled_from` when it dropped to a cheaper model) and `queued[]` (`id`, `reason`). Launch a reviewer
-**only for an admitted ID**, with the `model` reserve returned, all in one message, in the background; re-reserve the
-queued IDs each time a reviewer finishes (its reservation is released when the agent stops) and launch them when
-admitted. Start each reviewer's prompt with "Run `aieos claim <ID>` first." (AIEOS path spelled out), so the hook
+**only for an admitted ID**, with the `model` reserve returned, all in one message, in the **foreground**
+(`run_in_background: false`), so your turn returns only when every reviewer has finished (a turn that ends with
+background agents running abandons them after about ten minutes in non-interactive runs). Launch queued IDs in a
+second foreground message right after the first returns. End each reviewer's prompt with its time box (`ai-eos:ship`
+section 2: the minutes the verify clock gives the review phase, `coverage: partial` if it runs out). Start each reviewer's prompt with "Run `aieos claim <ID>` first." (AIEOS path spelled out), so the hook
 binds it to its reservation, and name its slice: its task IDs and files.
 
 - `ai-eos:code-reviewer` (`REVIEW-NNN`, one per slice): its slice's files (or the `review pending --kind code` list), base,

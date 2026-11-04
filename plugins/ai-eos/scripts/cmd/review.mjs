@@ -2,8 +2,46 @@ import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
 import { describeSlices, markReviewed, pendingScope, REVIEW_KINDS, reviewMinPending, reviewStatus, securityReviewNeeded, sliceScope } from '../lib/review.mjs';
+import { loadState } from '../lib/state.mjs';
+import { clockStatus, loadClock, parkClock, startClock, verifyBudgetMinutes } from '../lib/verifyclock.mjs';
 
-const USAGE = 'Usage: aieos review pending [--kind code|security] [--slices N] [--stage incremental|final] [--json] · aieos review mark <TASK...> [--kind code|security] [--reviewer REVIEW-NNN] [--reason skipped-low-risk] · aieos review status [--kind code|security]';
+const USAGE = 'Usage: aieos review pending [--kind code|security] [--slices N] [--stage incremental|final] [--json] · aieos review mark <TASK...> [--kind code|security] [--reviewer REVIEW-NNN] [--reason skipped-low-risk] · aieos review status [--kind code|security] · aieos review clock [--start | --park --reason <text>] [--json]';
+const hhmmss = (iso) => (iso ? new Date(iso).toISOString().slice(11, 19) : '—');
+const mmss = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`; };
+
+const PHASE_TEXT = {
+  review: (s) => `review phase: reviewers report by ${hhmmss(s.deadlines.review_by)} UTC (${s.minutes.review} min; a partial report is fine) while the mandatory checks run`,
+  fix: (s) => `fix phase: correct confirmed blocker/major findings, all in one message, done by ${hhmmss(s.deadlines.fix_by)} UTC; do not fix minor or info findings in this window`,
+  verify: (s) => `verify phase: re-run the stale checks together with the delta review, then the gate, by ${hhmmss(s.deadlines.done_by)} UTC`,
+  expired: () => 'EXPIRED: start no new review or correction. Finish only what is already running; if a blocker is still open, park the run (`aieos review clock --park --reason "<what is open>"`) and stop for the developer; if nothing blocks the gate, run it',
+};
+
+/** `aieos review clock`: the 20-minute (verify_budget_minutes) window for the final review, checks, corrections and gate. */
+function clockCommand({ root, flags, out }) {
+  const { config } = loadConfig(root);
+  const budget = verifyBudgetMinutes(config);
+  if (flags.park) {
+    const reason = typeof flags.reason === 'string' ? flags.reason : '';
+    if (!reason) throw new UsageError(`--park needs --reason "<what is still open>"\n${USAGE}`);
+    const parked = parkClock(root, reason);
+    if (!parked) throw new RuleError('There is no running verify clock to park (start it with `aieos review clock --start`, or it is already parked).');
+    appendEvent(root, 'clock', { action: 'parked', reason: parked.park_reason, attempt: parked.attempt || 1 });
+    const data = { ok: true, parked: true, reason: parked.park_reason, ...clockStatus({ record: parked, budgetMinutes: budget }) };
+    out.print(`Verify clock parked (${parked.park_reason}). Report what is open and the command to continue (\`/ai-eos:go\` starts a fresh window).`, data);
+    return 0;
+  }
+  if (flags.start && budget) {
+    const { record, created } = startClock(root, { state: loadState(root), budgetMinutes: budget });
+    if (created) appendEvent(root, 'clock', { action: 'started', budget_minutes: budget, attempt: record.attempt || 1 });
+  }
+  const status = clockStatus({ record: loadClock(root), budgetMinutes: budget });
+  let text;
+  if (!status.enabled) text = 'Verify clock: off (verify_budget_minutes is 0). No deadlines apply to the final review and checks.';
+  else if (!status.started) text = `Verify clock: not started (budget ${status.budget_minutes} min). Run \`aieos review clock --start\` when the final review and checks begin.`;
+  else text = `Verify clock: ${mmss(status.elapsed_ms)} of ${status.budget_minutes} min used, ${mmss(status.remaining_ms)} left${status.parked ? ' (parked)' : ''}. ${PHASE_TEXT[status.phase](status)}.`;
+  out.print(text, { ok: true, ...status });
+  return 0;
+}
 export const SKIP_REASON = 'skipped-low-risk';
 
 function kindOf(flags) {
@@ -102,5 +140,6 @@ export async function run({ root, args, flags, out }) {
     out.print(`${reason && !reviewer ? 'Recorded without a reviewer' : 'Reviewed'} (${kind}) ${marked.map((m) => m.task_id).join(', ')}${reviewer ? ` by ${reviewer}` : ''}${reason ? ` (${reason})` : ''}`, { ok: true, kind, reviewer, reason, marked });
     return 0;
   }
+  if (sub === 'clock') return clockCommand({ root, flags, out });
   throw new UsageError(USAGE);
 }

@@ -76,45 +76,72 @@ Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and fo
 3. Integrate: `AIEOS integrate check` (investigate every finding), `state set INTEGRATING`. Then go straight to
    section 2: the final review and the mandatory checks start together.
 
-## 2. Final review and checks at the same time
+## 2. Final review and checks: one clock, one foreground message
 
-Reviewers write no code, so they never change what the checks test. Do not wait for one to start the other.
+**The clock.** Everything from here to a passing gate runs inside one window, `verify_budget_minutes` (default 20; `0` =
+no deadline). Start it as integration finishes: `AIEOS review clock --start --json` (safe to repeat). It returns
+`minutes` and `deadlines`: **review** (reviewers report by `review_by`, 35 %), **fix** (confirmed corrections done by
+`fix_by`, 65 %) and **verify** (re-checks, delta review and gate done by `done_by`). `AIEOS review clock` shows the
+phase and what is allowed in it: look at it after every step.
+
+**Never end your turn while an agent you launched is still running.** In non-interactive runs (`claude -p`, CI, GitHub
+Actions) a turn that ends with agents in the background abandons them after about ten minutes
+(`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`), and their work is lost and repeated. So the final stage runs in the
+**foreground**: every Agent call with `run_in_background: false`, and every independent call in the **same message**, so
+they run in parallel and your turn continues only when all of them have returned.
 
 1. Unless `--no-review`, scope the reviewers on what is still unreviewed:
    `AIEOS review pending --kind code --stage final --slices N --json` for `ai-eos:code-reviewer` and `--kind security`
    for `ai-eos:security-engineer` (each includes the unowned changed files). The final security review always runs:
-   `--stage final` also lists the tasks that were only skipped as low risk earlier. N = reviewers per kind to run in
-   parallel: 1 for a small scope, 2-4 for a large diff. Models come from the whole branch, unchanged:
-   `AIEOS config models --review --json` → `review_models`.
+   `--stage final` also lists the tasks that were only skipped as low risk earlier. Size N so that no slice is much
+   more than 150 changed lines (1 for a small scope, 2-4 for a large diff) and so that nothing is queued. Models come
+   from the whole branch, unchanged: `AIEOS config models --review --json` → `review_models`.
 2. Reserve every reviewer's IDs first, one ID per slice: `AIEOS lock reserve --ids REVIEW-NNN,REVIEW-MMM --agent
    code-reviewer --model <review_models.code-reviewer>`, `AIEOS lock reserve --ids SEC-NNN,SEC-MMM --agent
    security-engineer --model <review_models.security-engineer>`, and `ARCHREV-NNN` (`--agent architecture-analyst`)
    when the change adds modules, public APIs, schemas or cross-module dependencies. Each call returns `admitted[]`
    (`id`, `model`, `spilled_from`) and `queued[]` (`id`, `reason`). Launch a reviewer **only for an admitted ID**, with
-   the `model` reserve returned, all in **one message**, in the background, each prompt starting with "Run `aieos
-   claim <ID>` first." and naming its slice (task IDs and files); a kind with an empty list gets none. Re-reserve the
-   queued IDs each time a reviewer finishes and launch them as they are admitted. The checks (step 3) do not wait for
-   any of this.
-3. **While they review**, on the quiet tree (no task locks; reviewers hold none): load **quality-assurance**
-   (`ai-eos:quality-assurance`) and run every mandatory check plus every task check in one call,
-   `AIEOS check run-many <CHK>... --if-stale` (`AIEOS check affected --since-pass` shows which ones the changes reach;
-   the others reuse their path-fresh PASS; scoped runs are never reused); record genuinely inapplicable mandatory categories with a reason;
-   `state set VERIFYING`. Start real failures on **failure-recovery** (`ai-eos:failure-recovery`) at once; they do not
-   wait for the reviewers.
-4. As the reviewers report: `AIEOS finding list`; confirm every blocker/major against the code. Resolve non-blocker
-   false positives with evidence. Correct confirmed findings inside a task's ownership by re-dispatching that task's
-   agent with a **Correction** section (`model` from `AIEOS task packet <TASK> --json`); corrections owned by
-   different tasks go in one message, together with any recovery corrections. Then `task done` and
-   `finding resolve … --evidence EV-NNNN`, and mark each slice's tasks with its own reviewer ID:
+   the `model` reserve returned; a kind with an empty list gets none. If some IDs are queued, launch them in a second
+   foreground message the moment the first one returns (the clock keeps running).
+3. `state set VERIFYING`, then **one message** with the admitted reviewers (foreground) **and** the checks as a Bash
+   call (`timeout: 600000`): load **quality-assurance** (`ai-eos:quality-assurance`) and run every mandatory check plus
+   every task check, `AIEOS check run-many <CHK>... --if-stale` (`AIEOS check affected --since-pass` shows which ones
+   the changes reach; the others reuse their path-fresh PASS; scoped runs are never reused). Reviewers write no code, so
+   they never change what the checks test. A check run that needs more than ten minutes cannot be one foreground call:
+   split it into several `run-many` calls (one per category) that each stay under ten minutes. Record genuinely
+   inapplicable mandatory categories with a reason. Each reviewer prompt starts with "Run `aieos claim <ID>` first.",
+   names its slice (task IDs and files) and ends with its time box: "You have <`minutes.review`> minutes (report by
+   <`review_by`> UTC; check `date -u`). If you run out of time, stop reading and report what you covered: put
+   `coverage: partial` and the files you did not read in `implementation_summary`. Do not run the project's tests."
+4. When that message returns: `AIEOS finding list`; confirm every blocker and major against the code and resolve false
+   positives with evidence. Inside the window:
+   - correct every confirmed **blocker**; correct a confirmed **major** only while the phase is `fix` or earlier;
+   - leave **minor** and **info** findings open as notes (they do not block the gate): list them in the completion report;
+   - correct inside a task's ownership by re-dispatching that task's agent with a **Correction** section (`model` from
+     `AIEOS task packet <TASK> --json`); corrections for different tasks, and any recovery corrections, go out in **one
+     foreground message** that returns when they have all finished.
+   Then `task done` and `finding resolve … --evidence EV-NNNN`, and mark each slice's tasks with its own reviewer ID:
    `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` and
-   `AIEOS review mark <TASK>... --kind security --reviewer SEC-NNN`.
+   `AIEOS review mark <TASK>... --kind security --reviewer SEC-NNN`. A reviewer that ended without a report, or with
+   `coverage: partial`, is not waited for again: mark what it covered, name the unread files in the completion report,
+   and re-run a reviewer on them only if the phase is still `review`. Real check failures start **failure-recovery**
+   (`ai-eos:failure-recovery`) at once, in the same message as the corrections.
 
-## 3. Verify (as the verify procedure)
+## 3. Verify: re-check and delta review together
 
-After the last correction, `AIEOS check run-many <every mandatory and task CHK>... --if-stale` re-runs exactly what the
-corrections made stale (a check with `paths` only when a correction touched them) and reuses the rest. Failures → **failure-recovery**. A correction after the reviewers marked
-their tasks re-lists them in `review pending`: review that delta (section 2 steps 1–2, smaller scope) before the gate. Then
-`AIEOS gate --complete`, `AIEOS trace`, `AIEOS completion-report`.
+After the last correction, **one foreground message**: `AIEOS check run-many <every mandatory and task CHK>...
+--if-stale` (re-runs exactly what the corrections made stale: a check with `paths` only when a correction touched them)
+**and** the delta review. A correction after the reviewers marked their tasks re-lists them in `review pending
+--stage final`: review only the corrections of **blocker and major** findings, one reviewer per kind (security only
+when the corrected finding was a security finding or the file is sensitive), time-boxed to `minutes.verify`. Failures →
+**failure-recovery**. Then `AIEOS gate --complete`, `AIEOS trace`, `AIEOS completion-report`.
+
+**At the deadline** (`AIEOS review clock` says `expired`): start no new review and no new correction; let only what
+already runs finish. If a confirmed blocker is still open, or a mandatory check still fails and cannot be fixed in the
+time left, park: `AIEOS review clock --park --reason "<what is open>"`, then stop with the hand-over report below (what
+is done, the open blockers, the minutes used, and `/ai-eos:go` to continue: it starts a fresh window). If nothing blocks
+the gate, run it, and put the unfixed majors, the minor findings and any partial reviews in the completion report. The
+gate itself never passes with an open blocker; the clock only limits what is still attempted.
 
 ## 4. Commit (when `autopilot.commit` is true under a valid policy, or `commit_on_ship` is true)
 
@@ -132,6 +159,8 @@ waits in the inbox, everything else continues. Stop only when nothing else can r
 - a confirmed blocker finding is a false positive or needs risk acceptance (`/ai-eos:decide accept F-NNN <reason>`);
 - a fix needs files outside every task's ownership (a re-plan: `ai-eos:plan`; approval again, automatic only inside
   the envelope);
+- the verify clock expired with a confirmed blocker still open or a mandatory check still failing (park it with
+  `AIEOS review clock --park --reason "<what is open>"` first);
 - the developer declines a permission prompt.
 
 Report what is done, what is left, the parked `D-NNN` items and the exact command to continue (`/ai-eos:decide …`,

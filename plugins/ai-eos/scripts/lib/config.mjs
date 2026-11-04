@@ -40,6 +40,9 @@ export const DEFAULTS = Object.freeze({
   packet_delivery: 'pointer',
   // Review cadence: an incremental review is due once this many verified tasks are pending review (review.mjs).
   review: { min_pending: 8 },
+  // Minutes allowed for the whole final review and verification (reviews, mandatory checks, corrections, re-verification,
+  // delta review, gate), counted from the end of implementation (lib/verifyclock.mjs). 0 = no deadline.
+  verify_budget_minutes: 20,
   // A running task past overdue_factor × its estimate is OVERDUE (`lock list`, `tasks ready`, status).
   overdue_factor: 2,
   // /ai-eos:go commits the result when true.

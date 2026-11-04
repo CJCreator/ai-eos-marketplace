@@ -108,6 +108,10 @@
       "description": "How `tasks dispatch` hands a task to its agent. \"pointer\" (default): a short prompt that tells the agent to run `aieos claim` and `aieos task packet` itself. \"inline\": the full packet is the prompt.",
       "enum": ["pointer", "inline"]
     },
+    "verify_budget_minutes": {
+      "description": "Minutes allowed for the whole final review and verification: reviews, mandatory checks, corrections, re-verification, delta review and the gate, counted from the end of implementation. The window is split 35 % review, 30 % fix, 35 % verify. Once it expires no new review or correction starts, and a run with a blocker still open parks for the developer (the gate never passes with an open blocker). 0 = no deadline. Default 20.",
+      "type": "integer", "minimum": 0, "maximum": 240
+    },
     "review": {
       "description": "Incremental review cadence.",
       "type": "object",

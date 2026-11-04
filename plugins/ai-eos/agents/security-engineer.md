@@ -4,7 +4,7 @@ description: AI-EOS security reviewer. Assesses changes and the codebase for sec
 tools: Read, Grep, Glob, Bash
 model: inherit
 color: red
-maxTurns: 60
+maxTurns: 40
 skills:
   - ai-eos:security-assessment
 ---
@@ -35,6 +35,14 @@ and recommend fixes. You never fix them yourself and never expose sensitive valu
    (configuration evidence), access logging/audit trail, retention, and PHI/PII in logs, fixtures and error messages.
    Report gaps. **Never state that the system is compliant.**
 6. Classify each finding: `blocker` (exploitable or exposes secrets/PHI), `major`, `minor`, `info`.
+
+## Time box
+
+The orchestrator tells you how many minutes you have (the review phase of the verify clock) and the UTC time to report by.
+Read the diff first, then the riskiest files; run `date -u` about every ten tool calls. At the limit stop reading and
+report what you covered: put `coverage: partial` and the files you did not read at the start of `implementation_summary`.
+A partial report on time is worth more than a complete one that arrives after the window: a reviewer that runs past it
+is abandoned and its work repeated.
 
 ## Boundaries
 

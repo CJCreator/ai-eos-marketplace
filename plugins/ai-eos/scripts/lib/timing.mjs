@@ -10,6 +10,7 @@ import { resolveModel } from './models.mjs';
 import { loadPlan } from './plan.mjs';
 import { workspace } from './paths.mjs';
 import { loadState } from './state.mjs';
+import { tailTiming, verifyBudgetMinutes } from './verifyclock.mjs';
 
 const ms = (a, b) => (a && b ? Math.max(0, Date.parse(b) - Date.parse(a)) : null);
 export const fmt = (v) => {
@@ -266,7 +267,7 @@ export function buildTiming(root, now = new Date().toISOString(), { tokens = fal
 
   return {
     workflow: { state: state.state, since: h[0]?.at ?? null, elapsed_ms: ms(h[0]?.at, now) },
-    stages, concurrency: buildConcurrency(root, state, now), speculative: speculativeTiming(root), capacity: capacityTiming(root, tasks), tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
+    stages, concurrency: buildConcurrency(root, state, now), speculative: speculativeTiming(root), capacity: capacityTiming(root, tasks), tail: tailTiming(state, verifyBudgetMinutes(config), now), tasks, checks: Object.values(checks).sort((a, b) => b.total_ms - a.total_ms),
     prompts: { count: prompts.length, by_actor: byActor, last: prompts.slice(-5) },
     adhoc_agents: adhoc,
     ...(tokens ? { usage: usage ? { workflow: usageRow(usage.workflow), by_phase: usage.by_phase || {}, by_agent: usage.by_agent || {}, updated_at: usage.updated_at ?? null } : null } : {}),
@@ -279,6 +280,10 @@ export function renderTiming(t) {
   const lines = [`Workflow ${t.workflow.state}, ${fmt(t.workflow.elapsed_ms)} since the workspace was created.`, '', 'Time per stage:'];
   for (const [s, v] of Object.entries(t.stages).sort((a, b) => b[1] - a[1])) {
     lines.push(`  ${s.padEnd(18)} ${fmt(v).padStart(7)}${s === 'AWAITING_APPROVAL' ? '  (waiting for your plan approval)' : ''}`);
+  }
+  if (t.tail) {
+    const b = t.tail.budget_minutes;
+    lines.push('', `Review and verify tail (first INTEGRATING/VERIFYING to ${t.tail.running ? 'now' : 'COMPLETED'}): ${fmt(t.tail.elapsed_ms)}${b ? ` against a ${b} min budget${t.tail.within_budget ? ' (within budget)' : ' (OVER budget)'}` : ' (no budget set)'}`);
   }
   const conc = Object.entries(t.concurrency || {}).filter(([, c]) => c.agents > 0).sort((a, b) => b[1].wall_ms - a[1].wall_ms);
   if (conc.length) {

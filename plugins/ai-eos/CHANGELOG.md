@@ -4,6 +4,26 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [Unreleased]
+
+### Changed (final review and verification: a 20 minute window)
+
+Measured on one real run of 1.9.1: the review and verify tail ran past 45 minutes, about 14 of them dead wait
+(a background reviewer abandoned when the non-interactive session ended its turn) plus a repeated review.
+
+- New `verify_budget_minutes` (default 20, `0` = no deadline) and `aieos review clock [--start | --park --reason <text>]`:
+  one window from the end of implementation to a passing gate, split 35 % review / 30 % fix / 35 % verify, stored in
+  `verify-clock.json` so a resume or a compacted conversation reads the same start. At expiry nothing new starts; a
+  blocker still open or a failing mandatory check parks the run for the developer (a resume opens a fresh window),
+  otherwise the gate runs. The gate itself is unchanged and never passes with an open blocker.
+- The final stage runs in the foreground: reviewers (`run_in_background: false`) and the check run go out in **one**
+  message, so the turn returns when all are done. A turn that ends with background agents running abandons them after
+  about ten minutes in `claude -p` and CI.
+- Reviewers are time-boxed (the review phase minutes, `coverage: partial` when they run out) and capped at 40 turns.
+  Inside the window blockers are always corrected, majors while the fix phase lasts, minor and info findings stay open
+  as notes. After corrections the stale checks and the delta review (blocker/major fixes only) run together.
+- `report timing` prints the tail (first INTEGRATING/VERIFYING to COMPLETED) against the budget; new `clock` event.
+
 ## [1.10.0] - 2026-11-04
 
 Faster plans: wider agent fan-out in every phase, capped per model, with cheaper models taking the overflow, and less

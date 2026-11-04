@@ -4,7 +4,7 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
-## [Unreleased]
+## [1.10.1] - 2026-11-04
 
 ### Changed (final review and verification: a 20 minute window)
 

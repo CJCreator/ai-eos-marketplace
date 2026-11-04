@@ -7,7 +7,7 @@ import { DEFAULTS } from '../../plugins/ai-eos/scripts/lib/config.mjs';
 import { matchAny } from '../../plugins/ai-eos/scripts/lib/glob.mjs';
 import { aieosScript, toPosix } from '../../plugins/ai-eos/scripts/lib/paths.mjs';
 import { actorOf, evaluateCommand, writeDecision } from '../../plugins/ai-eos/scripts/lib/policy.mjs';
-import { computeShards, defaultShardCount, replaceRegion, sourceFiles } from '../../plugins/ai-eos/scripts/lib/shards.mjs';
+import { computeShards, defaultShardCount, FILES_PER_SHARD, MAX_SHARDS, replaceRegion, shardCap, sourceFiles } from '../../plugins/ai-eos/scripts/lib/shards.mjs';
 import { agentModels } from '../../plugins/ai-eos/scripts/lib/models.mjs';
 import { validateReport } from '../../plugins/ai-eos/scripts/lib/reports.mjs';
 import { aieos, cleanup, read, readJson, tempProject, write } from '../helpers/env.mjs';
@@ -63,13 +63,24 @@ test('PAR-14: shards are balanced, cover every file once and respect N; a domina
   assert.ok(!globs.includes('src/**'));
   assert.deepEqual(computeShards(files, 1).shards[0].globs.sort(), ['*', 'docs/**', 'scripts/**', 'src/**', 'test/**']);
   assert.deepEqual(computeShards([], 3), { files: 0, shards: [] });
-  // Default N = max(1, min(max_parallel_agents − 2, ceil(files / 300))).
+  // Default N = max(1, min(16, ceil(files / 150))): max_parallel_agents no longer bounds it (analysts queue for admission).
+  assert.equal(FILES_PER_SHARD, 150);
   assert.equal(defaultShardCount(10, 7), 1);
-  assert.equal(defaultShardCount(1333, 7), 5);
-  assert.equal(defaultShardCount(1333, 10), 5);
-  assert.equal(defaultShardCount(3000, 6), 4);
-  assert.equal(defaultShardCount(3000, 2), 1);
+  assert.equal(defaultShardCount(150, 7), 1);
+  assert.equal(defaultShardCount(151, 7), 2);
+  assert.equal(defaultShardCount(1333, 7), 9);
+  assert.equal(defaultShardCount(1333, 50), 9);
+  assert.equal(defaultShardCount(1333, 2), 9, 'a small max_parallel_agents does not shrink the split');
+  assert.equal(defaultShardCount(2400, 50), 16, 'exactly the cap');
+  assert.equal(defaultShardCount(3000, 6), 16, 'bounded by the default maximum of 16');
+  assert.equal(defaultShardCount(100000, 100), MAX_SHARDS);
+  assert.equal(defaultShardCount(3000, 6, { cap: 4 }), 4, 'an explicit cap wins over the default maximum');
   assert.equal(defaultShardCount(0, 7), 1);
+  assert.equal(defaultShardCount(NaN, undefined), 1);
+  // The maximum is configurable through AIEOS_MAX_SHARDS; anything that is not a positive integer is ignored.
+  assert.equal(shardCap({}), 16);
+  assert.equal(shardCap({ AIEOS_MAX_SHARDS: '6' }), 6);
+  for (const bad of ['0', '-3', 'many', '2.5', '']) assert.equal(shardCap({ AIEOS_MAX_SHARDS: bad }), 16, `AIEOS_MAX_SHARDS=${bad}`);
 });
 
 test('PAR-14: analyze shards lists source files (engineering/ and artifact dirs excluded) from git and from a walk', () => {

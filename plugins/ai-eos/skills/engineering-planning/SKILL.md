@@ -11,8 +11,9 @@ user-invocable: false
 
 ## Objective
 
-Turn approved requirements into a dependency-ordered set of small tasks that specialized agents can execute in
-parallel without touching the same files, each with objective validation.
+Turn approved requirements into a dependency-ordered set of small tasks (target S–M) that specialized agents can
+execute in parallel without touching the same files, each with objective validation. Wall time is the critical path
+and the number of dispatches, not the number of requirements: merge trivial work, keep the long chains short.
 
 ## Required inputs
 
@@ -25,15 +26,26 @@ parallel without touching the same files, each with objective validation.
 1. **Scope.** `aieos plan check` requires every *active* requirement (status not `deferred`/`rejected`) to be covered
    by a task. To scope the plan, set out-of-scope or unresolved requirements to `Status | deferred` **with the
    developer's agreement**, and list them as out of scope in `plan.md`.
-2. **Fan out a large plan.** More than about 6 active requirements, or several modules: group the requirements by
-   module or ownership area from the survey and dispatch one `task-planner` per group in one message (`PLANDR-NNN`,
-   the group's REQ IDs, a disjoint task-ID range such as `BE-100…199`, the other groups' names and ranges, the test
-   strategy and registered checks). Each writes `engineering/.ai-eos/drafts/<PLANDR-NNN>.json` = `{ "tasks": […] }`.
+2. **Fan out a plan with more than 3 active requirements.** Group the requirements by module or ownership area from
+   the survey: **2–4 requirements per group**, at least two groups (4 requirements → two groups of 2). The number of
+   groups is bounded by the capacity the engine admits, not by `max_parallel_agents`. Reserve every planner in one
+   call, `aieos lock reserve --ids PLANDR-NNN,PLANDR-NNN,… --agent task-planner`, which returns
+   `{ admitted: [{ id, model, spilled_from? }], queued: [{ id, reason }] }`; dispatch the admitted planners in one
+   message, each on its returned `model` (opus, spilling to sonnet when opus is full), with the group's REQ IDs, a
+   disjoint task-ID range such as `BE-100…199`, the other groups' names and ranges, the test strategy and the
+   registered checks. Queued planners are reserved again (`lock reserve --ids <the queued IDs>`) as running planners
+   finish, and launched when admitted. Each writes `engineering/.ai-eos/drafts/<PLANDR-NNN>.json` = `{ "tasks": […] }`.
    Do steps 7–8 meanwhile. `aieos plan merge` then merges the drafts into `tasks.json` (keeps existing tasks; refuses
    duplicate IDs and unresolved `depends_on`, listing them) and prints `plan check`; fix cross-group seams (handoffs,
-   overlaps, duplicated work) before step 12. A small plan is written directly, without planners.
+   overlaps, duplicated work, tiny tasks of different groups that belong together) before step 12. A plan of 3
+   requirements or fewer is written directly, without planners.
 3. **Decompose** per [references/task-decomposition.md](references/task-decomposition.md): one agent, one
-   coherent change, complexity ≤ L. Plan task ID prefixes: `BE-`, `FE-`, `QA-`, `REL-`, `DOC-` (never the prefixes
+   coherent change per task. **Target S–M**; XS only when isolated, L only when it cannot be split honestly, **no XL on
+   the critical path**. **Merge trivial or adjacent requirements into ONE task** (`requirement_ids` accepts several; one
+   requirement with an observable behaviour does not force a task of its own). Do not add a QA, documentation or
+   review task per group: a task owns its tests and the docs it updates; a QA task is only for a cross-cutting suite
+   (end-to-end, a regression pack). Independent frontend and backend work runs in parallel against an agreed contract.
+   Plan task ID prefixes: `BE-`, `FE-`, `QA-`, `REL-`, `DOC-` (never the prefixes
    reserved for ad-hoc dispatches: `REQAN-`, `REPO-`, `ARCHAN-`, `ARCHREV-`, `REVIEW-`, `SEC-`, `QAREV-`, `RELNOTE-`,
    `PLANDR-`).
 4. **Ownership.** Give each implementation task root-anchored `files_owned` globs covering exactly the files it will
@@ -45,18 +57,21 @@ parallel without touching the same files, each with objective validation.
    **Plan for width:** keep ownership narrow (never give two tasks `src/**` or another broad glob); a task that owns
    more than it changes serializes every task that overlaps it.
 5. **Dependencies.** `depends_on` only for real ordering needs (interfaces, shared files, data), never ordering
-   preferences: the scheduler starts a task as soon as its dependencies are VERIFIED, critical path first. Split XL
-   (and long L) tasks on the critical path so their dependents can start sooner.
+   preferences: the scheduler starts a task as soon as its dependencies are VERIFIED, critical path first. No XL task
+   on the critical path (`plan check` warns): split it, and split long L tasks there, so their dependents can start
+   sooner.
 6. **Validation.** Each task lists checks that prove its acceptance criteria, `{ check_id, name, command, category }`,
    with real project commands. Mark a check that writes shared outputs (a build into `dist/`, code generation) with
    `"serial": true` so `check run-many` never runs it alongside the others. Prefer **task-scoped commands** (e.g. `node --test test/api-health.test.js`) with
    distinct check IDs, so one task's check does not run another task's half-finished work. The same `check_id`
-   must use the same command everywhere. **Impact scope:** give every check `paths`, root-anchored globs of the
-   code and tests it covers (`["src/server/**", "tests/server/**"]`), so a change elsewhere reuses its PASS instead
-   of re-running it; and, when the runner takes test files as arguments, a `scoped_command` with a `{files}`
-   placeholder (`npx vitest run {files}`, `python -m pytest {files}`, `node --test {files}`), so the task is verified
-   on its own test files. A check that covers everything (a build, a whole-repo lint) gets no `paths`: it is always
-   affected. Paths too narrow make a stale PASS look fresh, so include every source file the tests import.
+   must use the same command everywhere. **Impact scope (mandatory where the toolchain allows):** every check carries
+   `paths`, root-anchored globs of the code and tests it covers (`["src/server/**", "tests/server/**"]`), so a change
+   elsewhere reuses its PASS instead of re-running it at integration, in the gate and in recovery; and, when the
+   runner takes test files as arguments, a `scoped_command` with a `{files}` placeholder (`npx vitest run {files}`,
+   `python -m pytest {files}`, `node --test {files}`), so the task is verified on its own test files. Only a check
+   that covers everything (a build, a whole-repo lint) gets neither: it is always affected. `plan check` warns about
+   every other check without `paths` and without `scoped_command`. Paths too narrow make a stale PASS look fresh, so
+   include every source file the tests import.
    Acceptance criteria that cannot be automated go in
    `validation_waiver` (≥ 10 characters describing the manual verification), never into `validation`.
 7. **Project-wide gates.** For each mandatory category (`config.mandatory_categories`) that **applies**, register
@@ -68,9 +83,11 @@ parallel without touching the same files, each with objective validation.
    apply (e.g. typecheck for plain JavaScript), and never register placeholder commands such as `echo` or `true`.
    Note the category in plan.md's Test strategy; it is recorded as NOT APPLICABLE at verification.
    Post-deployment smoke checks are added **without** `--mandatory` (they cannot pass before deployment).
-8. **Baseline.** Run each registered check once (`aieos check run <ID>`). For a pre-existing failure: plan a fix task,
+8. **Baseline.** One call: `aieos check run-many <every registered CHK> --if-stale`. Setup already ran the baselines,
+   so a check whose paths are unchanged reuses its PASS and only a check you just registered (or one whose files
+   changed) runs; never re-run everything with plain `check run`. For a pre-existing failure: plan a fix task,
    record it in `risks.md`, and `aieos recovery open --check <ID> --category <c> --note "baseline failure; fix planned
-   in <TASK>"`. Do not re-run that check until the fix task reports.
+   in <TASK>"`. Do not re-run that check until the fix task reports (leave it out of later `run-many` calls).
 9. **Releases.** If the work will be released, include a `release-engineer` task (`REL-NNN`) owning version files and
    `CHANGELOG.md` (P2 for manifests), so the bump is verified with everything else.
 10. **P2 work.** Mark tasks touching migrations, dependencies, auth/security or CI with `"permission_level": "P2"`.
@@ -80,9 +97,12 @@ parallel without touching the same files, each with objective validation.
     speedup = total weight / critical path) and fix each warned pair serialized by an ownership overlap (narrow the
     globs, or make the dependency explicit if it is real) before presenting the plan. Read its estimate line
     (`estimate: ~1h10m with 7 slots (waves ~2h05m, one agent ~4h30m)`; minutes per complexity calibrate from past
-    workflows once there are enough samples, else `estimates` in the config). If `time_budget_minutes` is set and the
-    estimate exceeds it, `plan check` warns and names the critical-path tasks to split: split them (and narrow their
-    ownership) and re-check before submitting.
+    workflows once there are enough samples, else `estimates` in the config; a second figure shows the estimate under
+    `scheduling: "speculative"`). If the estimate exceeds `time_budget_minutes` (480 when the config sets none),
+    `plan check` warns and names the critical-path tasks to split: split them (and narrow their ownership) and
+    re-check before submitting. It also warns, advisory and never blocking, about checks without `paths` and
+    `scoped_command` (add them), more than 40% XS tasks in a plan of more than 8 (merge them), and an XL task on the
+    critical path (split it); fix these before presenting the plan.
 
 ## Rules and constraints
 
@@ -103,7 +123,9 @@ parallel without touching the same files, each with objective validation.
 
 - `aieos plan check` exits 0: dependencies exist and are acyclic, requirements exist and are covered, ownership is
   present and non-overlapping within waves, and every task has validation or a waiver.
-- No ownership-overlap warning is left unexplained; the critical path has no XL task.
+- No ownership-overlap warning is left unexplained; the critical path has no XL task; no advisory shape warning is
+  left that you cannot justify (checks without `paths`/`scoped_command`, many XS tasks, an estimate over the time
+  budget).
 - Every test check either declares `paths` (and `scoped_command` where the runner supports file arguments) or is
   deliberately whole-repo; `aieos check affected --files <a file of the task>` lists the checks you expect.
 

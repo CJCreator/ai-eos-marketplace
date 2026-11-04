@@ -7,7 +7,9 @@
 // uses an import at load time, so the cycle is safe.
 import fs from 'node:fs';
 import path from 'node:path';
+import { canSpill, familyOf } from './capacity.mjs';
 import { readJson } from './io.mjs';
+import { resolveModel } from './models.mjs';
 import { workspace } from './paths.mjs';
 import { computeWaves } from './plan.mjs';
 import { selectDispatchable } from './schedule.mjs';
@@ -155,6 +157,23 @@ function initialWork({ tasks, minutes, verifyMs, state, locks, now }) {
 }
 
 /**
+ * The model routing the scheduler uses, over plan tasks: { modelOf(id), spillOf(id) } built from resolveModel and
+ * capacity.canSpill (first try: recovery level 0), so the simulation honours models.max_concurrent and the
+ * spill-down like `tasks dispatch`. null without a project `config`: the legacy simulation ignores model caps.
+ */
+function routingOf(tasks, config) {
+  if (!config || typeof config !== 'object') return null;
+  const byId = new Map(tasks.map((t) => [t.task_id, t]));
+  return {
+    modelOf: (id) => familyOf(resolveModel(config, { agent: byId.get(id)?.agent, task: byId.get(id) }).model),
+    spillOf: (id) => {
+      const verdict = canSpill({ agent: byId.get(id)?.agent, task: byId.get(id), config });
+      return verdict.ok ? { floor: verdict.floor } : null;
+    },
+  };
+}
+
+/**
  * Simulate the scheduler and return { makespan_ms, by_task: { id: { start_ms, end_ms } } } (times from now).
  * - rolling: event-driven list scheduling through selectDispatchable itself (critical path first, ownership
  *   overlap with running and picked tasks, `slots` agents);
@@ -163,8 +182,11 @@ function initialWork({ tasks, minutes, verifyMs, state, locks, now }) {
  * Each task takes minutes[complexity] plus `verify_minutes`. With `state` and `locks`, VERIFIED tasks are
  * done, REPORTED tasks only need verification and locked tasks keep running (elapsed time from acquired_at).
  * Tasks that can never start (cycle, unknown dependency) are left out of by_task.
+ * With the project `config` (1.10.0) the rolling and speculative simulations honour models.max_concurrent and the
+ * spill-down (a task whose family is full runs on a cheaper one when it may, or waits), like `tasks dispatch`;
+ * without it the model caps are ignored. Ranking is by minutes, as the scheduler ranks.
  */
-export function simulate({ plan, minutes, slots = 1, scheduling = 'rolling', state = null, locks = null, now = Date.now(), verify_minutes } = {}) {
+export function simulate({ plan, minutes, slots = 1, scheduling = 'rolling', state = null, locks = null, now = Date.now(), verify_minutes, config = null } = {}) {
   const tasks = normalize(plan);
   const m = minutes?.minutes || minutes || ESTIMATE_DEFAULTS;
   const verifyMs = Math.round(Number(verify_minutes ?? minutes?.verify_minutes ?? m.verify_minutes ?? ESTIMATE_DEFAULTS.verify_minutes) * MINUTE);
@@ -206,23 +228,28 @@ export function simulate({ plan, minutes, slots = 1, scheduling = 'rolling', sta
   }
 
   // speculative (1.9.0, X3): its own function below, so this one stays the rolling/waves/serial model.
-  if (scheduling === 'speculative') return simulatePhased({ plan, minutes, slots, state, locks, now, verify_minutes, speculative: true });
+  if (scheduling === 'speculative') return simulatePhased({ plan, minutes, slots, state, locks, now, verify_minutes, speculative: true, config });
 
   // rolling
   const byId = new Map(tasks.map((t) => [t.task_id, t]));
   let running = inflight.map((f) => ({ ...f }));
   let t = 0;
-  const config = { max_parallel_agents: width };
+  const schedConfig = { ...(config && typeof config === 'object' ? { models: config.models, regulated: config.regulated } : {}), max_parallel_agents: width };
+  const routing = routingOf(tasks, config);
+  const minutesOf = (task) => (work.get(task.task_id) ?? taskEstimateMs(task, m) + verifyMs) / MINUTE;
+  // The family a running task is on (after a spill-down), counted against its cap: recorded on real locks, set when simulated.
+  const ranOn = new Map((locks?.locks || locks || []).filter((l) => familyOf(l?.model)).map((l) => [l.task_id, l.model]));
   for (let guard = 0; guard < tasks.length * 4 + 8; guard++) {
     const simState = { state: 'IN_PROGRESS', tasks: {} };
     for (const id of done) simState.tasks[id] = { state: 'VERIFIED' };
     for (const r of running) simState.tasks[r.id] = { state: r.slot ? 'IN_PROGRESS' : 'REPORTED' };
-    const simLocks = { locks: running.filter((r) => r.slot).map((r) => ({ task_id: r.id, files_owned: byId.get(r.id)?.files_owned || [] })) };
-    const { dispatchable } = selectDispatchable({ plan: { tasks }, state: simState, locks: simLocks, config });
+    const simLocks = { locks: running.filter((r) => r.slot).map((r) => ({ task_id: r.id, files_owned: byId.get(r.id)?.files_owned || [], ...(ranOn.has(r.id) ? { model: ranOn.get(r.id) } : {}) })) };
+    const { dispatchable, models } = selectDispatchable({ plan: { tasks }, state: simState, locks: simLocks, config: schedConfig, minutesOf, ...(routing || {}) });
     for (const id of dispatchable) {
       const end = t + work.get(id);
       by[id] = { start_ms: t, end_ms: end };
       running.push({ id, end, slot: true });
+      if (models[id]) ranOn.set(id, models[id]);
     }
     if (!running.length) break;
     t = Math.min(...running.map((r) => r.end));
@@ -243,7 +270,7 @@ export function simulate({ plan, minutes, slots = 1, scheduling = 'rolling', sta
  * Returns { makespan_ms, by_task: { id: { start_ms, end_ms, speculative? } }, cancelled: [{ task_id, dep,
  * at_ms, lost_ms }], speculative_starts }.
  */
-export function simulatePhased({ plan, minutes, slots = 1, state = null, locks = null, now = Date.now(), verify_minutes, speculative = false, fail = [] } = {}) {
+export function simulatePhased({ plan, minutes, slots = 1, state = null, locks = null, now = Date.now(), verify_minutes, speculative = false, fail = [], config = null } = {}) {
   const tasks = normalize(plan);
   const m = minutes?.minutes || minutes || ESTIMATE_DEFAULTS;
   const verifyMs = Math.round(Number(verify_minutes ?? minutes?.verify_minutes ?? m.verify_minutes ?? ESTIMATE_DEFAULTS.verify_minutes) * MINUTE);
@@ -259,7 +286,11 @@ export function simulatePhased({ plan, minutes, slots = 1, state = null, locks =
   for (const f of inflight) by[f.id] = { start_ms: 0, end_ms: f.end };
   let waiting = []; // speculative tasks whose own verification passed while a dependency was not yet VERIFIED
   let starts = 0;
-  const config = { max_parallel_agents: width, scheduling: speculative ? 'speculative' : 'rolling' };
+  const schedConfig = { ...(config && typeof config === 'object' ? { models: config.models, regulated: config.regulated } : {}), max_parallel_agents: width, scheduling: speculative ? 'speculative' : 'rolling' };
+  const routing = routingOf(tasks, config);
+  const minutesOf = (task) => (work.get(task.task_id) ?? taskEstimateMs(task, m) + verifyMs) / MINUTE;
+  // The family a running task is on (after a spill-down), counted against its cap: recorded on real locks, set when simulated.
+  const ranOn = new Map((locks?.locks || locks || []).filter((l) => familyOf(l?.model)).map((l) => [l.task_id, l.model]));
   let t = 0;
   for (let guard = 0; guard < tasks.length * 12 + 16; guard++) {
     const simState = { state: 'IN_PROGRESS', tasks: {} };
@@ -267,9 +298,10 @@ export function simulatePhased({ plan, minutes, slots = 1, state = null, locks =
     for (const id of done) simState.tasks[id] = { state: 'VERIFIED' };
     for (const w of waiting) simState.tasks[w.id] = { state: 'REPORTED' };
     for (const r of running) simState.tasks[r.id] = { state: r.rep <= t ? 'REPORTED' : 'IN_PROGRESS' };
-    const simLocks = { locks: running.filter((r) => r.slot).map((r) => ({ task_id: r.id, files_owned: byId.get(r.id)?.files_owned || [] })) };
-    const sel = selectDispatchable({ plan: { tasks }, state: simState, locks: simLocks, config });
+    const simLocks = { locks: running.filter((r) => r.slot).map((r) => ({ task_id: r.id, files_owned: byId.get(r.id)?.files_owned || [], ...(ranOn.has(r.id) ? { model: ranOn.get(r.id) } : {}) })) };
+    const sel = selectDispatchable({ plan: { tasks }, state: simState, locks: simLocks, config: schedConfig, minutesOf, ...(routing || {}) });
     for (const id of sel.dispatchable) {
+      if (sel.models[id]) ranOn.set(id, sel.models[id]);
       const isSpec = sel.speculative.includes(id);
       const spec = isSpec ? byId.get(id).depends_on.filter((d) => !done.has(d)) : [];
       failed.delete(id);
@@ -324,10 +356,11 @@ export function simulatePhased({ plan, minutes, slots = 1, state = null, locks =
 
 /**
  * The plan-check estimate: { rolling_ms, waves_ms, serial_ms, slots, minutes_per_complexity, verify_minutes,
- * source, samples, by_complexity }.
+ * source, samples, by_complexity }. Pass the project `config` (1.10.0) so the rolling and speculative figures
+ * honour the per-model caps and the spill-down; without it they ignore them.
  */
-export function planEstimate(plan, est, { slots = 1 } = {}) {
-  const base = { plan, minutes: est.minutes, verify_minutes: est.verify_minutes, slots };
+export function planEstimate(plan, est, { slots = 1, config = null } = {}) {
+  const base = { plan, minutes: est.minutes, verify_minutes: est.verify_minutes, slots, config };
   return {
     rolling_ms: simulate({ ...base, scheduling: 'rolling' }).makespan_ms,
     waves_ms: simulate({ ...base, scheduling: 'waves' }).makespan_ms,

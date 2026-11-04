@@ -1,10 +1,11 @@
-// `aieos analyze shards|merge`: analysis fan-out (P11). Shards are read-only (any actor);
+// `aieos analyze shards|merge|needs`: analysis fan-out (P11). Shards and needs are read-only (any actor);
 // merge rewrites the region between markers in repo-analysis.md / requirements.md (orchestrator only).
+import { architectureNeeds, NEEDS_KINDS } from '../lib/analysis-needs.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { computeShards, defaultShardCount, MERGE_KINDS, mergeFragments, sourceFiles } from '../lib/shards.mjs';
 
-const USAGE = 'Usage: aieos analyze shards [--max N] [--json] · aieos analyze merge [--kind survey|requirements] [--json]';
+const USAGE = 'Usage: aieos analyze shards [--max N] [--json] · aieos analyze merge [--kind survey|requirements] [--json] · aieos analyze needs [--kind architecture] [--json]';
 
 export async function run({ root, args, flags, out }) {
   const [sub = 'shards'] = args;
@@ -23,6 +24,14 @@ export async function run({ root, args, flags, out }) {
       ...shards.map((s) => `  ${s.id}  ${String(s.files).padStart(5)} file(s)  ${s.globs.join(', ')}`),
     ];
     out.print(lines.join('\n'), data);
+    return 0;
+  }
+  if (sub === 'needs') {
+    // Read-only: is the analyst of this kind worth dispatching? needed = false only when the artifact exists and is current.
+    const kind = flags.kind === undefined ? 'architecture' : String(flags.kind).toLowerCase();
+    if (!NEEDS_KINDS.includes(kind)) throw new UsageError(`--kind must be one of: ${NEEDS_KINDS.join(', ')}\n${USAGE}`);
+    const result = architectureNeeds(root);
+    out.print(`${result.needed ? 'needed' : 'not needed'}: ${result.reason}`, { ok: true, ...result });
     return 0;
   }
   if (sub === 'merge') {

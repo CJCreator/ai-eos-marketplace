@@ -35,17 +35,31 @@ stop and report `blocked` with its error; never write under another ID.
    files a change needs (read them; never infer from file names).
 2. Apply the `engineering-planning` rules to your group (the orchestrator-only steps (registering project-wide
    checks, baselines, `plan check`, submission) are not yours):
-   - one agent and one coherent change per task, complexity XS–L (split anything bigger);
+   - **size**: one agent and one coherent change per task. Target **S–M** tasks: small tasks run on fast models, side
+     by side, and finish sooner. Use XS only for a change that is truly isolated, L only when it cannot be split
+     honestly, and never XL on the critical path (split it);
+   - **merge, do not multiply**: trivial or adjacent requirements become ONE task (`requirement_ids` takes several),
+     and one requirement with an observable behaviour does not force a task of its own. Each task costs a dispatch,
+     a report and a verification, so a group of 2–4 requirements usually plans to 2–5 tasks. Do not add a QA,
+     documentation or review task per group: a task owns its own tests and the docs it updates, and a separate QA
+     task is only for a suite that cuts across groups (end-to-end, a regression pack);
    - **narrow ownership**: root-anchored `files_owned` covering exactly the files the task creates or changes,
      its tests and the docs it updates; never a broad glob such as `src/**`; a shared file (router, registry,
      `package.json`) belongs to one task and the others depend on it;
    - **real dependencies** only (interfaces, shared files, data), never ordering preferences. A dependency on
      another group names that group's task when you know it; otherwise describe the need in `notes` and the
-     orchestrator wires it at the merge;
+     orchestrator wires it at the merge. Independent frontend and backend work runs side by side against an agreed
+     contract (name the endpoint, payload or type in both descriptions); depend on the other side only when the
+     task's own tests need the running implementation;
    - **validation**: task-scoped check commands that prove the acceptance criteria (`{check_id, name, command,
      category}`, distinct `check_id`s, real project commands, `"serial": true` for checks writing shared outputs),
      or a `validation_waiver` (≥ 10 characters) describing the manual verification; apply `test-strategy` to choose
-     the levels;
+     the levels. **Every check carries `paths`** (root-anchored globs of the code and tests it covers, including
+     every source file its tests import) **and a `scoped_command`** with a `{files}` placeholder where the runner
+     takes file arguments (`node --test {files}`, `npx vitest run {files}`, `python -m pytest {files}`), so
+     integration, the gate and recovery reuse a path-fresh PASS instead of re-running it, and the task is verified
+     on its own test files. Leave both out only for a check that covers everything (a build, a whole-repo lint);
+     `plan check` warns about a check that has neither;
    - acceptance criteria copied or refined from the requirements, never weakened; `"permission_level": "P2"` for
      migrations, dependencies, auth/security or CI; `files_deleted` for planned deletions.
 3. Write `engineering/.ai-eos/drafts/<TASK_ID>.json` (your own task ID) as `{ "tasks": [ … ] }`. Each task follows
@@ -87,13 +101,13 @@ End with ONE fenced `json` block. List cross-group dependencies and assumptions 
   "files_inspected": ["engineering/requirements.md", "engineering/repo-analysis.md", "src/server/app.js"],
   "files_created": ["engineering/.ai-eos/drafts/PLANDR-001.json"],
   "files_modified": [],
-  "implementation_summary": "Group api: 3 tasks (BE-100 health route, BE-101 version source, QA-100 contract tests); width 2, no XL.",
+  "implementation_summary": "Group api: 1 task (BE-100 health route and version source, REQ-001 and REQ-002 merged because they share the router and the payload; its contract tests are part of it, no separate QA task); size S, no XL, its check has paths and a scoped_command.",
   "tests_executed": [],
   "evidence": ["src/server/app.js:30 router registration is the only shared file (owned by BE-100)"],
   "questions": [],
   "blockers": [],
   "risks": ["FE-200 (group ui) reads the health payload; its shape is fixed by BE-100's contract test."],
-  "handoff": "BE-101 depends on BE-100. FE-200 (group ui) should depend on BE-100 only if its tests need the live route."
+  "handoff": "FE-200 (group ui) is built against the contract GET /api/health -> { status, version } and should depend on BE-100 only if its tests need the live route."
 }
 ```
 

@@ -73,6 +73,7 @@ export async function run({ root, args, flags, out }) {
       );
     }
     lines.push(head);
+    lines.push(`Limits: ${r.block.max_tasks} tasks, ${r.block.max_estimate_minutes} min (${r.facts.size} repository); a larger plan is parked for you`);
     if (r.changed.length && r.previous && !(r.approval_voided && !byIntent?.approved_by_intent)) lines.push('', 'Changes:', ...r.changed.map((d) => `  ${d}`));
     lines.push('', 'Summary:', ...r.block.summary.map((l) => `  - ${l}`));
     const s = autopilotStatus(root);
@@ -84,7 +85,8 @@ export async function run({ root, args, flags, out }) {
     out.print(lines.join('\n'), {
       ok: true, dry_run: r.dry_run, written: r.written, hash_changed: r.hash_changed, changed: r.changed,
       approval_voided: r.approval_voided, voided_approval: r.voided_approval,
-      autopilot: r.block, hash: r.hash, facts: r.facts, status: publicStatus(s),
+      autopilot: r.block, limits: { max_tasks: r.block.max_tasks, max_estimate_minutes: r.block.max_estimate_minutes, size: r.facts.size },
+      hash: r.hash, facts: r.facts, status: publicStatus(s),
       ...(byIntent ? (byIntent.approved_by_intent ? { approved_by_intent: true, approval: byIntent.approval } : { approved_by_intent: false, intent_refused: byIntent.intent_refused }) : {}),
       next: validAfter ? null : DECIDE_LINE,
     });
@@ -94,7 +96,7 @@ export async function run({ root, args, flags, out }) {
   if (sub === 'evaluate') {
     const s = autopilotStatus(root);
     const { plan } = loadPlan(root);
-    const estimate = plan?.tasks?.length ? planEstimate({ tasks: plan.tasks.filter((t) => t && typeof t.task_id === 'string') }, taskMinutes(root, config), { slots: config.max_parallel_agents }) : null;
+    const estimate = plan?.tasks?.length ? planEstimate({ tasks: plan.tasks.filter((t) => t && typeof t.task_id === 'string') }, taskMinutes(root, config), { slots: config.max_parallel_agents, config }) : null;
     const verdict = s.policy ? evaluatePlan(root, { ...config, autopilot: s.policy }, estimate) : { inside: false, reasons: ['No autopilot envelope'] };
     const lines = [
       `${verdict.inside ? '✓ The plan is inside the envelope' : '✗ The plan is outside the envelope'}${s.valid ? '' : ` (policy not valid: ${s.message})`}`,

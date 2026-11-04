@@ -12,7 +12,10 @@ export const SHARD_EXCLUDE_DIRS = new Set([
   '.nuxt', '.pytest_cache', '.mypy_cache', '.cache', '.turbo', '.parcel-cache', '.svelte-kit', 'obj', '.gradle',
   '.dart_tool', 'tmp', '.tmp',
 ]);
-export const FILES_PER_SHARD = 300;
+// 1.10.0: smaller shards, more analysts at once (300 → 150 files each); the count is bounded by MAX_SHARDS and by
+// the admitted capacity (`lock reserve --ids` queues analysts beyond it), no longer by max_parallel_agents − 2.
+export const FILES_PER_SHARD = 150;
+export const MAX_SHARDS = 16;
 
 function excluded(rel) {
   const segs = rel.split('/');
@@ -57,10 +60,19 @@ export function sourceFiles(root) {
   return (listed ?? walkFiles(root)).map((f) => f.replace(/\\/g, '/')).filter((f) => !excluded(f)).sort();
 }
 
-/** Default shard count: max(1, min(max_parallel_agents − 2, ceil(files / 300))). */
-export function defaultShardCount(fileCount, maxParallelAgents) {
-  const slots = Number(maxParallelAgents) || 1;
-  return Math.max(1, Math.min(slots - 2, Math.ceil(fileCount / FILES_PER_SHARD)));
+/** The most shards a default split makes: `AIEOS_MAX_SHARDS` (a positive integer) when set, else MAX_SHARDS. */
+export function shardCap(env = process.env) {
+  const n = Number(env?.AIEOS_MAX_SHARDS);
+  return Number.isInteger(n) && n >= 1 ? n : MAX_SHARDS;
+}
+
+/**
+ * Default shard count: max(1, min(cap, ceil(files / 150))) with cap = shardCap() (16, or `AIEOS_MAX_SHARDS`).
+ * The second argument (max_parallel_agents) is kept for callers but no longer bounds it: analysts beyond the admitted capacity wait in the reservation queue.
+ * An explicit `aieos analyze shards --max N` still wins over this default.
+ */
+export function defaultShardCount(fileCount, _maxParallelAgents, { cap = shardCap() } = {}) {
+  return Math.max(1, Math.min(cap, Math.ceil((Number(fileCount) || 0) / FILES_PER_SHARD)));
 }
 
 /** Group files by top-level directory; root-level files form the group `*`. */

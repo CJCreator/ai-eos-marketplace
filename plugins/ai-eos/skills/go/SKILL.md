@@ -96,13 +96,24 @@ question gets a recorded default except those in `questions.ask`: such a questio
 states become `approved`; the rest `proposed` with the default noted. Without a valid policy, analyze asks its
 questions as usual.
 
+The architecture analyst is dispatched only when `AIEOS analyze needs --kind architecture` says `needed: true`
+(analyze runs it): when `engineering/architecture.md` exists and no source file changed since the surveyed commit,
+it is reused, so the first `/ai-eos:go` after `/ai-eos:setup` skips it. Analysts and planners are admitted through
+`AIEOS lock reserve --ids …` (launch what is admitted, re-reserve the queued ones as agents finish), so the analysis
+and planning phases run as wide as the model caps allow. The ship stage's rule is unchanged: it adds the
+architecture analyst when the change adds modules, public APIs or schemas.
+
 With `--stop-after analyze`: report what the analysis produced (requirements, repository status, open questions,
 parked items) and the next line, `/ai-eos:go` (bare, it continues with the plan from `PLANNING`). Stop.
 
 ## 4. Plan and submit
 
-1. Load `ai-eos:plan` (Skill tool). It writes the plan (large plans fan out to task-planners) and runs
-   `AIEOS plan check` until it passes.
+1. Load `ai-eos:plan` (Skill tool). It writes the plan (more than 3 requirements fan out to task-planners, groups of
+   2–4 requirements) and runs `AIEOS plan check` until it passes. Its advisory warnings never stop the run; the plan
+   stage acts on them before it submits (merge trivial tasks, split an XL critical-path task, add `paths` and
+   `scoped_command` to checks, split what exceeds the 480-minute time budget), which also keeps more plans inside the
+   envelope. That shaping happens **before** `--submit`; after it, a plan outside the envelope is parked as below,
+   never reshaped to fit.
 2. It ends with `AIEOS plan check --submit`:
    - valid policy and the plan inside the envelope → approval recorded with source `autopilot`, state `READY`:
      continue with section 5 in this turn;

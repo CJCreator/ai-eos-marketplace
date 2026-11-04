@@ -100,10 +100,12 @@ const CODE_EXT = new Set([
 ]);
 
 const ANCHORED = { anchored: true };
-const LIMITS = [
-  { upTo: 500, size: 'small', max_tasks: 12, max_estimate_minutes: 180 },
-  { upTo: 5000, size: 'medium', max_tasks: 18, max_estimate_minutes: 270 },
-  { upTo: Infinity, size: 'large', max_tasks: 25, max_estimate_minutes: 360 },
+// Envelope limits proposed per repository size (1.10.0: 12/18/25 tasks and 180/270/360 min before). They shape NEW
+// proposals only: an approved envelope is hash-bound and keeps the numbers it was approved with.
+export const LIMITS = [
+  { upTo: 500, size: 'small', max_tasks: 20, max_estimate_minutes: 240 },
+  { upTo: 5000, size: 'medium', max_tasks: 30, max_estimate_minutes: 360 },
+  { upTo: Infinity, size: 'large', max_tasks: 45, max_estimate_minutes: 480 },
 ];
 
 // ---------------------------------------------------------------- policy status and approval
@@ -311,7 +313,7 @@ export function park(root, { kind, summary, detail = null, options, recommended 
 
 // ---------------------------------------------------------------- propose
 
-const LIMIT_FOR = (files) => LIMITS.find((l) => files <= l.upTo);
+export const LIMIT_FOR = (files) => LIMITS.find((l) => files <= l.upTo);
 
 function isCode(rel) {
   return CODE_EXT.has(path.extname(rel).toLowerCase());
@@ -340,7 +342,7 @@ function analysisSha(root, files) {
  */
 export function deriveEnvelope(root, { config, previous = null } = {}) {
   const files = sourceFiles(root);
-  const shardCount = defaultShardCount(files.length, config?.max_parallel_agents || 25);
+  const shardCount = defaultShardCount(files.length, config?.max_parallel_agents);
   const { shards } = computeShards(files, shardCount);
   const detection = detect(root);
   const allForbidden = FORBIDDEN_GROUPS.flatMap((g) => g.globs);
@@ -409,7 +411,7 @@ export function deriveEnvelope(root, { config, previous = null } = {}) {
     ecosystems.size
       ? `p2.dependency_add: allowed for ${[...ecosystems].map(([e, ev]) => `${e} (${ev})`).join(', ')} from aieos detect; dependency_allowlist ${block.p2.dependency_allowlist.length ? `has ${block.p2.dependency_allowlist.length} pattern(s)` : 'starts empty, so plain registry package names are allowed (git/url/file specifiers, -g and sudo are still parked; each install is noted); add name patterns to restrict it'}`
       : 'p2.dependency_add: not allowed (aieos detect found no dependency manifest)',
-    `max_tasks ${limits.max_tasks}, max_estimate_minutes ${limits.max_estimate_minutes}: ${limits.size} repository (${files.length} source file(s) in ${shards.length} shard(s))`,
+    `max_tasks ${limits.max_tasks}, max_estimate_minutes ${limits.max_estimate_minutes} (~${Math.round(limits.max_estimate_minutes / 60)} h): ${limits.size} repository (${files.length} source file(s) in ${shards.length} shard(s)); a plan over either limit is parked for you instead of approved`,
     `recovery: ${RECOVERY_DEFAULTS.auto_reopen} automatic reopen (strongest model) and ${RECOVERY_DEFAULTS.auto_replan} re-plan per task before a failure is parked for you`,
     'commit: a completed run is committed locally; nothing is ever pushed',
     `questions.ask: ${QUESTION_CATEGORIES.join(', ')} questions are parked for you; others proceed with a recorded default`,

@@ -2,9 +2,14 @@
 // The orchestrator reserves an ID for an agent type (`aieos lock reserve <ID> --agent <type>`); the agent's
 // `aieos claim <ID>` binds its agent_id to the reservation through the PreToolUse hook, exactly as
 // implementation agents are bound to their locks. The write guard then lets an analyst/planner write only
-// the fragment named after the ID bound to its own agent_id. Reservations take no parallel slot.
+// the fragment named after the ID bound to its own agent_id.
 //
-// engineering/.ai-eos/adhoc.json: { "reservations": [ { id, agent, agent_type, reserved_at, agent_id, bound_at } ] }
+// 1.10.0: a reservation counts against the per-model caps (models.max_concurrent) and the overall ceiling like a
+// running task, and records the `model` family it was admitted on (`spilled_from` when it was spilled down from a
+// full family). `aieos lock reserve` admits or queues it (cmd/lock.mjs, lib/capacity.mjs); a record without a
+// `model` (older ones) counts as its agent's default model.
+//
+// engineering/.ai-eos/adhoc.json: { "reservations": [ { id, agent, agent_type, reserved_at, agent_id, bound_at, model?, spilled_from? } ] }
 import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
@@ -57,20 +62,70 @@ export function reservationProblem(id, agentType) {
   return null;
 }
 
-/** Reserve an ad-hoc ID for an agent type. Throws on an invalid ID/type or an existing reservation. */
-export function reserve(root, id, agentType) {
+function newReservation(id, agent, { model = null, spilledFrom = null } = {}) {
+  return {
+    id, agent, agent_type: `${PLUGIN_PREFIX}${agent}`, reserved_at: nowIso(), agent_id: null, bound_at: null,
+    ...(model ? { model } : {}),
+    ...(model && spilledFrom ? { spilled_from: spilledFrom } : {}),
+  };
+}
+
+const reservedEvent = (root, r) => {
+  try { appendEvent(root, 'reservation', { id: r.id, action: 'reserved', agent_type: r.agent_type, agent_id: null, ...(r.model ? { model: r.model } : {}), ...(r.spilled_from ? { spilled_from: r.spilled_from } : {}) }); } catch { /* observer only */ }
+};
+
+/**
+ * Reserve an ad-hoc ID for an agent type. Throws on an invalid ID/type or an existing reservation. `model` is the
+ * family the agent was admitted on (1.10.0; `spilledFrom` when spilled down). No capacity check here: `reserveMany`
+ * admits against the caps.
+ */
+export function reserve(root, id, agentType, { model = null, spilledFrom = null } = {}) {
   const problem = reservationProblem(id, agentType);
   if (problem) throw new Error(problem);
   const agent = bareAgent(agentType);
   const res = updateJson(adhocPath(root), EMPTY, (data) => {
     if (!Array.isArray(data.reservations)) data.reservations = [];
     if (data.reservations.some((r) => r.id === id)) throw new Error(`${id} is already reserved`);
-    const r = { id, agent, agent_type: `${PLUGIN_PREFIX}${agent}`, reserved_at: nowIso(), agent_id: null, bound_at: null };
+    const r = newReservation(id, agent, { model, spilledFrom });
     data.reservations.push(r);
     return r;
   });
-  try { appendEvent(root, 'reservation', { id, action: 'reserved', agent_type: res.agent_type, agent_id: null }); } catch { /* observer only */ }
+  reservedEvent(root, res);
   return res;
+}
+
+/**
+ * Reserve several IDs for one agent type in a single locked update, each admitted in the given order by
+ * `admit(request, reservations)` against the reservations as they stand (including the ones admitted earlier in
+ * this call). `admit` returns { ok: true, model?, spilled_from? } to reserve the ID or { ok: false, reason, … } to
+ * queue it: a queued ID creates nothing. Every ID is validated first; an invalid or already reserved one throws
+ * and nothing is reserved. Returns { admitted: [reservation…], queued: [{ id, reason, … }] }.
+ */
+export function reserveMany(root, ids, agentType, admit) {
+  const problems = ids.map((id) => reservationProblem(id, agentType)).filter(Boolean);
+  if (problems.length) throw new Error(problems.join('; '));
+  const agent = bareAgent(agentType);
+  const result = updateJson(adhocPath(root), EMPTY, (data) => {
+    if (!Array.isArray(data.reservations)) data.reservations = [];
+    const taken = ids.filter((id) => data.reservations.some((r) => r.id === id));
+    if (taken.length) throw new Error(`${taken.join(', ')} ${taken.length === 1 ? 'is' : 'are'} already reserved`);
+    const admitted = [];
+    const queued = [];
+    for (const id of ids) {
+      const verdict = admit({ id, agent }, data.reservations);
+      if (verdict?.ok) {
+        const r = newReservation(id, agent, { model: verdict.model, spilledFrom: verdict.spilled_from });
+        data.reservations.push(r);
+        admitted.push(r);
+      } else {
+        const { ok, ...rest } = verdict || {};
+        queued.push({ id, ...rest });
+      }
+    }
+    return { admitted, queued };
+  });
+  for (const r of result.admitted) reservedEvent(root, r);
+  return result;
 }
 
 /** Remove a reservation. Returns true when one was removed. */

@@ -2,6 +2,7 @@
 // `scheduling: "waves"` (config) keeps the 1.5.0 first-wave-only behaviour in cmd/tasks.mjs; this module
 // is what `"rolling"` uses, and `"speculative"` (1.9.0) adds tasks whose dependencies are only REPORTED. Everything here is pure and deterministic over (plan, state, locks, config).
 import { anyOverlap, globsMayOverlap } from './glob.mjs';
+import { familyOf, hasRoom, spillTarget } from './capacity.mjs';
 import { modelCaps } from './models.mjs';
 import { WEIGHTS } from './progress.mjs';
 import { taskState } from './state.mjs';
@@ -18,12 +19,37 @@ function priorityOf(task) {
   return PRIORITY_RANK[task?.priority] ?? 9;
 }
 
+const SERIALIZE_MAX_TASKS = 200; // beyond this the pairwise ownership check is skipped (dependency edges only)
+const overlapCache = new Map();
+
+/** Pairs [idA, idB] (plan order) of tasks whose files_owned may overlap; cached per ownership signature (ids + globs). */
+function overlapPairs(tasks) {
+  const key = tasks.map((t) => `${t.task_id}\u0000${(Array.isArray(t.files_owned) ? t.files_owned : []).join('\u0001')}`).join('\u0002');
+  if (overlapCache.has(key)) return overlapCache.get(key);
+  const owned = tasks.map((t) => (Array.isArray(t.files_owned) ? t.files_owned : []));
+  const pairs = [];
+  for (let i = 0; i < tasks.length; i++) {
+    if (!owned[i].length) continue;
+    for (let j = i + 1; j < tasks.length; j++) {
+      if (owned[j].length && anyOverlap(owned[i], owned[j], ANCHORED)) pairs.push([tasks[i].task_id, tasks[j].task_id]);
+    }
+  }
+  if (overlapCache.size >= 8) overlapCache.delete(overlapCache.keys().next().value);
+  overlapCache.set(key, pairs);
+  return pairs;
+}
+
 /**
- * Critical-path rank per task: its own complexity weight (XS 1, S 2, M 3, L 5, XL 8) plus the heaviest
- * chain of tasks that depend on it. With `state`, VERIFIED tasks weigh 0 (the remaining critical path).
+ * Critical-path rank per task: its own duration plus the heaviest chain of tasks that must follow it. A task's
+ * duration is its complexity weight (XS 1, S 2, M 3, L 5, XL 8) or, with `minutesOf(task)`, its minutes (the
+ * scheduler passes the history-calibrated estimate plus verification). With `state`, VERIFIED tasks weigh 0
+ * (the remaining critical path). With `serialize` (the scheduler; off for plan check's parallelism summary),
+ * tasks that cannot run together because their files_owned may overlap and no dependency orders them are chained
+ * too: the one with the larger rank without the overlap goes first (ties: priority, then ID), so the pair counts
+ * toward the path as the serial work it is. Deterministic; skipped above 200 tasks.
  * Returns { rank: {task_id: weight}, path: [task_id...], length }. Cycles and unknown IDs contribute 0.
  */
-export function criticalPath(plan, { state = null } = {}) {
+export function criticalPath(plan, { state = null, minutesOf = null, serialize = false } = {}) {
   const tasks = (plan?.tasks || []).filter((t) => t && typeof t.task_id === 'string');
   const byId = new Map(tasks.map((t) => [t.task_id, t]));
   const dependents = new Map(tasks.map((t) => [t.task_id, []]));
@@ -32,30 +58,71 @@ export function criticalPath(plan, { state = null } = {}) {
       if (dependents.has(d) && d !== t.task_id) dependents.get(d).push(t.task_id);
     }
   }
-  const own = (t) => (state && taskState(state, t.task_id) === 'VERIFIED' ? 0 : weightOf(t));
-  const order = (a, b) => priorityOf(byId.get(a)) - priorityOf(byId.get(b)) || a.localeCompare(b);
-  const rank = {};
-  const next = {};
-  const visiting = new Set();
-  const visit = (id) => {
-    if (id in rank) return rank[id];
-    if (visiting.has(id)) return 0; // cycle: plan check reports it; contribute nothing here
-    visiting.add(id);
-    let best = 0;
-    let bestId = null;
-    for (const dep of [...dependents.get(id)].sort(order)) {
-      const r = visit(dep);
-      if (r > best) {
-        best = r;
-        bestId = dep;
-      }
+  const duration = (t) => {
+    if (typeof minutesOf === 'function') {
+      try {
+        const v = Number(minutesOf(t));
+        if (Number.isFinite(v) && v >= 0) return v;
+      } catch { /* fall back to the weight */ }
     }
-    visiting.delete(id);
-    rank[id] = own(byId.get(id)) + best;
-    next[id] = bestId;
-    return rank[id];
+    return weightOf(t);
   };
-  for (const t of tasks) visit(t.task_id);
+  const own = (t) => (state && taskState(state, t.task_id) === 'VERIFIED' ? 0 : duration(t));
+  const order = (a, b) => priorityOf(byId.get(a)) - priorityOf(byId.get(b)) || a.localeCompare(b);
+  const solve = (edges) => {
+    const rank = {};
+    const next = {};
+    const visiting = new Set();
+    const visit = (id) => {
+      if (id in rank) return rank[id];
+      if (visiting.has(id)) return 0; // cycle: plan check reports it; contribute nothing here
+      visiting.add(id);
+      let best = 0;
+      let bestId = null;
+      for (const dep of [...edges.get(id)].sort(order)) {
+        const r = visit(dep);
+        if (r > best) {
+          best = r;
+          bestId = dep;
+        }
+      }
+      visiting.delete(id);
+      rank[id] = own(byId.get(id)) + best;
+      next[id] = bestId;
+      return rank[id];
+    };
+    for (const t of tasks) visit(t.task_id);
+    return { rank, next };
+  };
+  let { rank, next } = solve(dependents);
+  if (serialize && tasks.length > 1 && tasks.length <= SERIALIZE_MAX_TASKS) {
+    const live = (id) => !(state && taskState(state, id) === 'VERIFIED');
+    const descendants = new Map();
+    const reach = (id, seen = new Set()) => {
+      if (descendants.has(id)) return descendants.get(id);
+      const out = new Set();
+      if (seen.has(id)) return out;
+      seen.add(id);
+      for (const d of dependents.get(id) || []) {
+        out.add(d);
+        for (const x of reach(d, seen)) out.add(x);
+      }
+      seen.delete(id);
+      descendants.set(id, out);
+      return out;
+    };
+    const merged = new Map([...dependents].map(([id, list]) => [id, [...list]]));
+    let added = 0;
+    for (const [a, b] of overlapPairs(tasks)) {
+      if (!live(a) || !live(b) || reach(a).has(b) || reach(b).has(a)) continue;
+      const diff = Math.round(rank[b] * 1000) - Math.round(rank[a] * 1000) || order(a, b); // negative: a first (larger rank)
+      const [from, to] = diff <= 0 ? [a, b] : [b, a];
+      merged.get(from).push(to);
+      added++;
+    }
+    if (added) ({ rank, next } = solve(merged));
+  }
+  for (const id of Object.keys(rank)) rank[id] = Math.round(rank[id] * 1000) / 1000;
   // Start from the heaviest task (ties: priority, then ID) and follow the heaviest dependent.
   const start = Object.keys(rank).sort((a, b) => rank[b] - rank[a] || order(a, b))[0] ?? null;
   const path = [];
@@ -97,23 +164,40 @@ export function parallelism(plan, waves = []) {
  * Tasks to dispatch now, from any wave. Candidates are ready tasks (dependencies VERIFIED, not locked)
  * sorted by critical-path rank (descending), then priority, then ID. A candidate is skipped when its
  * files_owned may overlap a running lock or a task already picked. The pick stops at free_slots
- * (max_parallel_agents minus running locks) and at `max` when given. A task held back by an open inbox
- * item (`parked`: { task_id: [D-NNN…] }, from inbox.parkedTasks) is skipped and reported; other tasks run.
+ * (max_parallel_agents minus running locks and ad-hoc reservations) and at `max` when given. A task held back by
+ * an open inbox item (`parked`: { task_id: [D-NNN…] }, from inbox.parkedTasks) is skipped and reported; other tasks run.
  * With `config.scheduling === 'speculative'` (1.9.0, opt-in) a task whose dependencies are all REPORTED or
  * VERIFIED is a candidate too (speculativeCandidates): it ranks after every ordinary candidate, and it is also
  * held back when its ownership overlaps a REPORTED dependency's (that dependency may still be reworked).
+ *
+ * Per-model concurrency (1.10.0, models.max_concurrent):
+ * - `modelOf(task_id)` names a task's model family (null: none, never capped); `reserved` lists the families of
+ *   the running ad-hoc agents (reservations; null for an unknown family), which count against the caps and the
+ *   overall ceiling like running tasks. A running lock counts against the family it runs on: its recorded
+ *   `lock.model` (set at dispatch, so a spilled task counts against the family it was spilled to), else
+ *   modelOf(lock.task_id).
+ * - A candidate is processed in rank order, so the critical path gets the scarce slots. When its family is full
+ *   it spills: `spillOf(task_id)` returns { floor } (the lowest family it may run on) or null when it must wait
+ *   (P2, critical, recovery, XL...: capacity.canSpill), and capacity.spillTarget picks the next cheaper family
+ *   with room. Without a target it is held_by_model, as before.
+ * - `minutesOf(task)` (optional) ranks by minutes instead of the complexity weights; the ranking also chains tasks
+ *   that serialize on overlapping files_owned (criticalPath `serialize`).
+ *
  * Returns { dispatchable, ready, blocked_by_overlap: [{task_id, conflicts_with}], parked: [{task_id, items}],
- * free_slots, rank, critical_path, speculative: [task_id…] (the picked tasks that start speculatively) }.
+ * free_slots, rank, critical_path, speculative: [task_id…] (the picked tasks that start speculatively),
+ * held_by_model: [{task_id, model, cap}], spilled: [{task_id, from, to, cap}], models: {task_id: family} (the
+ * family of every picked task whose model is a known family, after spill) }.
  */
-export function selectDispatchable({ plan, state, locks, config, max, parked = null, modelOf = null } = {}) {
+export function selectDispatchable({ plan, state, locks, config, max, parked = null, modelOf = null, spillOf = null, minutesOf = null, reserved = [] } = {}) {
   const running = locks?.locks || [];
+  const reservedFamilies = Array.isArray(reserved) ? reserved : [];
   const ready = readyTasks(plan, state, { locks: running });
   const spec = config?.scheduling === 'speculative' ? speculativeCandidates(plan, state, { locks: running }) : [];
   const specIds = new Set(spec.map((s) => s.task_id));
   const specDeps = new Map(spec.map((s) => [s.task_id, s.reported]));
-  const freeSlots = Math.max(0, (config?.max_parallel_agents ?? 1) - running.length);
+  const freeSlots = Math.max(0, (config?.max_parallel_agents ?? 1) - running.length - reservedFamilies.length);
   const limit = max === undefined || max === null ? freeSlots : Math.min(freeSlots, Math.max(0, Number(max) || 0));
-  const cp = criticalPath(plan, { state });
+  const cp = criticalPath(plan, { state, minutesOf, serialize: true });
   const byId = new Map((plan?.tasks || []).map((t) => [t.task_id, t]));
   const candidates = [...ready, ...specIds].sort((a, b) => Number(specIds.has(a)) - Number(specIds.has(b))
     || (cp.rank[b] ?? 0) - (cp.rank[a] ?? 0)
@@ -121,13 +205,20 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
   const picked = [];
   const blocked = [];
   const held = [];
-  // Per-model concurrency (models.max_concurrent): modelOf(task_id) names a task's model family; running locks
-  // and picks count against its cap, and a task over its cap is skipped so other models still fill the slots.
-  const caps = typeof modelOf === 'function' ? modelCaps(config) : {};
-  const inUse = {};
-  const family = (id) => { try { const m = modelOf(id); return typeof m === 'string' ? m : null; } catch { return null; } };
-  if (Object.keys(caps).length) for (const l of running) { const f = family(l.task_id); if (f) inUse[f] = (inUse[f] || 0) + 1; }
   const capped = [];
+  const spilled = [];
+  const models = {};
+  const routed = typeof modelOf === 'function';
+  const caps = routed ? modelCaps(config) : {};
+  const inUse = {};
+  const family = (id) => { try { return familyOf(modelOf(id)); } catch { return null; } };
+  if (routed) {
+    for (const l of running) {
+      const f = familyOf(l?.model) ?? family(l.task_id);
+      if (f) inUse[f] = (inUse[f] || 0) + 1;
+    }
+    for (const f of reservedFamilies) if (familyOf(f)) inUse[f] = (inUse[f] || 0) + 1;
+  }
   for (const id of candidates) {
     if (parked && Array.isArray(parked[id]) && parked[id].length) {
       held.push({ task_id: id, items: [...parked[id]] });
@@ -144,15 +235,31 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
       continue;
     }
     if (picked.length < limit) {
-      const f = Object.keys(caps).length ? family(id) : null;
-      if (f && caps[f] !== undefined && (inUse[f] || 0) >= caps[f]) { capped.push({ task_id: id, model: f, cap: caps[f] }); continue; }
+      let f = routed ? family(id) : null;
+      if (f && !hasRoom(f, inUse, caps)) {
+        let target = null;
+        if (typeof spillOf === 'function') {
+          let verdict = null;
+          try { verdict = spillOf(id); } catch { verdict = null; }
+          if (verdict?.floor) target = spillTarget({ family: f, floor: verdict.floor, inUse, caps });
+        }
+        if (!target) {
+          capped.push({ task_id: id, model: f, cap: caps[f] });
+          continue;
+        }
+        spilled.push({ task_id: id, from: f, to: target, cap: caps[f] });
+        f = target;
+      }
       picked.push(id);
-      if (f) inUse[f] = (inUse[f] || 0) + 1;
+      if (f) {
+        inUse[f] = (inUse[f] || 0) + 1;
+        models[id] = f;
+      }
     }
   }
   return {
     dispatchable: picked, ready, blocked_by_overlap: blocked, parked: held, free_slots: freeSlots, rank: cp.rank, critical_path: cp.path,
-    speculative: picked.filter((id) => specIds.has(id)), held_by_model: capped,
+    speculative: picked.filter((id) => specIds.has(id)), held_by_model: capped, spilled, models,
   };
 }
 

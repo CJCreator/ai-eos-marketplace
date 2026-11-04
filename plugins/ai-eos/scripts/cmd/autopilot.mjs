@@ -94,7 +94,7 @@ export async function run({ root, args, flags, out }) {
   if (sub === 'evaluate') {
     const s = autopilotStatus(root);
     const { plan } = loadPlan(root);
-    const estimate = plan?.tasks?.length ? planEstimate({ tasks: plan.tasks.filter((t) => t && typeof t.task_id === 'string') }, taskMinutes(root, config), { slots: config.max_parallel_agents }) : null;
+    const estimate = plan?.tasks?.length ? planEstimate({ tasks: plan.tasks.filter((t) => t && typeof t.task_id === 'string') }, taskMinutes(root, config), { slots: config.max_parallel_agents, config }) : null;
     const verdict = s.policy ? evaluatePlan(root, { ...config, autopilot: s.policy }, estimate) : { inside: false, reasons: ['No autopilot envelope'] };
     const lines = [
       `${verdict.inside ? '✓ The plan is inside the envelope' : '✗ The plan is outside the envelope'}${s.valid ? '' : ` (policy not valid: ${s.message})`}`,

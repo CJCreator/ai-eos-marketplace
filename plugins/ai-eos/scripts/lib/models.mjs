@@ -35,8 +35,22 @@ export const MODEL_DEFAULTS = Object.freeze({
   enabled: true,
   agents: {},
   by_complexity: { ...BY_COMPLEXITY },
-  // Most agents running at once per model family; null = no limit of its own (max_parallel_agents still caps the total).
-  max_concurrent: { opus: 8, sonnet: 8, haiku: null },
+  // Most agents of ANY kind (task agents, analysts, planners, reviewers) running at once per model family; null = no
+  // limit of its own (max_parallel_agents is the overall safety ceiling). A family that is full spills eligible work
+  // down to the next cheaper family (see `spill`, lib/capacity.mjs).
+  max_concurrent: { fable: 5, opus: 5, sonnet: 5, haiku: null },
+  // Spill-down when a family is at its cap: the work runs on the next cheaper family with room instead of waiting,
+  // but never below its floor. Never spilled (they wait for their own model): P2 tasks, critical priority, recovery
+  // work, regulated security/code review. floor_by_complexity applies to implementation tasks (XL: opus = waits);
+  // floor_by_agent to analysts, planners and reviewers (null = never spills). enabled=false restores plain waiting.
+  spill: {
+    enabled: true,
+    floor_by_complexity: { XS: 'haiku', S: 'haiku', M: 'haiku', L: 'sonnet', XL: 'opus' },
+    floor_by_agent: {
+      'repository-analyst': 'haiku', 'task-planner': 'sonnet', 'code-reviewer': 'sonnet',
+      'requirement-analyst': null, 'architecture-analyst': null, 'security-engineer': null, 'release-engineer': null,
+    },
+  },
   sensitive_min: 'opus',
   escalate_on_recovery: true,
   // Reviews of small diffs that touch no sensitive (P2) file run on review_small_model (0 disables).
@@ -137,11 +151,15 @@ export function reviewModels(config, diff) {
   }));
 }
 
-/** Per-family concurrency limits { opus: 8, sonnet: 8, haiku: Infinity… } from config.models.max_concurrent (null/absent = none). */
+/**
+ * Per-family concurrency limits { fable: 5, opus: 5, sonnet: 5 } from config.models.max_concurrent merged over the
+ * defaults. Only integers >= 1 are limits: null (haiku by default) and anything else mean no limit of its own, and
+ * 'inherit' (the session model) is never capped. Routing disabled (models.enabled=false): no limits.
+ */
 export function modelCaps(config) {
   if (config?.models?.enabled === false) return {};
   const raw = { ...MODEL_DEFAULTS.max_concurrent, ...(config?.models?.max_concurrent || {}) };
   const out = {};
-  for (const [k, v] of Object.entries(raw)) if (Number.isInteger(v) && v >= 1) out[k] = v;
+  for (const [k, v] of Object.entries(raw)) if (k !== 'inherit' && Number.isInteger(v) && v >= 1) out[k] = v;
   return out;
 }

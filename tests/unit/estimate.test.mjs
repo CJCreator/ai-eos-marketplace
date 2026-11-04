@@ -23,7 +23,8 @@ function task(id, overrides = {}) {
 }
 
 // Durations with verify 2: A 12, B 62, C 22, D 12, E 12. D and E overlap (src/** vs src/api/**).
-// Ranks: A 10 (S+XL), B 8, C 3, D 2, E 2.
+// Ranks (minutes, the scheduler ranks by them): A 74 (A then B), B 62, C 22, D 24 (D then E: the overlap serializes
+// them, so the pair counts as a chain), E 12.
 const FIXTURE = { tasks: [
   task('A', { files_owned: ['a/**'] }),
   task('B', { complexity: 'XL', depends_on: ['A'], files_owned: ['b/**'] }),
@@ -35,13 +36,13 @@ const sim = (opts) => simulate({ plan: FIXTURE, minutes: MINUTES, verify_minutes
 const span = (r, id) => [r.by_task[id].start_ms / MIN, r.by_task[id].end_ms / MIN];
 
 test('PAR-9: rolling simulation matches the hand-computed schedule (2 slots)', () => {
-  // t0: A, C (rank order; D/E wait for slots). t12: A done -> B (rank 8). t22: C done -> D; E overlaps D.
-  // t34: D done -> E. B ends at 74.
+  // t0: A (74) and D (24: it heads the D-then-E chain, ahead of C's 22); E overlaps D and waits. t12: A and D done
+  // -> B (62) and C (22); E (12) waits for a slot. t34: C done -> E. B ends at 74.
   const r = sim({ slots: 2, scheduling: 'rolling' });
   assert.deepEqual(span(r, 'A'), [0, 12]);
-  assert.deepEqual(span(r, 'C'), [0, 22]);
+  assert.deepEqual(span(r, 'D'), [0, 12]);
   assert.deepEqual(span(r, 'B'), [12, 74]);
-  assert.deepEqual(span(r, 'D'), [22, 34]);
+  assert.deepEqual(span(r, 'C'), [12, 34]);
   assert.deepEqual(span(r, 'E'), [34, 46], 'E is serialized after D by the ownership overlap');
   assert.equal(r.makespan_ms, 74 * MIN);
 });
@@ -69,8 +70,11 @@ test('simulate from the current state: VERIFIED done, running locks keep their s
   const r = sim({ slots: 2, scheduling: 'rolling', state, locks, now });
   assert.deepEqual(span(r, 'B'), [0, 32], '60 - 30 elapsed + 2 verification');
   assert.equal(r.by_task.A, undefined);
-  // One free slot: C 0-22, D 22-34, E 34-46.
-  assert.equal(r.makespan_ms, 46 * MIN);
+  // One free slot: D 0-12 first (it heads the D-then-E chain), C 12-34; E overlaps D and takes B's slot at 32 -> 44.
+  assert.deepEqual(span(r, 'D'), [0, 12]);
+  assert.deepEqual(span(r, 'C'), [12, 34]);
+  assert.deepEqual(span(r, 'E'), [32, 44]);
+  assert.equal(r.makespan_ms, 44 * MIN);
   assert.equal(formatDuration(70 * MIN), '~1h10m');
   assert.equal(formatDuration(45 * MIN), '~45m');
 });

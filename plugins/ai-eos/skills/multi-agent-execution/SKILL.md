@@ -28,21 +28,25 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
    filtered for dependencies, ownership overlap with running tasks, and the free parallel slots after subtracting
    running locks. `blocked_by_overlap` lists ready tasks held back by an overlap.
 2. `aieos tasks dispatch --json`: locks every dispatchable task and returns `dispatches[]` (`subagent_type`,
-   `description`, `model`, `packet`, `rank`, `critical`). Manual equivalent: `lock acquire <TASK>` + `task packet <TASK>`.
+   `description`, `model`, `prompt`, `packet`, `rank`, `critical`). Manual equivalent: `lock acquire <TASK>` + `task packet <TASK>`.
 3. Launch every dispatch **in one message** with the Agent tool: the given `subagent_type`, `description`, `model`
-   (omit when `inherit`), `prompt: <the packet, verbatim>`.
+   (omit when `inherit`), `prompt: <the dispatch's prompt, verbatim>`. The prompt is a short pointer (the agent runs
+   `aieos claim <ID>`, then `aieos task packet <ID>` and follows it); with `packet_delivery: "inline"` it is the
+   whole packet (`packet`).
 4. Agents may run in the background; wait for completion notifications rather than polling. The SubagentStop hook
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
-5. As **each** agent finishes, without waiting for the others: read its report (`aieos task show <TASK>`),
-   **inspect the actual diff** of its files, run its validation checks, then `aieos task done <TASK>`. A check with a
-   `scoped_command` runs only the task's test files: `aieos check run <CHK> --files <its test files>` (accepted when
-   the files cover every changed file of the task under the check's `paths`). The others run together:
-   `aieos check run-many <CHK>... --if-stale`. A task is verified only by `task done`; an agent's "completed" is a claim, not proof.
-   A PASS taken while other tasks ran is accepted when nothing outside their ownership changed since.
+5. **Once per wake**, however many agents finished: `aieos tasks settle --json`. It verifies the low-risk REPORTED tasks
+   in one pass (one shared check run, then `task done` for each whose checks pass) and returns `settled`,
+   `needs_attention` (with reasons) and `skipped`. Each `needs_attention` task gets the usual orchestrator
+   procedure: read its report (`aieos task show <TASK>`), **inspect the actual diff** of its files, run its checks
+   (see the protocol), then `aieos task done <TASK>`; check failures go to recovery. A task is verified only by
+   `task done` (settle calls the same core); an agent's "completed" is a claim, not proof. A PASS taken while other
+   tasks ran is accepted when nothing outside their ownership changed since.
 6. Refill: `aieos tasks dispatch --json` again and launch the new dispatches in one message.
-7. `FAIL (concurrent)`: the check ran while the listed tasks were editing. No recovery item, no attempt. Re-run it
-   after they report. Any other FAIL: follow the `failure-recovery` skill. Blocked agents: read their blockers;
-   resolve them with the developer or re-plan (a plan change requires re-approval).
+7. `FAIL (concurrent)`: the check ran while running tasks that own files under its `paths` (any running task when it
+   has none) were editing. No recovery item, no attempt. Re-run it after they report. Any other FAIL: follow the
+   `failure-recovery` skill. Blocked agents: read their blockers; resolve them with the developer or re-plan (a plan
+   change requires re-approval).
 8. Every ~3 VERIFIED tasks: reserve each reviewer's ID (`aieos lock reserve REVIEW-NNN --agent code-reviewer`,
    `aieos lock reserve SEC-NNN --agent security-engineer`), then in one message, each prompt starting with
    "Run `aieos claim <ID>` first.": background `ai-eos:code-reviewer` (`REVIEW-NNN`) on

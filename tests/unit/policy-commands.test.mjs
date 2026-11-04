@@ -287,6 +287,33 @@ test('claim is detected for binding; subagents cannot run orchestrator-only engi
   assert.equal(decide('claude -p "summarize"', { actor: other }), 'deny', 'subagents cannot spawn Claude sessions');
 });
 
+test('tasks settle is orchestrator-only; pointer prompts need claim and task packet for subagents; lock reserve --ids is allowed', () => {
+  // Settle runs checks and marks tasks done: the main session may auto-run it, no subagent may.
+  for (const cmd of ['tasks settle', 'tasks settle --json', 'tasks settle --dry-run --json', '--json tasks settle']) {
+    assert.equal(decide(`node "${AIEOS}" ${cmd}`), 'allow', cmd);
+    for (const actor of [engineer, reviewer, other]) assert.equal(decide(`node "${AIEOS}" ${cmd}`, { actor }), 'deny', `${cmd} as ${actor.kind}`);
+  }
+  // Not an exact invocation: never auto-allowed.
+  assert.equal(decide(`node --inspect "${AIEOS}" tasks settle`), null);
+  assert.equal(decide(`node "${AIEOS}" tasks settle > out.txt`), null);
+  // The pointer prompt: a subagent's first action is `claim <ID>` (binds the agent), then `task packet <ID>`.
+  const claimed = evaluateCommand(`node "${AIEOS}" claim BE-001`, ctx({ actor: engineer }));
+  assert.equal(claimed.decision, 'allow');
+  assert.equal(claimed.claim, 'BE-001');
+  for (const cmd of ['task packet BE-001', 'task packet BE-001 --json', 'task show BE-001', 'tasks ready --json']) {
+    assert.equal(decide(`node "${AIEOS}" ${cmd}`, { actor: engineer }), 'allow', cmd);
+  }
+  assert.equal(decide(`node "${AIEOS}" task packet BE-001 | head -80`, { actor: engineer }), 'allow', 'a read-only filter after it');
+  for (const cmd of ['task done BE-001', 'task set BE-001 READY --reason x', 'tasks dispatch', 'lock acquire BE-001']) {
+    assert.equal(decide(`node "${AIEOS}" ${cmd}`, { actor: engineer }), 'deny', cmd);
+  }
+  // `lock reserve --ids A,B,C --agent T` (no positional id) is the same subcommand as `lock reserve ID --agent T`.
+  for (const cmd of ['lock reserve REVIEW-001 --agent code-reviewer', 'lock reserve --ids REVIEW-001,REVIEW-002 --agent code-reviewer', 'lock reserve --ids REPO-001,REPO-002 --agent repository-analyst --model sonnet']) {
+    assert.equal(decide(`node "${AIEOS}" ${cmd}`), 'allow', cmd);
+    assert.equal(decide(`node "${AIEOS}" ${cmd}`, { actor: engineer }), 'deny', `${cmd} (subagents never reserve)`);
+  }
+});
+
 test('shell writes are checked against task ownership for every actor', () => {
   assert.equal(decide('sed -i s/a/b/ src/server/index.js', { actor: engineer }), null, 'inside its own task');
   assert.equal(decide("echo x > src/frontend/app.js", { actor: engineer }), 'deny', 'outside ownership');

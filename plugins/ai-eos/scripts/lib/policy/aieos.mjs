@@ -64,7 +64,10 @@ export const ORCHESTRATOR_AIEOS = (p) => {
   const [a, b] = p;
   if (['init', 'checkpoint', 'completion-report', 'integrate', 'archive', 'resume'].includes(a)) return true;
   const ops = {
-    analyze: ['shards', 'merge'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
+    // `tasks settle` runs the checks of low-risk REPORTED tasks and marks them done: main session only (SUBAGENT_AIEOS
+    // does not list it, so subagents are denied). It runs only checks whose command the guard finds clean (lib/settle.mjs
+    // asks the same guard `check run` goes through); `lock reserve --ids A,B --agent T` is the same `lock reserve`.
+    analyze: ['shards', 'merge'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch', 'settle'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
     recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark'],
     autopilot: ['propose', 'replan'], inbox: ['park'], notify: ['detect', 'test'],
   };

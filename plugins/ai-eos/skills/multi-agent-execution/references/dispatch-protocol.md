@@ -6,16 +6,20 @@
 
 ```text
 aieos tasks dispatch --json           # locks dispatchable T (any wave, critical path first); dispatches[]
-ONE message: Agent(subagent_type=d.subagent_type, description=d.description, model=d.model, prompt=d.packet) for each d
-on each completion (do not wait for the others):
+ONE message: Agent(subagent_type=d.subagent_type, description=d.description, model=d.model, prompt=d.prompt) for each d
+              # d.prompt = pointer ("run aieos claim T, then aieos task packet T"); packet_delivery "inline": d.prompt = d.packet
+once per wake (one or more agents finished; do not wait for the others):
     aieos state get                   # stop if AWAITING_APPROVAL or BLOCKED
-    aieos task show T                 # REPORTED | BLOCKED | FAILED | IN_PROGRESS (report_invalid)
-    REPORTED  -> review the report and the diff
+    aieos tasks settle --json         # low-risk REPORTED tasks: one shared check run + task done  ->  settled[]
+    for each needs_attention[] / BLOCKED / FAILED / invalid task, by reason:
+    REPORTED  -> (risk tier: P2, critical, L/XL, changes outside files_owned, blocker, spilled M; or a check result)
+                 review the report (aieos task show T) and the diff
                  per CHK with a scoped_command: aieos check run <CHK> --files <T's test files>
                  the other CHKs:                aieos check run-many <CHKs> --if-stale
                  PASS               -> aieos task done T
                  FAIL (concurrent)  -> re-run after the listed tasks report; no recovery, no attempt
-                 FAIL               -> failure-recovery skill
+                 FAIL               -> failure-recovery skill (settle never opens a recovery item)
+    skipped[] -> waits for a dependency; the next settle takes it
     BLOCKED   -> read blockers; resolve with the developer or re-plan
     FAILED    -> re-dispatch once with its blockers/output (lock release + lock acquire), else BLOCKED
     invalid   -> aieos lock release T; aieos lock acquire T; re-dispatch once with the error; else BLOCKED
@@ -36,9 +40,20 @@ on each completion (do not wait for the others):
 
 A check run records the tasks holding locks when it starts (`concurrent_tasks`) and a fingerprint that leaves their
 owned files out. `task done` accepts that PASS while only their files changed. A FAIL with concurrent tasks may come
-from their half-finished work, so it is labelled `FAIL (concurrent)` and opens nothing. `--if-stale` reuse and
+from their half-finished work, so it is labelled `FAIL (concurrent)` and opens nothing; for a check that declares
+`paths` that holds only when a running task's owned files overlap them, any other FAIL is real. `--if-stale` reuse and
 `gate --complete` never accept this scoped fingerprint (they need the full tree, or a path-fresh PASS for a check with
 `paths`), and integration runs every mandatory check with no lock held.
+
+`aieos tasks settle` (`--dry-run` previews it) is that loop's verification step for low-risk work. A REPORTED task is
+settled automatically only when its complexity is ≤ M, it is not P2 and not `critical`, it has no open recovery item,
+its report is a valid `completed` one, every change in the report and the touch record lies inside `files_owned`, no
+blocker finding is open on it and (M) it did not run on a spilled-down model. The eligible tasks' checks run once
+together (`run-many --if-stale`; a check with a `scoped_command` gets one scoped run over the union of the tasks'
+changed files; a check whose command the guard would ask about is not run). Each task whose checks all PASS goes
+through the same code as `task done`. Everything else comes back in `needs_attention` with its reasons (and
+`failed_checks`) for the diff review and recovery steps above; settle never opens a recovery item and never marks a
+`FAIL (concurrent)` done. `skipped` tasks wait for a dependency.
 
 `blocked_by_overlap` in `tasks ready --json` names ready tasks held back because a running task owns overlapping
 files. Frequent entries mean the plan's ownership is too broad.
@@ -72,7 +87,8 @@ the wave's CHKs in one `check run-many` and `task done` each. Every FAIL goes to
 
 ## Correction dispatch
 
-When a check fails for a reported task: `aieos lock acquire <TASK>` (the task is lockable again), render the packet,
+When a check fails for a reported task: `aieos lock acquire <TASK>` (the task is lockable again), take the prompt
+(`aieos task packet <TASK> --json` → `prompt`: the pointer, or the packet itself when `packet_delivery` is `inline`),
 and append a **Correction** section with the failing check, the evidence ID, the failure excerpt from
 `engineering/.ai-eos/evidence/logs/<EV>.log`, and the root-cause note from `aieos recovery note`. Dispatch the
 **same agent type**. Corrections for different tasks with disjoint ownership go out together in one message.

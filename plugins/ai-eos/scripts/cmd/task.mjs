@@ -6,7 +6,7 @@ import { loadConfig } from '../lib/config.mjs';
 import { recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
-import { renderPacket } from '../lib/packet.mjs';
+import { dispatchPrompt } from '../lib/packet.mjs';
 import { changedFiles, taskFiles } from '../lib/review.mjs';
 import { validateReport } from '../lib/reports.mjs';
 import { loadState, setTaskState, taskState } from '../lib/state.mjs';
@@ -25,10 +25,12 @@ export async function run({ root, args, flags, out }) {
   const state = loadState(root);
 
   if (sub === 'packet') {
-    const packet = renderPacket(root, task);
-    const { model, reason } = resolveModel(loadConfig(root).config, { agent: task.agent, task, recoveryLevel: recoveryLevel(loadRecovery(root), taskId, state) });
-    // Plain output is the packet only (it is passed verbatim as the agent prompt); the model is in --json.
-    out.print(packet, { task_id: taskId, agent: task.agent, model, model_reason: reason, packet });
+    const { config } = loadConfig(root);
+    const { packet, prompt, packet_delivery: delivery } = dispatchPrompt(root, task, { config });
+    const { model, reason } = resolveModel(config, { agent: task.agent, task, recoveryLevel: recoveryLevel(loadRecovery(root), taskId, state) });
+    // Plain output is the packet only (an agent runs this itself after a pointer prompt; inline delivery passes it verbatim
+    // as the prompt); the model, and the prompt a dispatch would hand the agent, are in --json.
+    out.print(packet, { task_id: taskId, agent: task.agent, model, model_reason: reason, packet, prompt, packet_delivery: delivery });
     return 0;
   }
   if (sub === 'show') {
@@ -50,94 +52,120 @@ export async function run({ root, args, flags, out }) {
     return 0;
   }
   if (sub === 'done') {
-    const current = taskState(state, taskId);
-    if (current === 'VERIFIED') {
-      out.print(`${taskId} is already VERIFIED`, { ok: true, task_id: taskId, state: current });
+    const done = markTaskDone(root, taskId, { task, state });
+    if (done.already) {
+      out.print(`${taskId} is already VERIFIED`, { ok: true, task_id: taskId, state: done.state });
       return 0;
     }
-    const unmet = [];
-    if (current !== 'REPORTED') unmet.push(`${taskId} is ${current}; it must be REPORTED by its agent first`);
-    // A speculative start (1.9) is verified only after every dependency is.
-    for (const dep of task.depends_on || []) if (taskState(state, dep) !== 'VERIFIED') unmet.push(`Dependency ${dep} is ${taskState(state, dep)}; a speculative start is verified only after its dependencies`);
-    const report = loadReport(root, taskId);
-    if (!report) {
-      unmet.push(`No captured agent report for ${taskId}`);
-    } else {
-      const { _captured: captured, ...body } = report;
-      const errors = validateReport(body, captured?.agent_type);
-      if (errors.length) unmet.push(`Report invalid: ${errors.slice(0, 3).join('; ')}`);
-      if (body.status !== 'completed') unmet.push(`Report status is "${body.status}"; only "completed" can be verified`);
-    }
-    const capturedAt = state.tasks[taskId]?.report_captured_at || report?._captured?.at || null;
-    const latest = latestByCheck(listEvidence(root));
-    const catalog = buildCatalog(root);
-    const ctx = {};
-    const impact = impactEnabled(root);
-    let touched;
-    // The task's changed files: its report's created/modified files plus changed files inside its ownership.
-    const taskChanged = () => (touched ??= taskFiles(root, task, changedFiles(root) || []));
-    const rolling = verificationMode(root) === 'rolling';
-    const scopedCache = new Map();
-    // Rolling verification: a PASS taken while other tasks held locks attests to everything outside their owned
-    // files. It stays valid while nothing outside that ownership changed, and only for a task that was not itself
-    // among the excluded ones (its own files must have been under test).
-    const scopedCurrent = (e) => {
-      if (!rolling || !e.scoped_fingerprint || !Array.isArray(e.excluded_owned) || !e.excluded_owned.length) return false;
-      if ((e.concurrent_tasks || []).includes(taskId)) return false;
-      if (anyOverlap(task.files_owned || [], e.excluded_owned, { anchored: true })) return false;
-      const key = JSON.stringify(e.excluded_owned);
-      if (!scopedCache.has(key)) scopedCache.set(key, treeFingerprint(root, { exclude: e.excluded_owned }));
-      return scopedCache.get(key) === e.scoped_fingerprint;
-    };
-    // A scoped PASS (`check run --files`) counts when its files cover every changed file of the task that the
-    // check's paths match (all of the task's changed files when the check declares no paths).
-    const scopeGap = (check, e) => {
-      if (!impact) return 'impact checks are disabled (impact.enabled false); run it without --files';
-      const files = taskChanged();
-      if (!files.length) return `the changed files of ${taskId} are unknown (no report files, no git changes); run it without --files`;
-      const relevant = check?.paths?.length ? files.filter((f) => matchAny(f, check.paths, { anchored: true })) : files;
-      const missing = relevant.filter((f) => !scopeCovers(e.scope.files || [], f));
-      return missing.length ? `its files do not cover ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` (+${missing.length - 5} more)` : ''}` : null;
-    };
-    const evidence = [];
-    const concurrentEvidence = [];
-    const pathsEvidence = [];
-    const scopedEvidence = [];
-    for (const v of task.validation) {
-      const e = latest.get(v.check_id);
-      const check = catalog.get(v.check_id);
-      if (!e) {
-        unmet.push(`${v.check_id} has not been run (aieos check run ${v.check_id})`);
-      } else if (e.verdict !== 'PASS') {
-        unmet.push(`${v.check_id} latest verdict is ${e.verdict} (${e.evidence_id})`);
-      } else if (capturedAt && e.started_at < capturedAt) {
-        unmet.push(`${v.check_id} PASS ${e.evidence_id} predates the agent's report; re-run it`);
-      } else {
-        const gap = e.scope ? scopeGap(check, e) : null;
-        const fresh = !e.tree_fingerprint ? 'full' : freshness(root, check, e, ctx);
-        if (gap) {
-          unmet.push(`${v.check_id} scoped PASS ${e.evidence_id} does not count: ${gap}`);
-        } else if (fresh) {
-          evidence.push(e.evidence_id);
-          if (fresh === 'paths') pathsEvidence.push(e.evidence_id);
-        } else if (scopedCurrent(e)) {
-          evidence.push(e.evidence_id);
-          concurrentEvidence.push(e.evidence_id);
-        } else {
-          unmet.push(`${v.check_id} PASS ${e.evidence_id} is stale (code changed since); re-run it`);
-        }
-        if (!gap && e.scope && evidence.includes(e.evidence_id)) scopedEvidence.push(e.evidence_id);
-      }
-    }
-    if (unmet.length) throw new RuleError(`${taskId} cannot be verified`, unmet);
-    const label = (id) => [id, scopedEvidence.includes(id) && 'scoped', pathsEvidence.includes(id) && 'paths', concurrentEvidence.includes(id) && 'concurrent'].filter(Boolean).join(' ');
-    setTaskState(root, taskId, 'VERIFIED', {
-      actor: 'orchestrator',
-      reason: task.validation.length ? `evidence ${evidence.map(label).join(', ')}` : `validation waived: ${task.validation_waiver}`,
-    });
-    reconcileSpeculative(root); // confirms speculative starts whose dependencies are now all VERIFIED
-    out.print(`✓ ${taskId} VERIFIED (${evidence.map(label).join(', ') || 'waiver'})`, { ok: true, task_id: taskId, evidence, concurrent_evidence: concurrentEvidence, paths_evidence: pathsEvidence, scoped_evidence: scopedEvidence });
+    out.print(`✓ ${taskId} VERIFIED (${done.labels.join(', ') || 'waiver'})`, { ok: true, task_id: taskId, evidence: done.evidence, concurrent_evidence: done.concurrent_evidence, paths_evidence: done.paths_evidence, scoped_evidence: done.scoped_evidence });
     return 0;
   }
   throw new UsageError(`Unknown subcommand "${sub}"`);
+}
+
+/**
+ * The core of `aieos task done`: verify a REPORTED task against its captured report and fresh PASS evidence, then set it
+ * VERIFIED. Throws the same RuleError (`<id> cannot be verified` with the unmet conditions as details) as the CLI.
+ * `aieos tasks settle` (lib/settle.mjs) calls it for every task whose checks passed, so every precondition stays
+ * identical: dependencies VERIFIED, report valid and `completed`, evidence newer than the report and fresh.
+ *
+ * `task` and `state` may be passed when the caller already loaded them (settle reloads state per task: an earlier
+ * done in the same pass can satisfy a later task's dependency). `reasonPrefix` is put before the recorded reason
+ * ("settle: evidence EV-0004").
+ * Returns { already: true, state } for a task that is VERIFIED already, else
+ * { already: false, task_id, evidence, concurrent_evidence, paths_evidence, scoped_evidence, labels } (`labels`: each
+ * evidence id with how it counts: scoped / paths / concurrent).
+ */
+export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null, state = null, reasonPrefix = '' } = {}) {
+  if (!task) {
+    const { plan } = loadPlan(root);
+    task = taskById(plan, taskId);
+    if (!task) throw new RuleError(`Unknown task ${taskId}`);
+  }
+  state ??= loadState(root);
+  const current = taskState(state, taskId);
+  if (current === 'VERIFIED') return { already: true, state: current };
+  const unmet = [];
+  if (current !== 'REPORTED') unmet.push(`${taskId} is ${current}; it must be REPORTED by its agent first`);
+  // A speculative start (1.9) is verified only after every dependency is.
+  for (const dep of task.depends_on || []) if (taskState(state, dep) !== 'VERIFIED') unmet.push(`Dependency ${dep} is ${taskState(state, dep)}; a speculative start is verified only after its dependencies`);
+  const report = loadReport(root, taskId);
+  if (!report) {
+    unmet.push(`No captured agent report for ${taskId}`);
+  } else {
+    const { _captured: captured, ...body } = report;
+    const errors = validateReport(body, captured?.agent_type);
+    if (errors.length) unmet.push(`Report invalid: ${errors.slice(0, 3).join('; ')}`);
+    if (body.status !== 'completed') unmet.push(`Report status is "${body.status}"; only "completed" can be verified`);
+  }
+  const capturedAt = state.tasks[taskId]?.report_captured_at || report?._captured?.at || null;
+  const latest = latestByCheck(listEvidence(root));
+  const catalog = buildCatalog(root);
+  const ctx = {};
+  const impact = impactEnabled(root);
+  let touched;
+  // The task's changed files: its report's created/modified files plus changed files inside its ownership.
+  const taskChanged = () => (touched ??= taskFiles(root, task, changedFiles(root) || []));
+  const rolling = verificationMode(root) === 'rolling';
+  const scopedCache = new Map();
+  // Rolling verification: a PASS taken while other tasks held locks attests to everything outside their owned
+  // files. It stays valid while nothing outside that ownership changed, and only for a task that was not itself
+  // among the excluded ones (its own files must have been under test).
+  const scopedCurrent = (e) => {
+    if (!rolling || !e.scoped_fingerprint || !Array.isArray(e.excluded_owned) || !e.excluded_owned.length) return false;
+    if ((e.concurrent_tasks || []).includes(taskId)) return false;
+    if (anyOverlap(task.files_owned || [], e.excluded_owned, { anchored: true })) return false;
+    const key = JSON.stringify(e.excluded_owned);
+    if (!scopedCache.has(key)) scopedCache.set(key, treeFingerprint(root, { exclude: e.excluded_owned }));
+    return scopedCache.get(key) === e.scoped_fingerprint;
+  };
+  // A scoped PASS (`check run --files`) counts when its files cover every changed file of the task that the
+  // check's paths match (all of the task's changed files when the check declares no paths).
+  const scopeGap = (check, e) => {
+    if (!impact) return 'impact checks are disabled (impact.enabled false); run it without --files';
+    const files = taskChanged();
+    if (!files.length) return `the changed files of ${taskId} are unknown (no report files, no git changes); run it without --files`;
+    const relevant = check?.paths?.length ? files.filter((f) => matchAny(f, check.paths, { anchored: true })) : files;
+    const missing = relevant.filter((f) => !scopeCovers(e.scope.files || [], f));
+    return missing.length ? `its files do not cover ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` (+${missing.length - 5} more)` : ''}` : null;
+  };
+  const evidence = [];
+  const concurrentEvidence = [];
+  const pathsEvidence = [];
+  const scopedEvidence = [];
+  for (const v of task.validation) {
+    const e = latest.get(v.check_id);
+    const check = catalog.get(v.check_id);
+    if (!e) {
+      unmet.push(`${v.check_id} has not been run (aieos check run ${v.check_id})`);
+    } else if (e.verdict !== 'PASS') {
+      unmet.push(`${v.check_id} latest verdict is ${e.verdict} (${e.evidence_id})`);
+    } else if (capturedAt && e.started_at < capturedAt) {
+      unmet.push(`${v.check_id} PASS ${e.evidence_id} predates the agent's report; re-run it`);
+    } else {
+      const gap = e.scope ? scopeGap(check, e) : null;
+      const fresh = !e.tree_fingerprint ? 'full' : freshness(root, check, e, ctx);
+      if (gap) {
+        unmet.push(`${v.check_id} scoped PASS ${e.evidence_id} does not count: ${gap}`);
+      } else if (fresh) {
+        evidence.push(e.evidence_id);
+        if (fresh === 'paths') pathsEvidence.push(e.evidence_id);
+      } else if (scopedCurrent(e)) {
+        evidence.push(e.evidence_id);
+        concurrentEvidence.push(e.evidence_id);
+      } else {
+        unmet.push(`${v.check_id} PASS ${e.evidence_id} is stale (code changed since); re-run it`);
+      }
+      if (!gap && e.scope && evidence.includes(e.evidence_id)) scopedEvidence.push(e.evidence_id);
+    }
+  }
+  if (unmet.length) throw new RuleError(`${taskId} cannot be verified`, unmet);
+  const label = (id) => [id, scopedEvidence.includes(id) && 'scoped', pathsEvidence.includes(id) && 'paths', concurrentEvidence.includes(id) && 'concurrent'].filter(Boolean).join(' ');
+  const labels = evidence.map(label);
+  setTaskState(root, taskId, 'VERIFIED', {
+    actor,
+    reason: `${reasonPrefix}${task.validation.length ? `evidence ${labels.join(', ')}` : `validation waived: ${task.validation_waiver}`}`,
+  });
+  reconcileSpeculative(root); // confirms speculative starts whose dependencies are now all VERIFIED
+  return { already: false, task_id: taskId, evidence, concurrent_evidence: concurrentEvidence, paths_evidence: pathsEvidence, scoped_evidence: scopedEvidence, labels };
 }

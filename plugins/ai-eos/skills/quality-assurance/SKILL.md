@@ -8,7 +8,9 @@ user-invocable: false
 
 `aieos` below means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
 **Roles:** steps 1–7 are **orchestrator-only** (main session). The engine denies `check run|record|add`, `gate
---complete`, `recovery` and `state set` to subagents. A QA agent assessing coverage only reads and reports.
+--complete`, `recovery` and `state set` to subagents. A QA agent assessing coverage only reads and reports; with
+more than about 8 requirements to assess, `ai-eos:verify` runs one such agent per requirement group (each admitted
+through `aieos lock reserve --ids QAREV-…`), and every group's report is collected before the gate.
 
 ## Objective
 

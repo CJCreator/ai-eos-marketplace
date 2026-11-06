@@ -12,6 +12,8 @@ import { validateReport } from '../lib/reports.mjs';
 import { loadState, setTaskState, taskState } from '../lib/state.mjs';
 import { loadReport } from '../lib/trace.mjs';
 import { reconcileSpeculative } from '../lib/speculative.mjs';
+import { lastWriteAt, loadTouched } from '../lib/touched.mjs';
+import { testSpecFor, testsFor } from '../lib/testmap.mjs';
 
 // States the orchestrator may set by hand. VERIFIED only via `task done`; REPORTED only via report capture.
 const MANUAL = ['READY', 'BLOCKED', 'PENDING'];
@@ -98,7 +100,6 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
     if (errors.length) unmet.push(`Report invalid: ${errors.slice(0, 3).join('; ')}`);
     if (body.status !== 'completed') unmet.push(`Report status is "${body.status}"; only "completed" can be verified`);
   }
-  const capturedAt = state.tasks[taskId]?.report_captured_at || report?._captured?.at || null;
   const latest = latestByCheck(listEvidence(root));
   const catalog = buildCatalog(root);
   const ctx = {};
@@ -106,6 +107,9 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
   let touched;
   // The task's changed files: its report's created/modified files plus changed files inside its ownership.
   const taskChanged = () => (touched ??= taskFiles(root, task, changedFiles(root) || []));
+  // Write-time freshness: a PASS must start after the task's last write (not after its report was captured).
+  let lastWrite;
+  const lastWriteOf = () => (lastWrite ??= lastWriteAt(root, task, taskChanged(), { entries: loadTouched(root).entries || [], state, report }) || '');
   const rolling = verificationMode(root) === 'rolling';
   const scopedCache = new Map();
   // Rolling verification: a PASS taken while other tasks held locks attests to everything outside their owned
@@ -119,6 +123,15 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
     if (!scopedCache.has(key)) scopedCache.set(key, treeFingerprint(root, { exclude: e.excluded_owned }));
     return scopedCache.get(key) === e.scoped_fingerprint;
   };
+  // A mapped scope (`check run --for-task`, 1.12.0) covers a changed file when the run recorded it in scope.covers, or
+  // when one of the scoped test files is a test for it by the same mapping.
+  const specs = new Map();
+  const mappedCovers = (check, e, file) => {
+    if ((e.scope.covers || []).includes(file)) return true;
+    if (!specs.has(check.check_id)) specs.set(check.check_id, testSpecFor(root, check.check_id));
+    const scoped = e.scope.files || [];
+    return testsFor(root, specs.get(check.check_id), [file], { coverage: false }).tests.some((t) => scoped.includes(t));
+  };
   // A scoped PASS (`check run --files`) counts when its files cover every changed file of the task that the
   // check's paths match (all of the task's changed files when the check declares no paths).
   const scopeGap = (check, e) => {
@@ -126,7 +139,7 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
     const files = taskChanged();
     if (!files.length) return `the changed files of ${taskId} are unknown (no report files, no git changes); run it without --files`;
     const relevant = check?.paths?.length ? files.filter((f) => matchAny(f, check.paths, { anchored: true })) : files;
-    const missing = relevant.filter((f) => !scopeCovers(e.scope.files || [], f));
+    const missing = e.scope.coverage === 'mapped' ? relevant.filter((f) => !mappedCovers(check, e, f)) : relevant.filter((f) => !scopeCovers(e.scope.files || [], f));
     return missing.length ? `its files do not cover ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` (+${missing.length - 5} more)` : ''}` : null;
   };
   const evidence = [];
@@ -140,8 +153,8 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
       unmet.push(`${v.check_id} has not been run (aieos check run ${v.check_id})`);
     } else if (e.verdict !== 'PASS') {
       unmet.push(`${v.check_id} latest verdict is ${e.verdict} (${e.evidence_id})`);
-    } else if (capturedAt && e.started_at < capturedAt) {
-      unmet.push(`${v.check_id} PASS ${e.evidence_id} predates the agent's report; re-run it`);
+    } else if (lastWriteOf() && Date.parse(e.started_at) < Date.parse(lastWriteOf())) {
+      unmet.push(`${v.check_id} PASS ${e.evidence_id} started before the last change to ${taskId}'s files (${lastWriteOf()}); re-run it`);
     } else {
       const gap = e.scope ? scopeGap(check, e) : null;
       const fresh = !e.tree_fingerprint ? 'full' : freshness(root, check, e, ctx);

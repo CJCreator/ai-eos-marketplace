@@ -49,7 +49,9 @@ export function strictAieosArgs(seg, aieosPath) {
 // Subcommands any actor may run (read-only, or the per-task claim).
 export const SUBAGENT_AIEOS = (p, args) => {
   const [a, b] = p;
-  if (['claim', 'detect', 'trace', 'scan', 'help'].includes(a) || a === undefined) return true;
+  if (['claim', 'detect', 'trace', 'help'].includes(a) || a === undefined) return true;
+  // A secrets baseline accepts findings: only the main session writes it (`scan secrets --baseline`).
+  if (a === 'scan') return !args.includes('--baseline');
   if (a === 'gate') return !args.includes('--complete');
   if (a === 'resume') return !args.some((x) => x === '--apply' || String(x).startsWith('--apply='));
   if (a === 'plan') return ['check', 'hash'].includes(b) && !args.includes('--submit');
@@ -67,7 +69,7 @@ export const ORCHESTRATOR_AIEOS = (p) => {
     // `tasks settle` runs the checks of low-risk REPORTED tasks and marks them done: main session only (SUBAGENT_AIEOS
     // does not list it, so subagents are denied). It runs only checks whose command the guard finds clean (lib/settle.mjs
     // asks the same guard `check run` goes through); `lock reserve --ids A,B --agent T` is the same `lock reserve`.
-    analyze: ['shards', 'merge', 'needs'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch', 'settle'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add'], worktree: ['new'],
+    analyze: ['shards', 'merge', 'needs'], state: ['set', 'run'], scan: ['secrets'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch', 'settle'], lock: ['acquire', 'release', 'reserve'], check: ['record', 'add', 'baseline'], worktree: ['new'],
     recovery: ['open', 'note'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], review: ['mark', 'clock'],
     autopilot: ['propose', 'replan'], inbox: ['park'], notify: ['detect', 'test'],
   };

@@ -8,7 +8,7 @@ const BOOLEAN_FLAGS = new Set([
 
 // Flags that are boolean only for one command (elsewhere they take a value: `recovery open --check CHK`,
 // `guard explain --write <path>`).
-const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['write']), review: new Set(['start', 'park']) };
+const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['write']), review: new Set(['start', 'park']), report: new Set(['waits']), scan: new Set(['baseline']) };
 
 export function parseArgs(argv) {
   const command = argv.find((a) => Object.hasOwn(COMMAND_BOOLEAN_FLAGS, a));
@@ -80,28 +80,28 @@ const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard'
 
 export const HELP = `aieos <command> [args] [--root <dir>] [--json]
 
-Workspace   init · state get | state set <STATE> --reason <text> · archive [--force --reason <text>]
+Workspace   init · state get | state set <STATE> --reason <text> · state run --stage <s> --step <t> (run.json: where the orchestrator is) · archive [--force --reason <text>]
             config validate | config models [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto] | config install-settings --check [--json] (read-only: are the permissions installed?)
-Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
+Analysis    detect · trace · scan secrets [--baseline] [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
             events list [--last N] [--type t1,t2] [--since SEQ] · events tail (last 20)
             analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers) · analyze needs [--kind architecture] [--json] (is the architecture analyst needed? false only when architecture.md is current)
 Planning    plan check [--submit] · plan merge (task-planner drafts → tasks.json, then plan check) · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
             tasks settle [--dry-run] [--json] (REPORTED tasks: low-risk ones are verified in one pass, the rest come back as needs_attention)
-            lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] · report prompts [--json] · integrate check
-Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
+            lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] [--waits] · report prompts [--json] · integrate check
+Quality     check list · check baseline <CHK> (known failures of a failing check) · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}']
             check affected [--task T | --files a,b | --since-pass] · check run <CHK> --files a,b (scoped run over those files)
             gate [--for release] [--complete]
             review pending [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] · review status · review clock [--start | --park --reason <text>] [--json] (the verify_budget_minutes window of the final review and checks)
 Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>
             recovery attempt <REC> · recovery list · finding add|resolve|list
-            resume [--apply] (locks, reservations and IN_PROGRESS tasks left by a previous session that died; --apply frees them)
+            resume [--apply [--force]] (locks, reservations and IN_PROGRESS tasks left by a previous session that died; --apply frees them; --force also frees a live lock of another session)
 Release     release prepare --version <v> · release status · release mark-deployed · release mark-validated
             approval status [plan|release]
 Context     checkpoint · completion-report
 Autopilot   autopilot propose [--json] · autopilot status · inbox [list] [--all] [--json] (decisions waiting for the developer)
-            inbox park --kind question --category security|data_loss|scope_conflict --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2]
+            inbox park --kind question --category security|data_loss|scope_conflict --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2] [--req REQ-001,…]
 Notify      notify detect [--write] [--json] (find desktop/webhook channels; --write adds them to notify.channels) · notify test [--json] (send one test notification)
 Features    worktree new <name> [--base <ref>] (git worktree on ai-eos/<name> with its own workflow) · worktree list · worktree remove <name> [--force]
 Human-only  typed by the developer in Claude Code (never available to the model or this CLI):

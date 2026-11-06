@@ -83,7 +83,7 @@ describe('engine fixes from the review (node-web, approval not required)', () =>
     assert.equal(state().tasks['BE-001'].state, 'REPORTED');
   });
 
-  test('a failing shared check blocks only tasks that ran; reopen and unblock free them', () => {
+  test('a failing shared check blocks only tasks that ran; reopen frees them', () => {
     // FE-001 still holds its lock. In rolling verification (1.6.0 default) a FAIL taken while it runs is
     // "concurrent" and opens no recovery item (tests/unit/rolling-verify.test.mjs); wave mode keeps the 1.5.0
     // blame rules this test covers.
@@ -93,7 +93,8 @@ describe('engine fixes from the review (node-web, approval not required)', () =>
     assert.equal(aieos(dir, ['recovery', 'open', '--check', 'CHK-NODE-UNIT', '--category', 'test']).code, 0);
     write(dir, 'src/server/scratch.js', 'export const x = 2;\n');
     assert.equal(aieos(dir, ['check', 'run', 'CHK-NODE-UNIT']).code, 1, 'the single allowed attempt fails');
-    assert.equal(state().state, 'BLOCKED');
+    // FE-001 is still running, so the workflow keeps going (IN_PROGRESS cannot move to RECOVERING): not BLOCKED.
+    assert.equal(state().state, 'IN_PROGRESS', 'other work still runs: the workflow is not BLOCKED');
     assert.equal(state().tasks['BE-001'].state, 'BLOCKED');
     assert.equal(state().tasks['FE-001'].state, 'IN_PROGRESS', 'FE-001 is locked and running: not blamed');
     const rec = readJson(dir, 'engineering/.ai-eos/recovery.json').items[0];
@@ -101,8 +102,8 @@ describe('engine fixes from the review (node-web, approval not required)', () =>
     assert.match(r.json.systemMessage, /reopened/);
     assert.equal(state().tasks['BE-001'].state, 'READY', 'reopen returns the blocked task to READY');
     const u = hook('prompt-expansion', { cwd: dir, hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command', command_name: 'ai-eos:decide', command_args: 'unblock RECOVERING developer looked at it', command_source: 'plugin' });
-    assert.match(u.json.systemMessage, /moved to RECOVERING/);
-    assert.equal(state().state, 'RECOVERING');
+    assert.match(u.json.systemMessage, /not BLOCKED or FAILED/, 'unblock applies only to a BLOCKED or FAILED workflow');
+    assert.equal(state().state, 'IN_PROGRESS');
     fs.rmSync(abs('test/boom.test.js'));
   });
 

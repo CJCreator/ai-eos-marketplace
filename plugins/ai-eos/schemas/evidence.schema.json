@@ -64,6 +64,23 @@
     "concurrent": {
       "description": "A non-PASS taken while other tasks were running: re-run after they report; never a recovery attempt.",
       "type": "boolean"
-    }
+    },
+    "failure_signature": {
+      "description": "Failure signature of a non-PASS run: the failing tests and files and a stable hash.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "runner": { "type": "string" },
+        "tests": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "excerpt": { "type": "array", "items": { "type": "string" } },
+        "hash": { "type": ["string", "null"] }
+      }
+    },
+    "baseline": {
+      "description": "True when the verdict was judged against a recorded baseline of known failures.",
+      "type": "boolean"
+    },
+    "known_failures": { "type": "array", "items": { "type": "string" } },
+    "new_failures": { "type": "array", "items": { "type": "string" } }
   }
 }

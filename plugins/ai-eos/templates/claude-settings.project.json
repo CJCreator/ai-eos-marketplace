@@ -4,7 +4,7 @@
       "source": {
         "source": "github",
         "repo": "CJCreator/ai-eos-marketplace",
-        "ref": "v1.10.1"
+        "ref": "v1.11.0"
       }
     }
   },

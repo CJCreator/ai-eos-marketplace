@@ -4,6 +4,50 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.11.0] - 2026-11-06
+
+### Changed (fewer stops and waits; faster recovery; known failures stop blocking)
+
+Built from the audit of a 10-hour run: the plugin waited on the developer for decisions it could have routed
+around, stalled in turns that ended with work left, and lost its procedure after compaction. Each change is in
+the engine (enforced), not only in skill text, unless the entry says otherwise.
+
+- **Answered decisions free their tasks.** Answering a parked item moves its blocked tasks back to READY. Before, a
+  parked task stayed BLOCKED until a manual `task set`.
+- **Questions park tasks, not plans.** An open question no longer keeps the whole plan outside the envelope. It
+  blocks only the tasks that trace to its `--req` requirements; the default answer is recorded under
+  "## Assumptions" in requirements.md.
+- **Ownership problems park per task.** A plan whose only problems are task-level (a forbidden path, a
+  governance file, outside allowed_paths) is approved; each such task gets its own permission item. Plan-level
+  problems (max_tasks, the estimate) still park the plan.
+- **Recovery blocks only what a failure touched.** A failing shared check names the tasks reported since its last
+  PASS. BLOCKED never touches a VERIFIED task, and the workflow stays RECOVERING while other work can run.
+- **Known failures are baselines.** `aieos check baseline <CHK>` records the failures a check already had; the check
+  passes while only those fail. `aieos scan secrets --baseline` accepts recorded findings. Failure signatures
+  (tests, files, a stable hash) are stored on every failing evidence record.
+- **Dead agents and reservations.** A second invalid report releases the lock; a third blocks the task with an
+  unblock item. A partial report resumes the task with its covered work. Reservations expire after ten minutes
+  unless claimed, and dispatch sweeps expired reservations and stale locks (stale_lock_minutes 15).
+- **The Stop hook keeps a turn from ending with work left.** It blocks once while dispatchable or settleable tasks
+  remain, and records a `stall` event when agents still run.
+- **The run survives compaction.** `aieos state run --stage <s> --step <t>` writes engineering/.ai-eos/run.json;
+  after a compaction or resume, the session is told which command, stage and step it was in.
+- **A second session cannot take over a live run.** Only stale locks, or locks whose session process has died,
+  are orphaned by `resume --apply`; `--force` overrides.
+- **A commit does not stale evidence.** The fingerprint is a function of file content, not of HEAD, so
+  `git commit` after a passing gate keeps the PASS fresh.
+- **The verify clock restarts per tail.** A recovery that re-enters verification gets a fresh window, and an
+  expired clock parks an inbox item instead of stopping silently.
+- **Where the time went.** `aieos report timing --waits` attributes wall time to agents, the orchestrator, the
+  developer, idle gaps and dead agents, and lists the five longest waits.
+- **Envelope asks.** Interpreter scripts (node, python, sh) inside the actor's ownership run without a prompt.
+  `aieos autopilot replan <TASK>` grants that task's plan edits without leaving RECOVERING.
+- **Text.** Check runs in skills use a ten-minute Bash timeout; corrections acquire their lock first; setup
+  reserves analysts with `lock reserve --ids`; analysts and QA never run the suite mid-run.
+
+Not in 1.11.0: speculative start stays opt-in; the test-to-source mapping for scoped runs, the async settle batch
+and failure attribution are planned for 1.12.0.
+
 ## [1.10.1] - 2026-11-04
 
 ### Changed (final review and verification: a 20 minute window)

@@ -1,6 +1,7 @@
 import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
+import { openItem } from '../lib/inbox.mjs';
 import { describeSlices, markReviewed, pendingScope, REVIEW_KINDS, reviewMinPending, reviewStatus, securityReviewNeeded, sliceScope } from '../lib/review.mjs';
 import { loadState } from '../lib/state.mjs';
 import { clockStatus, loadClock, parkClock, startClock, verifyBudgetMinutes } from '../lib/verifyclock.mjs';
@@ -25,9 +26,11 @@ function clockCommand({ root, flags, out }) {
     if (!reason) throw new UsageError(`--park needs --reason "<what is still open>"\n${USAGE}`);
     const parked = parkClock(root, reason);
     if (!parked) throw new RuleError('There is no running verify clock to park (start it with `aieos review clock --start`, or it is already parked).');
-    appendEvent(root, 'clock', { action: 'parked', reason: parked.park_reason, attempt: parked.attempt || 1 });
-    const data = { ok: true, parked: true, reason: parked.park_reason, ...clockStatus({ record: parked, budgetMinutes: budget }) };
-    out.print(`Verify clock parked (${parked.park_reason}). Report what is open and the command to continue (\`/ai-eos:go\` starts a fresh window).`, data);
+    // The developer sees the park in the inbox; answering `continue` is what starts the fresh window.
+    const item = openItem(root, { kind: 'other', summary: `verify clock expired: ${parked.park_reason}`.slice(0, 400), detail: { attempt: parked.attempt || 1, budget_minutes: parked.budget_minutes }, options: ['continue'], blocks: [] });
+    appendEvent(root, 'clock', { action: 'parked', reason: parked.park_reason, attempt: parked.attempt || 1, item: item.id });
+    const data = { ok: true, parked: true, reason: parked.park_reason, item: item.id, ...clockStatus({ record: parked, budgetMinutes: budget }) };
+    out.print(`Verify clock parked (${parked.park_reason}) as ${item.id}. Report what is open and the command to continue (\`/ai-eos:go\` starts a fresh window).`, data);
     return 0;
   }
   if (flags.start && budget) {

@@ -275,6 +275,10 @@ export function writeDecision(ctx) {
   // The plan being executed is defined by tasks.json and plan.md (both under the approval hash).
   // Changing them mid-run is a re-plan, not an edit: it must reach a person in every permission mode.
   if (actor.kind === 'main' && PLAN_ACTIVE.includes(state) && PLAN_DEFINITION_FILES.includes(rel)) {
+    // 1.11.0: while the recovery item awaits its re-plan (`autopilot replan <TASK>`), the plan files are not asked about.
+    if (ctx.replanAllowance?.task_id && state === 'RECOVERING') {
+      return { decision: 'allow', reason: `re-plan of ${ctx.replanAllowance.task_id} (autopilot replan): ${rel} may change until plan check --submit` };
+    }
     return {
       decision: 'ask', tag: 'replan', category: 'replan',
       reason: `${rel} defines the plan being executed (${state}); changing it now invalidates the approval and returns the workflow to AWAITING_APPROVAL. Confirm this re-plan.`,

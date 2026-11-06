@@ -9,9 +9,9 @@ import { aieosScript, toPosix } from '../../plugins/ai-eos/scripts/lib/paths.mjs
 import { actorOf, evaluateCommand, writeDecision } from '../../plugins/ai-eos/scripts/lib/policy.mjs';
 import { renderTiming } from '../../plugins/ai-eos/scripts/lib/timing.mjs';
 import {
-  clockStatus, DEFAULT_VERIFY_BUDGET_MINUTES, phaseDeadlines, tailStart, tailTiming, verifyBudgetMinutes,
+  clockPath, clockStatus, DEFAULT_VERIFY_BUDGET_MINUTES, phaseDeadlines, startClock, tailStart, tailTiming, verifyBudgetMinutes,
 } from '../../plugins/ai-eos/scripts/lib/verifyclock.mjs';
-import { aieos, cleanup, tempProject, write } from '../helpers/env.mjs';
+import { aieos, cleanup, readJson, tempProject, write } from '../helpers/env.mjs';
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-03-01T10:00:00.000Z');
@@ -64,13 +64,17 @@ test('clockStatus: not started, off, then review, fix, verify and expired as tim
   assert.equal(clockStatus({ record: { ...record, budget_minutes: 10 }, budgetMinutes: 20, now: T0 + 11 * MIN }).phase, 'expired', 'the budget stored at start wins over a later config change');
 });
 
-test('tailStart: the first INTEGRATING or VERIFYING entry of the history', () => {
+test('tailStart: the first INTEGRATING or VERIFYING entry after the last IN_PROGRESS or RECOVERING entry', () => {
   const state = { history: [
     { at: iso(T0), to: 'DRAFT' }, { at: iso(T0 + MIN), to: 'IN_PROGRESS' }, { at: iso(T0 + 5 * MIN), to: 'INTEGRATING' },
     { at: iso(T0 + 6 * MIN), to: 'VERIFYING' }, { at: iso(T0 + 9 * MIN), to: 'IN_PROGRESS' }, { at: iso(T0 + 11 * MIN), to: 'VERIFYING' },
   ] };
-  assert.equal(tailStart(state), iso(T0 + 5 * MIN));
+  // 1.11.0: the rework at 9 min began a new tail, so the clock restarts with it (was 5 min before).
+  assert.equal(tailStart(state), iso(T0 + 11 * MIN));
+  // Without a rework the tail starts at its first INTEGRATING entry, not at a later VERIFYING one.
+  assert.equal(tailStart({ history: [{ at: iso(T0 + MIN), to: 'IN_PROGRESS' }, { at: iso(T0 + 5 * MIN), to: 'INTEGRATING' }, { at: iso(T0 + 6 * MIN), to: 'VERIFYING' }] }), iso(T0 + 5 * MIN));
   assert.equal(tailStart({ history: [{ at: iso(T0), to: 'IN_PROGRESS' }] }), null);
+  assert.equal(tailStart({ history: [{ at: iso(T0), to: 'VERIFYING' }, { at: iso(T0 + MIN), to: 'RECOVERING' }] }), null);
   assert.equal(tailStart(null), null);
 });
 
@@ -116,6 +120,11 @@ test('aieos review clock: not started, start (idempotent), park needs a reason, 
   assert.equal(parked.code, 0);
   assert.equal(parked.json.parked, true);
   assert.equal(parked.json.reason, 'blocker F-001 still open');
+  const parkedItem = readJson(dir, 'engineering/.ai-eos/inbox.json').items.at(-1);
+  assert.equal(parkedItem.id, parked.json.item, 'the park opens an inbox item');
+  assert.equal(parkedItem.summary, 'verify clock expired: blocker F-001 still open');
+  assert.deepEqual(parkedItem.options, ['continue']);
+  assert.deepEqual(parkedItem.blocks, []);
   assert.notEqual(aieos(dir, ['review', 'clock', '--park', '--reason', 'again', '--json']).code, 0, 'an already parked clock cannot be parked again');
 
   const fresh = aieos(dir, ['review', 'clock', '--start', '--json']);
@@ -155,4 +164,20 @@ test('policy: the orchestrator may run review clock, subagents may not', () => {
     assert.equal(evaluateCommand(`node "${AIEOS}" ${cmd}`, ctx(main)).decision, 'allow', cmd);
     assert.equal(evaluateCommand(`node "${AIEOS}" ${cmd}`, ctx(actorOf('ai-eos:code-reviewer', 'a1'))).decision, 'deny', cmd);
   }
+});
+
+test('startClock (1.11.0): a rework that begins a new tail restarts the clock at that tail; a parked clock restarts now', () => {
+  fs.rmSync(clockPath(dir), { force: true });
+  const first = { history: [{ at: iso(T0), to: 'INTEGRATING' }] };
+  const a = startClock(dir, { state: first, budgetMinutes: 20, now: T0 + 2 * MIN });
+  assert.equal(a.created, true);
+  assert.equal(a.record.started_at, iso(T0));
+  assert.equal(startClock(dir, { state: first, budgetMinutes: 20, now: T0 + 3 * MIN }).created, false, 'the same tail keeps its clock');
+  const reworked = { history: [...first.history, { at: iso(T0 + 4 * MIN), to: 'IN_PROGRESS' }, { at: iso(T0 + 6 * MIN), to: 'VERIFYING' }] };
+  const b = startClock(dir, { state: reworked, budgetMinutes: 20, now: T0 + 7 * MIN });
+  assert.equal(b.created, true, 'the new tail restarts the clock');
+  assert.equal(b.record.started_at, iso(T0 + 6 * MIN));
+  assert.equal(b.record.attempt, 2);
+  assert.equal(startClock(dir, { state: reworked, budgetMinutes: 20, now: T0 + 8 * MIN }).created, false);
+  fs.rmSync(clockPath(dir), { force: true });
 });

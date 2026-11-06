@@ -31,25 +31,47 @@ function excluder(exclude) {
   return globs.length ? (rel) => matchAny(rel, globs, ANCHORED) : null;
 }
 
+/** Git's blob id of working-tree content: the same value the index holds for that content (so a commit changes nothing). */
+function blobId(algo, buf) {
+  return crypto.createHash(algo).update(`blob ${buf.length}\0`).update(buf).digest('hex');
+}
+
+/**
+ * Git-aware fingerprint (1.11.0): every tracked and untracked, non-ignored file, identified by its blob id. An
+ * unmodified tracked file uses the index's blob id (no read); any other file hashes its content the same way. HEAD and
+ * the status codes are left out, so `git add -A && git commit` of the same tree leaves the fingerprint unchanged.
+ */
 function gitFingerprint(root, skip) {
-  const status = spawnSync(
-    'git',
-    ['status', '--porcelain=v1', '-uall', '-z', '--', '.', ':(exclude)engineering'],
-    { cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 32 * 1024 * 1024 },
-  );
-  if (status.status !== 0) return null;
-  const head = spawnSync('git', ['rev-parse', '--verify', '-q', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 5000 });
-  const hash = crypto.createHash('sha256');
-  hash.update(`head:${(head.stdout || '').trim()}\n`);
-  const files = [];
-  for (const entry of status.stdout.split('\0').filter(Boolean)) {
-    const rel = toPosix(entry.slice(3));
-    if (!rel || rel.endsWith('/') || isArtifact(rel)) continue;
-    if (skip && skip(rel)) continue;
-    hash.update(`${entry.slice(0, 2)} ${rel}\n`);
-    files.push(rel);
+  const git = (args, maxBuffer = 64 * 1024 * 1024) => spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer });
+  const ls = git(['ls-files', '-s', '-z', '--', '.', ':(exclude)engineering']);
+  const others = git(['ls-files', '-o', '--exclude-standard', '-z', '--', '.', ':(exclude)engineering']);
+  const dirtyList = git(['diff', '--name-only', '-z', '--', '.', ':(exclude)engineering']);
+  if (ls.status !== 0 || others.status !== 0 || dirtyList.status !== 0) return null;
+  const index = new Map();
+  for (const entry of ls.stdout.split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const [, sha, stage] = entry.slice(0, tab).split(' ');
+    if (stage === '0') index.set(toPosix(entry.slice(tab + 1)), sha);
   }
-  hashFiles(root, files, hash);
+  const dirty = new Set(dirtyList.stdout.split('\0').filter(Boolean).map(toPosix));
+  const algo = spawnSync('git', ['rev-parse', '--show-object-format'], { cwd: root, encoding: 'utf8', timeout: 5000 }).stdout?.trim() === 'sha256' ? 'sha256' : 'sha1';
+  const rows = new Map();
+  const candidates = new Set([...index.keys(), ...others.stdout.split('\0').filter(Boolean).map(toPosix)]);
+  for (const rel of candidates) {
+    if (!rel || rel.endsWith('/') || isArtifact(rel) || (skip && skip(rel))) continue;
+    if (index.has(rel) && !dirty.has(rel)) {
+      rows.set(rel, index.get(rel));
+      continue;
+    }
+    try {
+      rows.set(rel, blobId(algo, fs.readFileSync(path.join(root, rel))));
+    } catch {
+      rows.set(rel, '<missing>');
+    }
+  }
+  const hash = crypto.createHash('sha256');
+  for (const rel of [...rows.keys()].sort()) hash.update(`${rel}\0${rows.get(rel)}\n`);
   return `git:${hash.digest('hex')}`;
 }
 

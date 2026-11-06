@@ -4,8 +4,9 @@ import { autopilotStatus, autoReplanAllowed, DECIDE_LINE, evaluatePlan, maybeApp
 import { loadConfig } from '../lib/config.mjs';
 import { planEstimate, taskMinutes } from '../lib/estimate.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
+import { grantReplanAllowance } from '../lib/guardctx.mjs';
 import { loadPlan } from '../lib/plan.mjs';
-import { recordAutoReplan } from '../lib/recovery.mjs';
+import { loadRecovery, recordAutoReplan } from '../lib/recovery.mjs';
 
 const USAGE = 'Usage: aieos autopilot propose [--dry-run] [--json] | status [--json] | evaluate [--json] | replan <TASK> --reason <text> [--json]\n'
   + `(the envelope is approved only by the developer typing ${DECIDE_LINE})`;
@@ -108,13 +109,17 @@ export async function run({ root, args, flags, out }) {
 
   if (sub === 'replan') {
     if (!taskId || !flags.reason || flags.reason === true) throw new UsageError(USAGE);
+    // A re-plan of a task whose recovery item is awaiting it (1.11.0) gets the scoped allowance on the plan files.
+    const awaiting = loadRecovery(root).items.some((i) => (i.awaiting_replan || []).includes(taskId));
     const r = recordAutoReplan(root, taskId, String(flags.reason));
     const allowed = autoReplanAllowed(root, taskId);
     if (!r.ok) {
       out.print(`✗ Auto re-plan refused: ${r.reason}${r.parked ? ` (parked as ${r.parked})` : ''}`, { ...r, budget: allowed });
       return 1;
     }
-    out.print(`✓ ${r.reason}. Edit ${taskId} in tasks.json (split or narrow it), then run \`aieos plan check --submit\`.`, { ...r, budget: allowed });
+    const allowance = awaiting ? grantReplanAllowance(root, { taskId, reason: String(flags.reason) }) : null;
+    const scope = allowance ? ' tasks.json and plan.md may change for this task without a question until plan check --submit.' : '';
+    out.print(`✓ ${r.reason}. Edit ${taskId} in tasks.json (split or narrow it), then run \`aieos plan check --submit\`.${scope}`, { ...r, budget: allowed, allowance });
     return 0;
   }
 

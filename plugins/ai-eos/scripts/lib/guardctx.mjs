@@ -9,11 +9,12 @@ import { autopilotStatus, NEVER_TAGS } from './autopilot.mjs';
 import { DEFAULTS, loadConfig } from './config.mjs';
 import { matchAny } from './glob.mjs';
 import { consumeGrant, openItem, SIMILAR_OPTION, similarOf, useFeatureGrants } from './inbox.mjs';
-import { nowIso, readJson } from './io.mjs';
+import { atomicWriteJson, nowIso, readJson } from './io.mjs';
 import { redact } from './secrets.mjs';
 import { siblingWorktreeOf } from './worktree.mjs';
 import { aieosScript, hasWorkspace, relToRoot, workspace } from './paths.mjs';
 import { evaluateCommand, isSecretPath, NOCASE, ownsSensitiveKind, PLAN_ACTIVE, writeDecision } from './policy.mjs';
+import { shellWriteTargets } from './policy/commands.mjs';
 
 /** Read an engine JSON file without letting a corrupted file lock every tool call. */
 function safe(file, fallback) {
@@ -132,9 +133,10 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
     return branch;
   };
 
+  const replan = ws ? replanAllowance(root) : null;
   const writeCheck = (rel, abs = `${root}/${rel}`, unc = false) => writeDecision({
     rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, reservations, planFiles, ownedFiles, autoAllow, unc,
-    sibling: rel === null ? siblingWorktreeOf(root, abs) : null,
+    sibling: rel === null ? siblingWorktreeOf(root, abs) : null, replanAllowance: replan,
   });
 
   return {
@@ -256,7 +258,7 @@ function branchDeleteSafe(concern) {
  * ecosystem (a non-empty allowlist restricts to its patterns; an empty one allows plain registry package
  * names); and removal of packages this workflow added (`added`, from the autopilot install notes).
  */
-export function insideEnvelope(concern, ap, { tasks = [], command = null, added = [] } = {}) {
+export function insideEnvelope(concern, ap, { tasks = [], command = null, added = [], root = null, owned: ownedFiles = null } = {}) {
   const allowed = list(ap?.allowed_paths);
   const forbidden = list(ap?.forbidden_paths);
   const inPaths = (rel) => typeof rel === 'string' && rel && allowed.length > 0 && matchAny(rel, allowed, ANCHORED) && !(forbidden.length && matchAny(rel, forbidden, ANCHORED));
@@ -291,9 +293,53 @@ export function insideEnvelope(concern, ap, { tasks = [], command = null, added 
       return p2Allows(ap, 'dependency_add') && ecosystemAllowed(ap, concern) && pkgs.length > 0
         && pkgs.every((p) => added.includes(p) && (allowlist.length === 0 || allowlist.some((re) => re.test(p))));
     }
+    case 'stdin_shell_script':
+    case 'pipe_exec':
+    case 'temp_script':
+    case 'modified_script': {
+      // 1.11.0: a script run the guard cannot read is inside the envelope when only node, python3, python or sh run
+      // and every file the command writes (its redirects and write arguments, plus the script itself when the
+      // concern names it) lies in the actor's owned files or allowed_paths. No target at all is not inside.
+      if (!command || !scriptRunOnly(command)) return false;
+      const targets = scriptWriteTargets(concern, command, root);
+      const owned = Array.isArray(ownedFiles) ? ownedFiles : tasks.flatMap((t) => t.files_owned || []);
+      return targets.length > 0 && targets.every((rel) => LITERAL_PATH(rel) && !(forbidden.length && matchAny(rel, forbidden, ANCHORED))
+        && (inPaths(rel) || matchAny(rel, owned, ANCHORED)));
+    }
     default:
       return false;
   }
+}
+
+// Interpreters a script run may use inside the envelope, and the shell plumbing allowed beside them.
+const SCRIPT_INTERPRETERS = new Set(['node', 'python3', 'python', 'sh']);
+const RUN_PLUMBING = new Set(['cd', 'cat', 'echo', 'printf', 'true']);
+
+/** The command head of each `;`, `&&`, `||`, `|` or newline separated part (env assignments and paths dropped). */
+function commandHeads(command) {
+  return String(command).split(/\|\||&&|[;|\n]/).map((seg) => {
+    const words = seg.trim().split(/\s+/).filter(Boolean);
+    while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+    if (!words.length) return null;
+    return words[0].replace(/^["']|["']$/g, '').replace(/^.*[\\/]/, '').replace(/\.exe$/i, '');
+  }).filter(Boolean);
+}
+
+/** Does the command run an allowed interpreter, and nothing but that interpreter and plain shell plumbing? */
+function scriptRunOnly(command) {
+  const heads = commandHeads(command);
+  return heads.some((h) => SCRIPT_INTERPRETERS.has(h)) && heads.every((h) => SCRIPT_INTERPRETERS.has(h) || RUN_PLUMBING.has(h));
+}
+
+/** The project paths a script run writes: the command's write targets plus the script the concern names. */
+function scriptWriteTargets(concern, command, root) {
+  let targets = [];
+  try {
+    targets = shellWriteTargets(command, { toolName: 'Bash', root, relToRoot: root ? (abs) => relToRoot(abs, root) : null });
+  } catch {
+    targets = [];
+  }
+  return [...new Set([...targets, ...(Array.isArray(concern.paths) ? concern.paths : [])])];
 }
 
 /** Packages the autopilot allowed this workflow to install (autopilot-notes.jsonl), for the removal rule. */
@@ -364,7 +410,12 @@ export function applyAutopilot(root, result, { context, actor, toolName = 'Bash'
     : { ...result, decision: 'allow', reason: why, autopilot: 'allow' });
   const command = cmd ?? (isCommand && typeof key === 'string' && key.startsWith('command:') ? key.slice('command:'.length) : null);
   const workflowId = context.state?.workflow_id || null;
-  const env = { tasks: context.tasks || [], command, added: addedPackages(root, workflowId) };
+  // The actor's own ownership: its task's files for an implementation agent, every task's for the orchestrator.
+  const ownLock = actor?.kind === 'aieos-impl' ? (context.locks || []).find((l) => l.agent_id === actor.agentId) : null;
+  const owned = actor?.kind === 'aieos-impl'
+    ? ((context.tasks || []).find((t) => t.task_id === ownLock?.task_id)?.files_owned || [])
+    : (context.tasks || []).flatMap((t) => t.files_owned || []);
+  const env = { tasks: context.tasks || [], command, added: addedPackages(root, workflowId), root, owned };
   if (concerns.every((c) => insideEnvelope(c, ap, env))) {
     for (const c of concerns) if (c.category === 'p2:dependency_add') noteAutoInstall(root, c, { command, workflowId, actor });
     return allow(`inside the approved autopilot envelope (${[...new Set(concerns.map((c) => c.category))].join(', ')}).`);
@@ -404,6 +455,40 @@ export function applyAutopilot(root, result, { context, actor, toolName = 'Bash'
   return isCommand
     ? { ...result, decision: 'deny', reasons: [message], parked: item.id, autopilot: 'park' }
     : { ...result, decision: 'deny', reason: message, parked: item.id, autopilot: 'park' };
+}
+
+// ---------------------------------------------------------------- re-plan allowance (1.11.0)
+
+/** engineering/.ai-eos/replan-allowance.json: the re-plan `autopilot replan <TASK>` granted, or absent. */
+export function replanAllowancePath(root) {
+  return `${workspace(root).dot}/replan-allowance.json`;
+}
+
+/**
+ * The re-plan allowance in force, or null. It is in force only while the workflow stays RECOVERING (the re-plan
+ * keeps the workflow there): a submitted plan that moves the workflow on ends it. Pure apart from the reads.
+ * Returns { task_id, granted_at, reason } or null.
+ */
+export function replanAllowance(root) {
+  const rec = safe(replanAllowancePath(root), null);
+  if (!rec || typeof rec.task_id !== 'string' || !rec.task_id) return null;
+  const state = safe(workspace(root).state, null);
+  return state?.state === 'RECOVERING' ? rec : null;
+}
+
+/**
+ * Grant the re-plan allowance for one task: the orchestrator may then edit tasks.json and plan.md (the plan
+ * definition) without a question, until the allowance is cleared. Only the task it names is replanned.
+ */
+export function grantReplanAllowance(root, { taskId, reason = '' }) {
+  const rec = { task_id: String(taskId), granted_at: nowIso(), reason: String(reason).slice(0, 300) };
+  atomicWriteJson(replanAllowancePath(root), rec);
+  return rec;
+}
+
+/** Clear the re-plan allowance (plan check --submit succeeded). Idempotent. */
+export function clearReplanAllowance(root) {
+  try { fs.rmSync(replanAllowancePath(root), { force: true }); } catch { /* best effort: it also ends with RECOVERING */ }
 }
 
 // ---------------------------------------------------------------- prompts.jsonl

@@ -167,13 +167,18 @@ function answerOne(root, id, rawWords, who, sessionId) {
   const workflowId = opt === SIMILAR_OPTION ? loadState(root)?.workflow_id || null : null;
   const answered = answerItem(root, id, chosen || option, { by: who, text: note, workflowId, raiseUsd });
   if (item.kind === 'question') released = ` Answer recorded in ${recordQuestionAnswer(root, answered, answered.answer.option, who)}.`;
-  if (item.kind === 'permission') {
+  if (item.kind === 'permission' && item.detail?.task_id) {
+    // A task-level permission (plan submit, 1.11.0 item 4): allow lets the task run, deny keeps it held.
+    released = opt === 'allow' ? ` ${item.detail.task_id} may run.` : ` ${item.detail.task_id} stays blocked.`;
+  } else if (item.kind === 'permission') {
     released = answered.feature_grant
       ? ` ${answered.feature_grant.id}: calls of the same kind (${describeSimilar(answered.feature_grant)}) are allowed for this feature, until the workflow is archived; each use is logged. Ask the session to retry it.`
       : answered.grant ? ` The exact ${item.detail?.tool || 'call'} is allowed once; ask the session to retry it.` : ' It stays refused.';
   }
-  const freed = item.blocks?.length ? ` Unblocked: ${item.blocks.join(', ')}.` : '';
-  return `✅ ${id} answered "${answered.answer.option}" by ${who}${code ? ` (reply code ${code})` : ''}.${released}${freed}`;
+  // The tasks the answer freed (BLOCKED to READY) or held (refused), as applied by lib/inbox.mjs freeBlockedTasks.
+  const freed = answered.freed_tasks?.length ? ` Tasks back to READY: ${answered.freed_tasks.join(', ')}.` : '';
+  const held = answered.held_tasks?.length ? ` Still blocked: ${answered.held_tasks.join(', ')}.` : '';
+  return `✅ ${id} answered "${answered.answer.option}" by ${who}${code ? ` (reply code ${code})` : ''}.${released}${freed}${held}`;
 }
 
 /** `/ai-eos:decide D-001 allow D-002 approve …`: every D-NNN token starts a new answer. */

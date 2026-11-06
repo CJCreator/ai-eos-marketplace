@@ -4,6 +4,7 @@ import { admit, agentFamily, countInUse, familyOf } from '../lib/capacity.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
+import { freeBlockedTasks, loadInbox, parkedTasks, REFUSALS } from '../lib/inbox.mjs';
 import { addLock, annotateLocks, loadLocks, removeLock } from '../lib/locks.mjs';
 import { modelCaps, recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
@@ -175,6 +176,15 @@ export async function run({ root, args, flags, out }) {
   const task = taskById(plan, taskId);
   if (!task) throw new RuleError(`Unknown task ${taskId}`);
 
+  // 1.11.0, item 2: a BLOCKED task whose blocking item is already answered (and not refused) goes back to READY.
+  if (sub === 'release' && taskState(loadState(root), taskId) === 'BLOCKED' && !parkedTasks(root)[taskId]) {
+    const answered = loadInbox(root).items.filter((i) => i.status === 'answered' && (i.blocks || []).includes(taskId) && !REFUSALS.has(String(i.answer?.option || '').toLowerCase()));
+    const freed = answered.length ? freeBlockedTasks(root, answered.at(-1)).freed : [];
+    if (freed.length) {
+      out.print(`Released ${taskId}: its blocking item ${answered.at(-1).id} is answered; back to READY`, { ok: true, removed: false, freed });
+      return 0;
+    }
+  }
   if (sub === 'release' && flags.reason === 'speculative') {
     const r = cancelSpeculativeTask(root, taskId, { reason: 'speculative start cancelled by the orchestrator' });
     if (!r) throw new RuleError(`${taskId} has no running speculative start (\`aieos lock release ${taskId}\` releases an ordinary lock)`);

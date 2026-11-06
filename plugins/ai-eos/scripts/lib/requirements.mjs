@@ -1,5 +1,7 @@
 // Parse requirement IDs and fields from engineering/requirements.md.
 // Format: "## REQ-NNN — Title" followed by a "| Field | Value |" table.
+import fs from 'node:fs';
+import path from 'node:path';
 import { readText } from './io.mjs';
 import { workspace } from './paths.mjs';
 
@@ -58,4 +60,35 @@ export function loadRequirements(root) {
 
 export function activeRequirements(root) {
   return loadRequirements(root).requirements.filter((r) => !INACTIVE_STATUSES.has(r.status));
+}
+
+/**
+ * Record an assumption made for a requirement (1.11.0): appends `- REQ-NNN: <text>` under an "## Assumptions" heading
+ * in requirements.md, creating the heading at the end when it is missing. An identical line is not added twice.
+ * Returns true when the line was written.
+ * @param {string} root project root
+ * @param {string} requirementId e.g. REQ-001
+ * @param {string} text the assumption, one line
+ */
+export function recordAssumption(root, requirementId, text) {
+  const file = workspace(root).md('requirements.md');
+  const body = readText(file, '') || '';
+  const line = `- ${requirementId}: ${String(text).replace(/\s+/g, ' ').trim()}`;
+  const lines = body.split('\n');
+  if (lines.includes(line)) return false;
+  const at = lines.findIndex((l) => /^##\s+Assumptions\s*$/.test(l));
+  if (at === -1) {
+    const head = body.replace(/\s+$/, '');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${head}${head ? '\n\n' : ''}## Assumptions\n\n${line}\n`);
+    return true;
+  }
+  // Insert after the last non-blank line of the section (before the next heading of level 1 or 2, or at the end).
+  let end = at + 1;
+  while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end += 1;
+  let last = end - 1;
+  while (last > at && lines[last].trim() === '') last -= 1;
+  lines.splice(last + 1, 0, line);
+  fs.writeFileSync(file, lines.join('\n'));
+  return true;
 }

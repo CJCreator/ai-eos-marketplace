@@ -23,8 +23,13 @@ import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { notifyItem } from './notify.mjs';
 import { workspace } from './paths.mjs';
+import { loadState, setTaskState, taskState } from './state.mjs';
 
 const EMPTY = { items: [], grants: [] };
+// Workflow states in which answered items free their blocked tasks (1.11.0, item 2).
+export const RUNNABLE_STATES = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
+// Answers that refuse the work an item holds back. A refused item keeps its tasks out of dispatch.
+export const REFUSALS = new Set(['deny', 'reject', 'leave', 'stop']);
 export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'budget', 'other'];
 export const DEFAULT_OPTIONS = {
   permission: ['allow', 'deny'],
@@ -77,20 +82,23 @@ function event(root, type, fields) {
 }
 
 /**
- * Open (park) an item. An open item with the same `key` is reused (its blocks are merged), so a guard
- * that parks the same command twice does not flood the inbox. Returns the item (with `reused: true`
+ * Open (park) an item. An open item with the same `key` is reused (its blocks and requirement_ids are merged), so a
+ * guard that parks the same command twice does not flood the inbox. `requirement_ids` (1.11.0) names the requirements a
+ * question concerns: plan submit blocks the tasks that trace to them. Returns the item (with `reused: true`
  * when it already existed).
  */
-export function openItem(root, { kind = 'other', summary, detail = null, options, recommended = null, blocks = [], key = null, category = null, similar = null, workflowId = null } = {}) {
+export function openItem(root, { kind = 'other', summary, detail = null, options, recommended = null, blocks = [], key = null, category = null, similar = null, workflowId = null, requirement_ids = null } = {}) {
   if (!INBOX_KINDS.includes(kind)) throw new Error(`Unknown inbox item kind "${kind}" (${INBOX_KINDS.join(', ')})`);
   if (!summary || typeof summary !== 'string') throw new Error('An inbox item needs a summary');
   const opts = Array.isArray(options) && options.length ? options.map(String) : DEFAULT_OPTIONS[kind];
+  const reqs = [...new Set((requirement_ids || []).map(String))];
   const result = updateJson(inboxPath(root), EMPTY, (data) => {
     if (!Array.isArray(data.items)) data.items = [];
     if (key) {
       const existing = data.items.find((i) => i.status === 'open' && i.key === key);
       if (existing) {
         existing.blocks = [...new Set([...(existing.blocks || []), ...(blocks || [])])];
+        if (reqs.length) existing.requirement_ids = [...new Set([...(existing.requirement_ids || []), ...reqs])];
         return { item: structuredClone(existing), reused: true };
       }
     }
@@ -105,6 +113,7 @@ export function openItem(root, { kind = 'other', summary, detail = null, options
     // allow-similar: the descriptor a feature-scoped grant is built from, and the workflow it was parked in.
     if (similar) item.similar = structuredClone(similar);
     if (workflowId) item.workflow_id = String(workflowId);
+    if (reqs.length) item.requirement_ids = reqs;
     data.items.push(item);
     return { item: structuredClone(item), reused: false };
   });
@@ -160,7 +169,55 @@ export function answerItem(root, id, option, { by = null, text = null, workflowI
     return { ...structuredClone(it), feature_grant: featureGrant ? structuredClone(featureGrant) : null };
   });
   event(root, 'inbox_answer', { id, kind: item.kind, option: item.answer.option, by, ...(item.feature_grant ? { grant_id: item.feature_grant.id } : {}) });
-  return item;
+  // 1.11.0, item 2: the answer frees the tasks the item held back (or keeps them held when it refuses the work).
+  const { freed, held } = freeBlockedTasks(root, item);
+  return { ...item, freed_tasks: freed, held_tasks: held };
+}
+
+/**
+ * Apply an answered item to the tasks in its `blocks` (1.11.0, item 2). A BLOCKED task goes to READY, with a reason
+ * that names the item, while the workflow is runnable (RUNNABLE_STATES) and the answer does not refuse the work. A
+ * refused item sets its PENDING or READY tasks to BLOCKED, so they stay out of dispatch. Appends an `unblock` event
+ * with the freed task ids. Returns { freed, held }.
+ */
+export function freeBlockedTasks(root, item) {
+  const none = { freed: [], held: [] };
+  const blocks = [...new Set(item?.blocks || [])];
+  if (!blocks.length || item?.status !== 'answered') return none;
+  let state = null;
+  try { state = loadState(root); } catch { return none; }
+  if (!state) return none;
+  const option = String(item.answer?.option ?? '');
+  const refused = REFUSALS.has(option.toLowerCase());
+  const why = `${item.id} answered "${option}"`;
+  const freed = [];
+  const held = [];
+  for (const taskId of blocks) {
+    const current = taskState(state, taskId);
+    try {
+      if (refused) {
+        if (['PENDING', 'READY'].includes(current)) {
+          setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:inbox', reason: `${why}: the work stays blocked` });
+          held.push(taskId);
+        }
+      } else if (current === 'BLOCKED' && RUNNABLE_STATES.includes(state.state)) {
+        setTaskState(root, taskId, 'READY', { actor: 'engine:inbox', reason: `${why}: unblocked` });
+        freed.push(taskId);
+      }
+    } catch { /* an illegal move is left alone; the task keeps its state */ }
+  }
+  if (freed.length) event(root, 'unblock', { item: item.id, tasks: freed });
+  return { freed, held };
+}
+
+/** Replace an item's blocks (1.11.0: plan submit links questions to the tasks of their requirements). */
+export function setItemBlocks(root, id, blocks) {
+  return updateJson(inboxPath(root), EMPTY, (data) => {
+    const it = (data.items || []).find((i) => i.id === id);
+    if (!it) return null;
+    it.blocks = [...new Set((blocks || []).map(String))];
+    return structuredClone(it);
+  });
 }
 
 /**

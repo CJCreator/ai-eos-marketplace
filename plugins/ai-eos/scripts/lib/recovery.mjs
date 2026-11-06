@@ -10,6 +10,7 @@ import { RuleError } from './errors.mjs';
 import { appendEvent } from './events.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
+import { loadLocks } from './locks.mjs';
 import { appendEntry, table, writeSection } from './markers.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
@@ -50,6 +51,33 @@ export function renderRecovery(root) {
   );
 }
 
+/**
+ * Which of a check's users a failure belongs to (1.11.0, per task rather than per check). The tasks REPORTED since the
+ * check's last PASS (their report was captured after that PASS evidence finished) are the failure's tasks, method
+ * `reported_since_pass`. With none, every task that uses the check is named, method `all_users`.
+ * @param {string} root
+ * @param {string} checkId
+ * @param {string[]} userIds every task that uses the check
+ * @returns {{ taskIds: string[], method: 'reported_since_pass' | 'all_users' }}
+ */
+export function attributeFailure(root, checkId, userIds) {
+  const passes = listEvidence(root).filter((e) => e.check_id === checkId && e.verdict === 'PASS');
+  const lastPass = passes.length ? Date.parse(passes.at(-1).finished_at) : Number.NEGATIVE_INFINITY;
+  const states = loadState(root);
+  const since = userIds.filter((id) => {
+    const t = states?.tasks?.[id];
+    if (!t || t.state !== 'REPORTED') return false;
+    const at = Date.parse(t.report_captured_at || '');
+    return !Number.isNaN(at) && at > lastPass;
+  });
+  return since.length ? { taskIds: since, method: 'reported_since_pass' } : { taskIds: [...userIds], method: 'all_users' };
+}
+
+/** Workflow RECOVERING when a failure is first recorded during verification (no other workflow state moves). */
+function ensureRecovering(root, reason) {
+  if (loadState(root)?.state === 'VERIFYING') setWorkflowState(root, 'RECOVERING', { actor: 'engine:recovery', reason });
+}
+
 export function openRecovery(root, { checkId, category = 'other', note = '' }) {
   if (!FAILURE_CATEGORIES.includes(category)) {
     throw new RuleError(`Unknown failure category "${category}" (use ${FAILURE_CATEGORIES.join(', ')})`);
@@ -63,7 +91,7 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
   }
   const check = buildCatalog(root).get(checkId);
   const { plan } = loadPlan(root);
-  const taskIds = check?.task_ids || latest.task_ids || [];
+  const { taskIds, method: attribution } = attributeFailure(root, checkId, check?.task_ids || latest.task_ids || []);
   const agents = [...new Set(taskIds.map((id) => plan?.tasks?.find((t) => t.task_id === id)?.agent).filter(Boolean))];
   const { config } = loadConfig(root);
   const fingerprint = treeFingerprint(root);
@@ -83,6 +111,7 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
       opened_at: nowIso(),
       opened_evidence_id: latest.evidence_id,
       task_ids: taskIds,
+      attribution: { method: attribution },
       requirement_ids: latest.requirement_ids,
       agents,
       max_attempts: config.max_recovery_attempts,
@@ -215,7 +244,8 @@ export function runCheckWithRecovery(root, checkId) {
     const replannable = item.task_ids.filter((t) => autoReplanAllowed(root, t).allowed);
     const states = loadState(root);
     for (const taskId of item.task_ids) {
-      if (['PENDING', 'READY', 'IN_PROGRESS'].includes(taskState(states, taskId))) continue;
+      // Only a task that reported is blocked: a VERIFIED sibling keeps its state, a running task keeps running.
+      if (taskState(states, taskId) !== 'REPORTED') continue;
       try {
         setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} exhausted its attempts; awaiting autopilot re-plan` });
       } catch { /* terminal */ }
@@ -226,6 +256,8 @@ export function runCheckWithRecovery(root, checkId) {
     });
     item.awaiting_replan = replannable;
     recoveryEvent(root, item, 'awaiting_replan');
+    // The re-plan keeps the workflow in recovery: it is never sent to AWAITING_APPROVAL here.
+    ensureRecovering(root, `${item.id} awaiting autopilot re-plan`);
     log(root, [
       `#### ${item.id} · attempts exhausted — autopilot re-plan · ${item.escalated_at}`,
       `- ${checkId} still fails after ${item.attempts.length} attempts (${item.auto_reopens || 0} automatic reopen(s)).`,
@@ -233,17 +265,16 @@ export function runCheckWithRecovery(root, checkId) {
     ].join('\n'));
   } else if (item.status === 'BLOCKED') {
     const states = loadState(root);
-    for (const taskId of item.task_ids) {
-      // Tasks that have not reported yet are not to blame for a shared check's failure; they keep running.
-      if (['PENDING', 'READY', 'IN_PROGRESS'].includes(taskState(states, taskId))) continue;
+    const blocked = item.task_ids.filter((taskId) => taskState(states, taskId) === 'REPORTED');
+    for (const taskId of blocked) {
       try {
         setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} exhausted ${item.max_attempts} attempts` });
       } catch { /* task already in a terminal state */ }
     }
-    setWorkflowState(root, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} (${checkId}) failed ${item.max_attempts} correction attempts` });
+    const { state: workflow } = settleWorkflowAfterBlock(root, { reason: `${item.id} (${checkId}) failed ${item.max_attempts} correction attempts` });
     log(root, [
       `#### ${item.id} · BLOCKED — escalated to developer · ${item.escalated_at}`,
-      `- ${checkId} still fails after ${item.max_attempts} attempts. Tasks ${item.task_ids.join(', ') || '—'} and the workflow are BLOCKED.`,
+      `- ${checkId} still fails after ${item.max_attempts} attempts. Reported tasks ${blocked.join(', ') || '—'} are BLOCKED; workflow ${workflow}.`,
       `- Diagnostic evidence preserved: ${item.attempts.map((a) => a.evidence_id).join(', ')}`,
       '- Developer action: investigate, then `aieos human reopen ' + item.id + ' --reason "..."` or re-plan.',
     ].join('\n'));
@@ -350,11 +381,30 @@ export function recordAutoReplan(root, taskId, reason) {
 }
 
 /**
- * Workflow state after recovery blocked tasks (1.11.0 interface; implemented by the recovery-scope workstream).
- * Stays RECOVERING while other work can still run; becomes BLOCKED only when nothing can. Returns { state } (the
- * workflow state after the call, or null while this stub is in place).
+ * Workflow state after recovery blocked tasks (1.11.0). The workflow stays RECOVERING while work outside the tasks of
+ * the BLOCKED items can still run: a task outside that set that is PENDING, READY, IN_PROGRESS or REPORTED. It becomes
+ * BLOCKED only when no lock is held, no task is READY or REPORTED, and nothing outside the blocked set can run. A
+ * VERIFYING workflow moves to RECOVERING first. Terminal states (BLOCKED, FAILED, COMPLETED) are returned unchanged.
+ * Called at the BLOCKED transition, and by the dispatcher after tasks change state.
+ * @param {string} root
+ * @param {{ reason?: string }} [opts] reason recorded on the workflow transition
+ * @returns {{ state: string | null }} the workflow state after the call (null without a workspace)
  */
-export function settleWorkflowAfterBlock(root) {
-  void root;
-  return { state: null };
+export function settleWorkflowAfterBlock(root, { reason = '' } = {}) {
+  const before = loadState(root);
+  if (!before) return { state: null };
+  if (['BLOCKED', 'FAILED', 'COMPLETED'].includes(before.state)) return { state: before.state };
+  const blocked = new Set(loadRecovery(root).items.filter((i) => i.status === 'BLOCKED').flatMap((i) => i.task_ids || []));
+  const { plan } = loadPlan(root);
+  const ids = new Set([...(plan?.tasks || []).map((t) => t.task_id), ...Object.keys(before.tasks || {})]);
+  const stateOf = (id) => taskState(before, id);
+  const outsideRunnable = [...ids].some((id) => !blocked.has(id) && ['PENDING', 'READY', 'IN_PROGRESS', 'REPORTED'].includes(stateOf(id)));
+  const readyOrReported = [...ids].some((id) => ['READY', 'REPORTED'].includes(stateOf(id)));
+  const locked = loadLocks(root).locks.length > 0;
+  if (before.state === 'VERIFYING') setWorkflowState(root, 'RECOVERING', { actor: 'engine:recovery', reason: reason || 'recovery blocked tasks' });
+  if (outsideRunnable || readyOrReported || locked) {
+    return { state: loadState(root).state };
+  }
+  setWorkflowState(root, 'BLOCKED', { actor: 'engine:recovery', reason: reason || 'nothing else can run' });
+  return { state: 'BLOCKED' };
 }

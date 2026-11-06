@@ -233,10 +233,20 @@ export async function settleTasks(root, io, { dryRun = false, plan = null } = {}
 
   let candidates = [];
   for (const task of reported) {
+    // Recovery is per task (1.11.0): an item names the tasks it blocks. A task that only shares a check with an item
+    // naming other tasks waits for that item; only the named tasks need attention.
+    const named = openRecovery.filter((i) => (i.task_ids || []).includes(task.task_id));
+    if (!named.length) {
+      const waiting = openRecovery.find((i) => (task.validation || []).some((v) => v.check_id === i.check_id));
+      if (waiting) {
+        result.skipped.push({ task_id: task.task_id, reason: `waits for ${waiting.id} on ${waiting.check_id}` });
+        continue;
+      }
+    }
     const report = loadReport(root, task.task_id);
     const facts = {
       reportProblems: reportProblems(report),
-      openRecovery: openRecovery.filter((i) => (i.task_ids || []).includes(task.task_id) || (task.validation || []).some((v) => v.check_id === i.check_id)),
+      openRecovery: named,
       changes: changeFacts(task, report, touched),
       blockers: blockers.filter((f) => (f.task_ids || []).includes(task.task_id) || String(f.source || '').endsWith(`:${task.task_id}`) || (f.file && matchAny(cleanRel(f.file), task.files_owned || [], ANCHORED))),
       spilled: spillMarker(dispatches.get(task.task_id)),

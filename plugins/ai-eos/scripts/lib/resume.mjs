@@ -9,7 +9,9 @@
 //
 // An agent's session is the session_id on its SubagentStart `agent` event (same agent_id).
 // Orphan rules (locks and reservations alike):
-//   - bound to an agent whose start event belongs to another session            -> orphan
+//   - bound to an agent whose start event belongs to another session            -> orphan only when the lock is
+//     stale, or that session's process is known to be dead (a recorded pid, see recordSessionStart), or --force.
+//     A non-stale lock of a live session is kept: a second Claude Code session must not hijack a running workflow.
 //   - bound to an agent that started in the current session                     -> kept, always
 //   - never bound (no agent_id) and acquired/reserved before this session began -> orphan
 //   - anything else (no session.json, agent without a start event or without a session_id on it,
@@ -49,8 +51,12 @@ export function loadSession(root) {
 // are never orphans. `startup` and `resume` (a new `claude` process) start a new process.
 const SAME_PROCESS = new Set(['clear', 'compact']);
 
-export function recordSessionStart(root, sessionId, { now = nowIso(), source = null } = {}) {
+// `pid` is the process that runs this session (the SessionStart hook passes its parent, the Claude Code process).
+// It is stored with the session and with each `previous` entry, so a later resume can tell a dead session from a
+// live one. Without a pid the stale rule alone decides.
+export function recordSessionStart(root, sessionId, { now = nowIso(), source = null, pid = null } = {}) {
   if (!sessionId) return { session: loadSession(root), changed: false, previous_session_id: null };
+  const livePid = Number.isInteger(pid) && pid > 0 ? pid : null;
   let prevId = null;
   let changed = false;
   const session = updateJson(sessionPath(root), {}, (data) => {
@@ -63,14 +69,32 @@ export function recordSessionStart(root, sessionId, { now = nowIso(), source = n
     const previous = Array.isArray(cur?.previous) ? cur.previous : [];
     if (cur) {
       prevId = cur.session_id;
-      previous.push({ session_id: cur.session_id, started_at: cur.started_at ?? null, ended_at: now });
+      previous.push({ session_id: cur.session_id, started_at: cur.started_at ?? null, ended_at: now, pid: Number.isInteger(cur.pid) ? cur.pid : null });
     }
     // updateJson writes back the object it passed in: replace its contents in place.
     for (const k of Object.keys(data)) delete data[k];
-    Object.assign(data, { session_id: sessionId, started_at: now, process, process_started_at: processStartedAt, previous: previous.slice(-MAX_PREVIOUS) });
+    Object.assign(data, {
+      session_id: sessionId, started_at: now, pid: livePid, process, process_started_at: processStartedAt, previous: previous.slice(-MAX_PREVIOUS),
+    });
     return { ...data };
   });
   return { session, changed, previous_session_id: prevId };
+}
+
+/**
+ * True when the recorded process of a previous session is known to be gone. Unknown (no pid recorded) is not dead:
+ * the caller then falls back to the stale rule. EPERM means the process exists but belongs to someone else: alive.
+ */
+export function previousSessionDead(session, sessionId) {
+  const entry = (Array.isArray(session?.previous) ? session.previous : []).find((p) => p?.session_id === sessionId);
+  const pid = entry?.pid;
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return err.code !== 'EPERM';
+  }
 }
 
 /** agent_id -> session_id of its latest SubagentStart event (null when the event carries none). */
@@ -97,7 +121,7 @@ function runningAgents(root) {
  * Read-only analysis. Returns { session_id, session_started_at, orphans: [{task_id, agent_id, reason}],
  * reservations: [ids], tasks_in_progress_unlocked: [ids], actions: [...], kept: [{task_id, agent_id, reason}] }.
  */
-export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config = null } = {}) {
+export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config = null, force = false } = {}) {
   const session = loadSession(root);
   const current = session?.session_id ?? null;
   // Sessions of the current process (joined by /clear or compaction) all count as current.
@@ -116,6 +140,8 @@ export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config
 
   const orphans = [];
   const kept = [];
+  // Locks of a previous session whose process may still be running: kept, and listed so SessionStart can warn.
+  const otherSessions = [];
   const staleOr = (l, why) => {
     if (l.stale) orphans.push({ task_id: l.task_id, agent_id: l.agent_id ?? null, reason: `${why}; stale (no activity for ${l.idle_minutes} minutes)` });
     else kept.push({ task_id: l.task_id, agent_id: l.agent_id ?? null, reason: `${why}; not stale` });
@@ -125,7 +151,17 @@ export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config
     if (l.agent_id) {
       const sid = sessions.has(l.agent_id) ? sessions.get(l.agent_id) : undefined;
       if (currentSet.has(sid)) kept.push({ task_id: l.task_id, agent_id: l.agent_id, reason: sid === current ? 'agent started in the current session' : `agent started in ${sid}, the same process (/clear or compaction)` });
-      else if (prior(sid)) orphans.push({ task_id: l.task_id, agent_id: l.agent_id, reason: `agent started in previous session ${sid}` });
+      else if (prior(sid)) {
+        const dead = previousSessionDead(session, sid);
+        if (force || l.stale || dead) {
+          const why = force ? 'forced by --force' : dead ? 'its process is gone' : `stale (no activity for ${l.idle_minutes} minutes)`;
+          orphans.push({ task_id: l.task_id, agent_id: l.agent_id, reason: `agent started in previous session ${sid}; ${why}` });
+        } else {
+          const entry = { task_id: l.task_id, agent_id: l.agent_id, session_id: sid, reason: `agent started in previous session ${sid}; its process may still be running (not stale)` };
+          kept.push(entry);
+          otherSessions.push(entry);
+        }
+      }
       else staleOr(l, sid === undefined ? 'agent has no start event' : 'agent start event has no session');
       continue;
     }
@@ -176,6 +212,7 @@ export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config
     tasks_in_progress_unlocked: tasksUnlocked,
     actions,
     kept,
+    other_sessions: otherSessions,
   };
 }
 

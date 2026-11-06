@@ -1,14 +1,21 @@
-// Stop: completion validation. Blocks (once) when the workflow claims COMPLETED while gates
-// fail, or when a failed mandatory check has no recovery record (failures must not be hidden).
+// Stop: completion validation and actionable work. Blocks (once) when the workflow claims COMPLETED while gates
+// fail, when a failed mandatory check has no recovery record (failures must not be hidden), or when the workflow is
+// active (READY, IN_PROGRESS, INTEGRATING, VERIFYING, RECOVERING) and work is left to dispatch, settle or recover.
+// When it does not block and agents are still running, it records a `stall` event.
 import { buildCatalog, latestByCheck, listEvidence } from '../../scripts/lib/checks.mjs';
+import { actionableWork } from '../../scripts/lib/actionable.mjs';
+import { appendEvent } from '../../scripts/lib/events.mjs';
 import { evaluateGate } from '../../scripts/lib/gate.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
+import { loadLocks } from '../../scripts/lib/locks.mjs';
 import { hasWorkspace } from '../../scripts/lib/paths.mjs';
 import { loadRecovery } from '../../scripts/lib/recovery.mjs';
 import { loadState } from '../../scripts/lib/state.mjs';
 
+const ACTIVE = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
+
 runHook('stop', async (input) => {
-  if (input.stop_hook_active) return;
+  const again = Boolean(input.stop_hook_active);
   const root = hookRoot(input);
   if (!hasWorkspace(root)) return;
   const state = loadState(root);
@@ -30,11 +37,26 @@ runHook('stop', async (input) => {
       }
     }
   }
-  if (unmet.length) {
+  const active = ACTIVE.includes(state.state);
+  if (active) {
+    const work = actionableWork(root);
+    const named = (id) => unmet.some((u) => u.startsWith(`${id} FAILED`));
+    if (work.dispatchable.length) unmet.push(`Tasks ready but not dispatched: ${work.dispatchable.join(', ')}`);
+    if (work.settle.length) unmet.push(`Reported tasks not yet settled: ${work.settle.join(', ')}`);
+    for (const id of work.failing.filter((c) => !named(c))) unmet.push(`${id} FAILED and has no recovery record`);
+  }
+
+  if (unmet.length && !again) {
     emit({
       decision: 'block',
       reason: `AI-EOS completion validation: unresolved items must be recorded, not hidden:\n- ${unmet.join('\n- ')}\n` +
-        'Open a recovery item (aieos recovery open --check <CHK> --category <c>), fix and re-run (a concurrent FAIL: just re-run it), or report the workflow as not complete. Do not claim success.',
+        'Dispatch or settle the listed tasks, open a recovery item (aieos recovery open --check <CHK> --category <c>), ' +
+        'fix and re-run (a concurrent FAIL: just re-run it), or report the workflow as not complete. Do not claim success.',
     });
+    return;
+  }
+  if (active) {
+    const running = loadLocks(root).locks;
+    if (running.length) appendEvent(root, 'stall', { state: state.state, locks: running.map((l) => l.task_id) });
   }
 });

@@ -148,7 +148,7 @@ describe('settle: a task waiting on another task\'s recovery item', () => {
     write(dir, 'engineering/.ai-eos/recovery.json', {
       items: [{ id: 'REC-001', check_id: 'CHK-UNIT', status: 'OPEN', category: 'test', task_ids: ['TC-003'], attempts: [], max_attempts: 1 }],
     });
-    const r = aieos(dir, ['tasks', 'settle', '--json']);
+    const r = aieos(dir, ['tasks', 'settle', '--json', '--sync']);
     assert.equal(r.code, 0, r.stdout + r.stderr);
     assert.deepEqual(r.json.skipped, [{ task_id: 'TA-001', reason: 'waits for REC-001 on CHK-UNIT' }]);
     assert.equal(r.json.needs_attention.some((a) => a.task_id === 'TA-001'), false, 'the waiting task is not needs_attention');

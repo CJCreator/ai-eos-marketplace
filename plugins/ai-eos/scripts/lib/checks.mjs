@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { activePolicy, park } from './autopilot.mjs';
+import { attributionOf, classifyFailure, concurrentStreak, failureSignature as textSignature } from './attribution.mjs';
 import { loadConfig } from './config.mjs';
 import { appendEvent } from './events.mjs';
 import { failureSignature } from './failsig.mjs';
@@ -17,6 +19,7 @@ import { loadPlan } from './plan.mjs';
 import { refreshProgress } from './progress.mjs';
 import { validateWith } from './schema.mjs';
 import { redact } from './secrets.mjs';
+import { loadState, taskState } from './state.mjs';
 
 export const VERDICTS = ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED', 'NOT APPLICABLE'];
 export const RECORDABLE = ['BLOCKED', 'SKIPPED', 'NOT APPLICABLE'];
@@ -299,6 +302,15 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     scopeFiles = normalizeScopeFiles(root, files);
   }
   const command = scopeFiles ? scopedCommandFor(check, scopeFiles) : check.command;
+  const opts = { command, scopeFiles, recoveryId, attempt, fingerprint, locks };
+  const first = executeCheck(root, check, opts);
+  // A flaky result (same tree, a different failure) gets one free retry; the retry is not an attempt either.
+  if (first.attribution === 'flaky') return executeCheck(root, check, { ...opts, retry: true });
+  return first;
+}
+
+/** Run one check command, classify a non-PASS, and record the evidence. */
+function executeCheck(root, check, { command, scopeFiles, recoveryId = null, attempt = null, fingerprint, locks, retry = false }) {
   const ws = workspace(root);
   // Tasks still running (holding a lock) when the run starts: their owned files may be half-edited.
   const concurrency = concurrentSnapshot(root, locks);
@@ -413,15 +425,34 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     record.scoped_fingerprint = scopedFingerprint;
     record.excluded_owned = concurrency.owned;
   }
-  // Rolling verification: a failure seen while other agents were mid-edit may be theirs, not a real regression.
-  // It is labelled concurrent and never counts as a recovery attempt (wave mode keeps 1.5.0 behaviour). A check that
-  // declares `paths` can only be disturbed by running tasks whose owned files overlap them: any other failure is real.
-  if (verdict !== 'PASS' && concurrency.tasks.length && verificationMode(root) === 'rolling' && concurrentCanExplain(check, concurrency)) {
-    record.concurrent = true;
-    record.attempt = null;
+  // Attribution (1.12.0): a non-PASS is real, concurrent (running tasks may explain it), environmental or flaky.
+  // Only a real failure counts as a recovery attempt; wave mode (1.5.0) never tolerates a failure taken while tasks run.
+  if (verdict !== 'PASS') {
+    const planTasks = loadPlan(root).plan?.tasks || [];
+    const states = loadState(root);
+    const c = classifyFailure({
+      check,
+      exec: { spawnFailed, timedOut, output: combined },
+      signature: textSignature(record.failure_details),
+      running: concurrency,
+      owners: (file) => planTasks.filter((t) => matchAny(file, t.files_owned || [], ANCHORED)).map((t) => t.task_id),
+      stateOf: (taskId) => taskState(states, taskId),
+      tree: testedFingerprint,
+      scopedFor: (exclude) => treeFingerprint(root, { exclude }),
+      previous: latestRun(listEvidence(root), check.check_id),
+      rolling: verificationMode(root) === 'rolling',
+    });
+    record.attribution = c.attribution;
+    record.attribution_reason = c.reason;
+    if (c.attributed_tasks?.length) record.attributed_tasks = c.attributed_tasks;
+    if (c.attribution === 'concurrent') record.concurrent = true;
+    if (c.attribution !== 'real') record.attempt = null;
   }
+  if (retry) record.flaky_retry = true;
   writeEvidence(root, record);
   renderChecks(root);
+  updateSettleHold(root, record);
+  parkEnvironment(root, check, record);
   checkEvent(root, record);
   return record;
 }
@@ -435,20 +466,70 @@ export function baselineOf(root, checkId) {
   return entry?.baseline ?? null;
 }
 
-/** `verification` config: "rolling" (default) or "wave" (1.5.0: whole-tree evidence only). */
-export function verificationMode(root) {
-  return loadConfig(root).config?.verification === 'wave' ? 'wave' : 'rolling';
+const ANCHORED = Object.freeze({ anchored: true });
+
+/** The latest run of a check that did not PASS (FAIL or BLOCKED by the command, not a recorded verdict). */
+function latestRun(evidence, checkId) {
+  let last = null;
+  for (const e of evidence) {
+    if (e.check_id === checkId && e.recorded_by === 'aieos check run' && ['FAIL', 'BLOCKED'].includes(e.verdict)) last = e;
+  }
+  return last;
+}
+
+/** The dispatch hold: `settle/hold.json` under the workspace (see updateSettleHold). */
+export const holdPath = (root) => path.join(workspace(root).dot, 'settle', 'hold.json');
+
+/**
+ * The dispatch hold written when a check's concurrent FAILs reach settle.concurrent_fail_limit in a row:
+ * { check_id, since, evidence_id, paths } (paths are the check's declared paths, [] when it has none), or null.
+ */
+export function readHold(root) {
+  const hold = readJson(holdPath(root), null);
+  if (!hold?.check_id) return null;
+  const check = buildCatalog(root).get(hold.check_id);
+  return check ? { ...hold, paths: check.paths || [] } : null;
+}
+
+function concurrentFailLimit(root) {
+  const limit = loadConfig(root).config?.settle?.concurrent_fail_limit;
+  return Number.isInteger(limit) && limit >= 1 ? limit : 3;
 }
 
 /**
- * Running tasks (all locks) and the union of their owned globs. `locks` may be passed so a caller deciding
- * on the same snapshot (recovery) and the evidence agree.
+ * A PASS or a 'real' result clears the hold. A concurrent FAIL that completes `settle.concurrent_fail_limit`
+ * concurrent FAILs in a row since the check's last PASS writes it (the check's paths decide which tasks it stops).
  */
-export function concurrentSnapshot(root, locks) {
-  const list = (locks ?? loadLocks(root)).locks || [];
-  const tasks = [...new Set(list.map((l) => l.task_id).filter(Boolean))].sort();
-  const owned = [...new Set(list.flatMap((l) => l.files_owned || []))].sort();
-  return { tasks, owned, entries: list.map((l) => ({ task_id: l.task_id, files_owned: l.files_owned || [] })) };
+export function updateSettleHold(root, record) {
+  const attribution = attributionOf(record);
+  if (record.verdict === 'PASS' || attribution === 'real') {
+    try { fs.unlinkSync(holdPath(root)); } catch { /* no hold */ }
+    return;
+  }
+  if (attribution !== 'concurrent') return;
+  const streak = concurrentStreak(listEvidence(root), record.check_id);
+  if (streak.count >= concurrentFailLimit(root)) {
+    atomicWriteJson(holdPath(root), { check_id: record.check_id, since: streak.since, evidence_id: record.evidence_id });
+  }
+}
+
+/** An environment FAIL under a valid autopilot policy goes to the developer's inbox (it is not the code's fault). */
+function parkEnvironment(root, check, record) {
+  if (record.verdict !== 'FAIL' || record.attribution !== 'environment' || !activePolicy(root)) return;
+  const states = loadState(root);
+  park(root, {
+    kind: 'environment',
+    summary: `${check.check_id} failed for an environment reason (${record.attribution_reason}); the code may be fine`,
+    detail: { check_id: check.check_id, evidence_id: record.evidence_id, reason: record.attribution_reason, excerpt: String(record.failure_details || '').slice(-800) },
+    options: ['fixed', 'leave'],
+    blocks: (check.task_ids || []).filter((t) => taskState(states, t) === 'REPORTED'),
+    key: `environment:${check.check_id}`,
+  });
+}
+
+/** `verification` config: "rolling" (default) or "wave" (1.5.0: whole-tree evidence only). */
+export function verificationMode(root) {
+  return loadConfig(root).config?.verification === 'wave' ? 'wave' : 'rolling';
 }
 
 /**
@@ -462,6 +543,17 @@ export function concurrentCanExplain(check, snapshot) {
   return snapshot.entries.some((l) => anyOverlap(l.files_owned, check.paths, { anchored: true }));
 }
 
+/**
+ * Running tasks (all locks) and the union of their owned globs. `locks` may be passed so a caller deciding
+ * on the same snapshot (recovery) and the evidence agree.
+ */
+export function concurrentSnapshot(root, locks) {
+  const list = (locks ?? loadLocks(root)).locks || [];
+  const tasks = [...new Set(list.map((l) => l.task_id).filter(Boolean))].sort();
+  const owned = [...new Set(list.flatMap((l) => l.files_owned || []))].sort();
+  return { tasks, owned, entries: list.map((l) => ({ task_id: l.task_id, files_owned: l.files_owned || [] })) };
+}
+
 /** The message for a FAIL taken while other tasks were running. */
 export function concurrentMessage(evidence) {
   return `${evidence.verdict} while ${(evidence.concurrent_tasks || []).join(', ')} ${evidence.concurrent_tasks?.length === 1 ? 'was' : 'were'} running: re-run after they report (no recovery attempt counted)`;
@@ -473,6 +565,7 @@ function checkEvent(root, record, { reused = false } = {}) {
     check_id: record.check_id, verdict: record.verdict, evidence_id: record.evidence_id, reused,
     duration_ms: record.duration_ms ?? 0, recovery_id: record.recovery_id ?? null, attempt: record.attempt ?? null,
     concurrent: Boolean(record.concurrent), concurrent_tasks: record.concurrent_tasks ?? [],
+    attribution: record.attribution ?? null, flaky_retry: Boolean(record.flaky_retry),
   });
   if (!reused) refreshProgress(root);
 }

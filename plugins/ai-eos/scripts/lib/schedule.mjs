@@ -183,12 +183,15 @@ export function parallelism(plan, waves = []) {
  * - `minutesOf(task)` (optional) ranks by minutes instead of the complexity weights; the ranking also chains tasks
  *   that serialize on overlapping files_owned (criticalPath `serialize`).
  *
+ * A settle hold (1.12.0, `settleHold` = { check_id, paths } from checks.readHold) stops dispatch of the tasks whose
+ * files_owned overlap the held check's paths (every task when the check has no paths) until the hold clears.
+ *
  * Returns { dispatchable, ready, blocked_by_overlap: [{task_id, conflicts_with}], parked: [{task_id, items}],
  * free_slots, rank, critical_path, speculative: [task_id…] (the picked tasks that start speculatively),
  * held_by_model: [{task_id, model, cap}], spilled: [{task_id, from, to, cap}], models: {task_id: family} (the
- * family of every picked task whose model is a known family, after spill) }.
+ * family of every picked task whose model is a known family, after spill), held_by_settle: [{task_id, check_id}] }.
  */
-export function selectDispatchable({ plan, state, locks, config, max, parked = null, modelOf = null, spillOf = null, minutesOf = null, reserved = [] } = {}) {
+export function selectDispatchable({ plan, state, locks, config, max, parked = null, modelOf = null, spillOf = null, minutesOf = null, reserved = [], settleHold = null } = {}) {
   const running = locks?.locks || [];
   const reservedFamilies = Array.isArray(reserved) ? reserved : [];
   const ready = readyTasks(plan, state, { locks: running });
@@ -219,7 +222,12 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
     }
     for (const f of reservedFamilies) if (familyOf(f)) inUse[f] = (inUse[f] || 0) + 1;
   }
+  const heldBySettle = [];
   for (const id of candidates) {
+    if (settleHold && settleHoldCovers(settleHold, byId.get(id))) {
+      heldBySettle.push({ task_id: id, check_id: settleHold.check_id });
+      continue;
+    }
     if (parked && Array.isArray(parked[id]) && parked[id].length) {
       held.push({ task_id: id, items: [...parked[id]] });
       continue;
@@ -259,8 +267,15 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
   }
   return {
     dispatchable: picked, ready, blocked_by_overlap: blocked, parked: held, free_slots: freeSlots, rank: cp.rank, critical_path: cp.path,
-    speculative: picked.filter((id) => specIds.has(id)), held_by_model: capped, spilled, models,
+    speculative: picked.filter((id) => specIds.has(id)), held_by_model: capped, spilled, models, held_by_settle: heldBySettle,
   };
+}
+
+/** Does a settle hold stop this task? A held check without paths stops every task; otherwise the task's ownership must overlap them. */
+function settleHoldCovers(hold, task) {
+  const paths = Array.isArray(hold.paths) ? hold.paths : [];
+  if (!paths.length) return true;
+  return Boolean(anyOverlap(task?.files_owned || [], paths, ANCHORED));
 }
 
 const STARTABLE = ['PENDING', 'READY', 'FAILED'];

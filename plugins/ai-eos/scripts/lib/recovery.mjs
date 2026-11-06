@@ -4,6 +4,7 @@
 // budgets (actor autopilot, strongest model), then its tasks may be re-planned `auto_replan` times
 // (recordAutoReplan); only then is it BLOCKED and parked in the inbox. Without a policy: 1.7.0 behaviour.
 import { autoReplanAllowed, park, recoveryBudget } from './autopilot.mjs';
+import { attributionOf } from './attribution.mjs';
 import { buildCatalog, concurrentMessage, latestByCheck, listEvidence, runCheck } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { RuleError } from './errors.mjs';
@@ -86,12 +87,19 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
   if (!latest || latest.verdict !== 'FAIL') {
     throw new RuleError(`${checkId} has no FAIL evidence as its latest result; recovery opens only for a recorded failure`);
   }
-  if (latest.concurrent) {
-    throw new RuleError(`${checkId} ${latest.evidence_id}: ${concurrentMessage(latest)}. A concurrent failure opens no recovery item.`);
+  const attribution = attributionOf(latest);
+  if (attribution !== 'real') {
+    const why = attribution === 'concurrent'
+      ? `${concurrentMessage(latest)}. A concurrent failure opens no recovery item.`
+      : `${attribution} (${latest.attribution_reason || 'not the code'}). Only a real failure opens a recovery item.`;
+    throw new RuleError(`${checkId} ${latest.evidence_id}: ${why}`);
   }
   const check = buildCatalog(root).get(checkId);
   const { plan } = loadPlan(root);
-  const { taskIds, method: attribution } = attributeFailure(root, checkId, check?.task_ids || latest.task_ids || []);
+  const attributedIds = latest.attributed_tasks?.length ? latest.attributed_tasks : null;
+  const { taskIds, method: attributionMethod } = attributedIds
+    ? { taskIds: attributedIds, method: 'attributed' }
+    : attributeFailure(root, checkId, check?.task_ids || latest.task_ids || []);
   const agents = [...new Set(taskIds.map((id) => plan?.tasks?.find((t) => t.task_id === id)?.agent).filter(Boolean))];
   const { config } = loadConfig(root);
   const fingerprint = treeFingerprint(root);
@@ -111,7 +119,7 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
       opened_at: nowIso(),
       opened_evidence_id: latest.evidence_id,
       task_ids: taskIds,
-      attribution: { method: attribution },
+      attribution: { method: attributionMethod },
       requirement_ids: latest.requirement_ids,
       agents,
       max_attempts: config.max_recovery_attempts,
@@ -179,7 +187,7 @@ export function runCheckWithRecovery(root, checkId) {
   const open = loadRecovery(root).items.find((i) => i.check_id === checkId && i.status === 'OPEN');
   if (!open) {
     const evidence = runCheck(root, checkId);
-    return { evidence, recovery: null, concurrent: Boolean(evidence.concurrent) };
+    return { evidence, recovery: null, concurrent: Boolean(evidence.concurrent), attribution: attributionOf(evidence) };
   }
 
   const fingerprint = treeFingerprint(root);
@@ -192,12 +200,15 @@ export function runCheckWithRecovery(root, checkId) {
   }
   const n = open.attempts.length + 1;
   const evidence = runCheck(root, checkId, { recoveryId: open.id, attempt: n, fingerprint });
-  const budget = evidence.verdict === 'PASS' || evidence.concurrent ? null : recoveryBudget(root);
+  // Only a real FAIL is an attempt: concurrent, environment and flaky results leave the item untouched.
+  const attribution = attributionOf(evidence);
+  const budget = attribution === 'real' ? recoveryBudget(root) : null;
   const { config } = loadConfig(root);
   let autoReopened = false;
-  if (evidence.concurrent) {
-    log(root, `#### ${open.id} · concurrent run (not an attempt) · ${evidence.verdict} · ${evidence.evidence_id} · ${evidence.finished_at}\n- ${concurrentMessage(evidence)}`);
-    return { evidence, recovery: loadRecovery(root).items.find((i) => i.id === open.id) || open, concurrent: true };
+  if (evidence.verdict !== 'PASS' && attribution !== 'real') {
+    const note = attribution === 'concurrent' ? concurrentMessage(evidence) : `${attribution}: ${evidence.attribution_reason || 'not the code'}`;
+    log(root, `#### ${open.id} · ${attribution} run (not an attempt) · ${evidence.verdict} · ${evidence.evidence_id} · ${evidence.finished_at}\n- ${note}`);
+    return { evidence, recovery: loadRecovery(root).items.find((i) => i.id === open.id) || open, concurrent: Boolean(evidence.concurrent), attribution };
   }
   const item = updateJson(workspace(root).recovery, EMPTY, (data) => {
     const it = data.items.find((i) => i.id === open.id);
@@ -297,7 +308,7 @@ export function runCheckWithRecovery(root, checkId) {
     }
   }
   renderRecovery(root);
-  return { evidence, recovery: item, concurrent: false };
+  return { evidence, recovery: item, concurrent: false, attribution };
 }
 
 /** Human-only: give a BLOCKED item a fresh attempt budget. */

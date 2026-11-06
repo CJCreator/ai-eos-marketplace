@@ -18,7 +18,9 @@
 //        plan (approve records the plan approval), recovery (reopen gives a new attempt budget),
 //        question (the answer is written to requirements.md), unblock (leave BLOCKED/FAILED),
 //        budget (the spending cap was reached under autopilot: raise <usd> records a higher cap for this workflow
-//        in the answer, stop keeps dispatch stopped; lib/budget.mjs).
+//        in the answer, stop keeps dispatch stopped; lib/budget.mjs),
+//        environment (a check failed for a reason outside the code, e.g. a missing command or a timeout: fixed means
+//        the environment was repaired and the check re-runs; leave keeps the failure; lib/checks.mjs).
 import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { notifyItem } from './notify.mjs';
@@ -30,13 +32,14 @@ const EMPTY = { items: [], grants: [] };
 export const RUNNABLE_STATES = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
 // Answers that refuse the work an item holds back. A refused item keeps its tasks out of dispatch.
 export const REFUSALS = new Set(['deny', 'reject', 'leave', 'stop']);
-export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'budget', 'other'];
+export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'budget', 'environment', 'other'];
 export const DEFAULT_OPTIONS = {
   permission: ['allow', 'deny'],
   plan: ['approve', 'reject'],
   recovery: ['reopen', 'leave'],
   unblock: ['unblock', 'leave'],
   budget: ['raise', 'stop'],
+  environment: ['fixed', 'leave'],
   question: [],
   other: ['ok'],
 };

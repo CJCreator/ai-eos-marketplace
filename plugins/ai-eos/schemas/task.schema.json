@@ -32,6 +32,8 @@
           "description": "Ownership-style (root-anchored) globs of the code this check covers. Its PASS stays fresh while files under them are unchanged (impact.enabled), and `check affected` lists it only when a changed file matches.",
           "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
         },
+        "test_glob": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "coverage_map": { "type": "string", "minLength": 1, "pattern": "\\{files\\}" },
         "scoped_command": {
           "description": "Command that runs only the given files: `{files}` is replaced by the quoted paths of `aieos check run <CHK> --files a,b`.",
           "type": "string", "minLength": 1, "pattern": "\\{files\\}"

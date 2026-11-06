@@ -176,7 +176,7 @@ describe('settle async: batch files, liveness and activeBatch', () => {
     const dir = project([['FE-001', 'a', 'node -e "process.exit(0)"']]);
     const r = settle(dir);
     assert.equal(r.code, 0, r.stdout + r.stderr);
-    assert.deepEqual(r.json, { ok: true, settled: [], needs_attention: [], skipped: [], checks: { full: [], scoped: [], results: [] }, evidence: {} });
+    assert.deepEqual(r.json, { ok: true, settled: [], needs_attention: [], skipped: [], review_required: [], checks: { full: [], scoped: [], results: [] }, evidence: {} });
     assert.equal(fs.existsSync(batchFile(dir, 'SB-0001')), false);
   });
 });

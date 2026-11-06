@@ -59,8 +59,20 @@
     "scope": {
       "description": "A scoped run (`check run --files`): the files substituted into scoped_command. Counts only for `task done`.",
       "type": "object", "required": ["files"], "additionalProperties": false,
-      "properties": { "files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } }
+      "properties": {
+        "files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "coverage": { "description": "files: the named files; mapped: the tests were chosen by testsFor (1.12.0).", "enum": ["files", "mapped"] },
+        "covers": { "description": "Changed source files the mapped tests cover.", "type": "array", "items": { "type": "string" } },
+        "mapped_by": { "description": "How the tests were chosen.", "enum": ["name", "coverage_map", "mixed"] }
+      }
     },
+    "attribution": {
+      "description": "Why a non-PASS run is or is not the code's fault (1.12.0): real, concurrent, environment or flaky.",
+      "enum": ["real", "concurrent", "environment", "flaky"]
+    },
+    "attribution_reason": { "description": "The rule that gave the attribution.", "type": "string" },
+    "attributed_tasks": { "description": "The tasks the failure was attributed to.", "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,}$" } },
+    "flaky_retry": { "description": "True when this run was the one free retry of a flaky failure.", "type": "boolean" },
     "concurrent": {
       "description": "A non-PASS taken while other tasks were running: re-run after they report; never a recovery attempt.",
       "type": "boolean"

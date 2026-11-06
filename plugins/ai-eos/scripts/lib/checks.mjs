@@ -302,7 +302,7 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     scopeFiles = normalizeScopeFiles(root, files);
   }
   const command = scopeFiles ? scopedCommandFor(check, scopeFiles) : check.command;
-  const opts = { command, scopeFiles, recoveryId, attempt, fingerprint, locks };
+  const opts = { command, scopeFiles, recoveryId, attempt, fingerprint, locks, ignoreBaseline };
   const first = executeCheck(root, check, opts);
   // A flaky result (same tree, a different failure) gets one free retry; the retry is not an attempt either.
   if (first.attribution === 'flaky') return executeCheck(root, check, { ...opts, retry: true });
@@ -310,7 +310,7 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
 }
 
 /** Run one check command, classify a non-PASS, and record the evidence. */
-function executeCheck(root, check, { command, scopeFiles, recoveryId = null, attempt = null, fingerprint, locks, retry = false }) {
+function executeCheck(root, check, { command, scopeFiles, recoveryId = null, attempt = null, fingerprint, locks, retry = false, ignoreBaseline = false }) {
   const ws = workspace(root);
   // Tasks still running (holding a lock) when the run starts: their owned files may be half-edited.
   const concurrency = concurrentSnapshot(root, locks);
@@ -349,7 +349,7 @@ function executeCheck(root, check, { command, scopeFiles, recoveryId = null, att
   const signature = verdict === 'PASS' ? null : failureSignature(spawnFailed ? result.error.message : combined, { command });
   // Known failures: a check with a baseline passes when every failing test it names is in the baseline and nothing else
   // fails. A run that names no test cannot be attributed to the baseline, so it stays a FAIL.
-  const baseline = ignoreBaseline ? null : baselineOf(root, checkId);
+  const baseline = ignoreBaseline ? null : baselineOf(root, check.check_id);
   let known = null;
   let newFailures = null;
   if (baseline && signature && verdict === 'FAIL' && !timedOut && signature.tests.length) {

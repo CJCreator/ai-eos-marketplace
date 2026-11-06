@@ -338,6 +338,14 @@
           "description": "Command that runs only the given files: `{files}` is replaced by the quoted paths of `aieos check run <CHK> --files a,b`.",
           "type": "string", "minLength": 1, "pattern": "\\{files\\}"
         },
+        "test_glob": {
+          "description": "Globs that identify test files of this check (1.12.0): a changed test file maps to itself.",
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "coverage_map": {
+          "description": "Command with {files} that prints the test files covering the given sources (1.12.0).",
+          "type": "string", "minLength": 1, "pattern": "\\{files\\}"
+        },
         "baseline": {
           "description": "Known failures, recorded by `aieos check baseline <CHK>` from a FAIL run that named its failing tests. While every failing test the check names is in failing_tests and nothing else fails, the check passes (\"known failures: N\").",
           "type": "object",

@@ -8,7 +8,7 @@ const BOOLEAN_FLAGS = new Set([
 
 // Flags that are boolean only for one command (elsewhere they take a value: `recovery open --check CHK`,
 // `guard explain --write <path>`).
-const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['write']), review: new Set(['start', 'park']), report: new Set(['waits']), scan: new Set(['baseline']) };
+const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['write']), review: new Set(['start', 'park']), report: new Set(['waits']), scan: new Set(['baseline']), tasks: new Set(['sync', 'wait']) };
 
 export function parseArgs(argv) {
   const command = argv.find((a) => Object.hasOwn(COMMAND_BOOLEAN_FLAGS, a));
@@ -87,9 +87,9 @@ Analysis    detect · trace · scan secrets [--baseline] [--fail-on-findings] ·
             analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers) · analyze needs [--kind architecture] [--json] (is the architecture analyst needed? false only when architecture.md is current)
 Planning    plan check [--submit] · plan merge (task-planner drafts → tasks.json, then plan check) · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
 Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
-            tasks settle [--dry-run] [--json] (REPORTED tasks: low-risk ones are verified in one pass, the rest come back as needs_attention)
+            tasks settle [--sync] [--wait [--timeout-s N]] [--dry-run] [--json] (REPORTED tasks are verified by a background batch; --sync runs them inline, --wait waits for the batch)
             lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] [--waits] · report prompts [--json] · integrate check
-Quality     check list · check baseline <CHK> (known failures of a failing check) · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
+Quality     check list · check baseline <CHK> (known failures of a failing check) · check run <CHK> [--if-stale] · check run <CHK> --for-task <TASK> (only the tests that cover the task's changes) · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}']
             check affected [--task T | --files a,b | --since-pass] · check run <CHK> --files a,b (scoped run over those files)
             gate [--for release] [--complete]

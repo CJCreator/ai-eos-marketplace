@@ -55,7 +55,7 @@ function reported(dir, taskId, d, extra = {}) {
   fs.writeFileSync(file, JSON.stringify(state, null, 2));
 }
 
-const settle = (dir) => aieos(dir, ['tasks', 'settle', '--json']);
+const settle = (dir) => aieos(dir, ['tasks', 'settle', '--json', '--sync']);
 const attention = (r, id) => r.json.needs_attention.find((a) => a.task_id === id);
 const stateOf = (dir, id) => JSON.parse(fs.readFileSync(path.join(dir, 'engineering/.ai-eos/state.json'), 'utf8')).tasks[id]?.state;
 

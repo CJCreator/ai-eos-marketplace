@@ -1,4 +1,5 @@
 // Completion and release gates: the only path to COMPLETED.
+import { activeBatch } from './settle-batch.mjs';
 import { approvalStatus } from './approvals.mjs';
 import { buildCatalog, freshness, latestForIntegration, listEvidence } from './checks.mjs';
 import { loadConfig, reviewRequired } from './config.mjs';
@@ -18,6 +19,9 @@ export function evaluateGate(root, { forRelease = false } = {}) {
   if (configErrors.length) unmet.push(`ai-eos.config.json invalid: ${configErrors[0]}`);
   const state = loadState(root);
 
+  // 1.12.0: an async settle batch that is still running has not verified its tasks yet.
+  const batch = activeBatch(root);
+  if (batch) unmet.push(`${batch.id} is ${batch.status} (tasks ${(batch.tasks || []).join(', ')}); wait for it (aieos tasks settle --wait)`);
   const plan = planCheck(root, config);
   if (!plan.ok) unmet.push(`Plan check fails: ${plan.errors.slice(0, 3).join('; ')}`);
   if (config.require_plan_approval) {

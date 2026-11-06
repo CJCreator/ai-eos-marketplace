@@ -39,7 +39,7 @@ test('ADH-1: reserve validates prefix and agent; claim binds; only the bound ID 
   }
   assert.notEqual(aieos(dir, ['lock', 'reserve', 'REPO-001', '--agent', 'repository-analyst']).code, 0, 'already reserved');
   const shape = readJson(dir, ADHOC).reservations.find((r) => r.id === 'REPO-002');
-  assert.deepEqual(Object.keys(shape).sort(), ['agent', 'agent_id', 'agent_type', 'bound_at', 'id', 'model', 'reserved_at'], 'the admitted model family is recorded since 1.10.0');
+  assert.deepEqual(Object.keys(shape).sort(), ['agent', 'agent_id', 'agent_type', 'bound_at', 'expires_at', 'id', 'model', 'reserved_at'], 'the admitted model family is recorded since 1.10.0; unclaimed reservations expire since 1.11.0');
   assert.equal(shape.model, 'sonnet', 'repository-analyst routes to sonnet by default');
   assert.equal(shape.agent_type, REPO);
   const list = aieos(dir, ['lock', 'list', '--json']);

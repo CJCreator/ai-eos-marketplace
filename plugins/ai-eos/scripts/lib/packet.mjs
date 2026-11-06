@@ -29,8 +29,17 @@ export function dependencyHandoffs(root, task) {
   return out.join('\n\n');
 }
 
+/** The packet line for an earlier partial attempt of the task (state extra `previous_report`), or '' when there is none. */
+export function previousAttemptLine(root, taskId) {
+  let prev = null;
+  try { prev = readJson(workspace(root).state, null)?.tasks?.[taskId]?.previous_report ?? null; } catch { prev = null; }
+  const covered = prev?.covered ? String(prev.covered).replace(/\s+/g, ' ').trim() : '';
+  return covered ? `Previous attempt covered: ${covered}; continue from there` : '';
+}
+
 export function renderPacket(root, task) {
   const template = fs.readFileSync(path.join(pluginRoot(), 'templates', 'task-packet.md'), 'utf8');
+  const previous = previousAttemptLine(root, task.task_id);
   const example = {
     task_id: task.task_id,
     agent: task.agent,
@@ -53,7 +62,7 @@ export function renderPacket(root, task) {
     title: task.title,
     root,
     aieos: aieosScript(),
-    description: task.description,
+    description: previous ? `${task.description}\n\n${previous}` : task.description,
     requirement_ids: task.requirement_ids.join(', '),
     priority: task.priority,
     complexity: task.complexity,

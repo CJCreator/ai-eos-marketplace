@@ -1,11 +1,11 @@
-import { loadReservations } from '../lib/adhoc.mjs';
+import { loadReservations, sweepExpiredReservations } from '../lib/adhoc.mjs';
 import { budgetGate } from '../lib/budget.mjs';
 import { agentFamily, canSpill, familyOf } from '../lib/capacity.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
 import { taskEstimateMs, taskMinutes } from '../lib/estimate.mjs';
-import { annotateLocks, loadLocks } from '../lib/locks.mjs';
+import { annotateLocks, loadLocks, removeLock } from '../lib/locks.mjs';
 import { dispatchPrompt } from '../lib/packet.mjs';
 import { acquireLock } from './lock.mjs';
 import { recoveryLevel, resolveModel } from '../lib/models.mjs';
@@ -13,10 +13,10 @@ import { taskById } from '../lib/plan.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
 import { planCheck } from '../lib/plan.mjs';
 import { syncApprovalState } from '../lib/preconditions.mjs';
-import { loadState, taskState } from '../lib/state.mjs';
+import { loadState, setTaskState, taskState } from '../lib/state.mjs';
 import { selectDispatchable } from '../lib/schedule.mjs';
 import { readyTasks } from '../lib/status.mjs';
-import { parkedTasks } from '../lib/inbox.mjs';
+import { openItems, parkedTasks } from '../lib/inbox.mjs';
 import { notifyEvent } from '../lib/notify.mjs';
 
 // Pick what to dispatch now. "rolling" (default): any ready task from any wave, critical path first, skipping
@@ -97,10 +97,40 @@ function notifyOverdue(root, config, state, annotated) {
 /** The budget sentence for the text output, when there is one. */
 const budgetSuffix = (gate) => (gate?.text ? `. ${gate.text.replace(/\.$/, '')}` : '');
 
+/**
+ * Before a dispatch: release the unclaimed reservations past their `expires_at`, and the stale locks (no agent activity
+ * for `stale_lock_minutes`) the way `lock release --stale` does (copied, not imported from cmd/lock.mjs): the lock goes,
+ * an IN_PROGRESS task goes back to READY. Returns the released ids (task ids and reservation ids).
+ */
+function sweepStale(root, config) {
+  const released = sweepExpiredReservations(root);
+  const stale = annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config }).filter((l) => l.stale);
+  for (const l of stale) {
+    if (!removeLock(root, l.task_id, { action: 'stale' })) continue;
+    released.push(l.task_id);
+    if (taskState(loadState(root), l.task_id) === 'IN_PROGRESS') {
+      setTaskState(root, l.task_id, 'READY', { actor: 'orchestrator', reason: `stale lock released after ${l.idle_minutes} minutes without activity` });
+    }
+  }
+  return released;
+}
+
+/**
+ * Settle the workflow once a dispatch has nothing to run and blocked work waits (lib/recovery.mjs
+ * settleWorkflowAfterBlock). Loaded lazily, so this command still loads while that export is not there. Returns { state } or null.
+ */
+async function settleAfterBlock(root) {
+  const mod = await import('../lib/recovery.mjs');
+  return typeof mod.settleWorkflowAfterBlock === 'function' ? mod.settleWorkflowAfterBlock(root) : null;
+}
+
 export async function run({ root, args, flags, out }) {
   const [sub = 'ready'] = args;
   syncApprovalState(root);
   const { config } = loadConfig(root);
+  // `tasks dispatch` frees what dead agents left behind first, so the scheduler below sees the released work.
+  const released = sub === 'dispatch' ? sweepStale(root, config) : [];
+  const releasedText = released.length ? `Released stale locks and expired reservations: ${released.join(', ')}.\n\n` : '';
   const check = planCheck(root, config);
   const state = loadState(root);
   if (sub === 'waves') {
@@ -156,10 +186,11 @@ export async function run({ root, args, flags, out }) {
     // finish) and one `budget` decision is parked. Without autopilot or usage data it only warns.
     const budget = budgetGate(root, config);
     if (budget.refuse) {
-      out.print(`Nothing to dispatch: ${budget.reason}. ${budget.text}`, {
+      out.print(`${releasedText}Nothing to dispatch: ${budget.reason}. ${budget.text}`, {
         state: state.state, dispatches: [], errors: [], ready: [], free_slots: Math.max(0, config.max_parallel_agents - locks.locks.length),
         reason: budget.reason, budget: budget.status, item: budget.item ? { id: budget.item.id, status: budget.item.status } : null,
         scheduling: ['waves', 'speculative'].includes(config.scheduling) ? config.scheduling : 'rolling', critical_path: [], blocked_by_overlap: [], parked: [],
+        released_stale: released,
       });
       return 0;
     }
@@ -200,11 +231,16 @@ export async function run({ root, args, flags, out }) {
       ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.prompt}`).join('\n\n')
       : `Nothing to dispatch (ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${heldText(sel.held_by_model)}${parkedText(sel.parked)}.`;
     const budgetNote = budget.text ? `\n\n${budget.text}` : '';
-    out.print(`${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${budgetNote}`, {
+    // Nothing to run, no agent running, and open items wait on the developer: the workflow settles (blocked, or not).
+    let settled = null;
+    if (!dispatchable.length && locks.locks.length === 0 && openItems(root).length) settled = await settleAfterBlock(root);
+    out.print(`${releasedText}${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${budgetNote}`, {
       state: loadState(root).state, dispatches, errors, ready, free_slots: freeSlots,
       scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked,
       held_by_model: sel.held_by_model, spilled,
       ...(budget.status && budget.status.level !== 'off' ? { budget: budget.status } : {}),
+      released_stale: released,
+      ...(settled ? { workflow_settled: settled.state } : {}),
     });
     return errors.length && !dispatches.length ? 1 : 0;
   }

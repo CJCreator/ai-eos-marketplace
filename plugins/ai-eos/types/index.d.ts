@@ -127,7 +127,32 @@ export type InboxRow = {
   options: string[]
   recommended: string | null
   created_at: string | null
+  requirement_ids?: string[]  // 1.11: the requirements a question concerns
 }
+
+/** A one-time code that approves exactly the items it names (lib/bulkapprove.mjs). */
+export type BulkCode = {
+  code: string               // 4 characters, a digit and a letter
+  items: string[]            // D-NNN ids the code covers
+  issued_at: string
+  expires_at: string
+  used_at: string | null
+}
+
+/** Why a failing run is a failure (`real`, `concurrent`, `environment`, `flaky`) and the tests it named. */
+export type FailureSignature = {
+  runner: string
+  tests: string[]
+  files: string[]
+  excerpt: string[]
+  hash: string | null
+}
+
+/** Where a recovery item's failing tasks came from (lib/recovery.mjs attributeFailure). */
+export type RecoveryAttribution = { method: 'reported_since_pass' | 'all_users' }
+
+/** The covered work of an earlier partial attempt, shown in the next packet. */
+export type PreviousReport = { status: 'partial'; covered: string }
 
 /** Another worktree's workflow, as the band shows it (`auth 64%`). */
 export type FeatureRow = {

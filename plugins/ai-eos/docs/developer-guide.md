@@ -360,6 +360,38 @@ run about 14 minutes plus a repeated review. `aieos report timing` prints the ta
 Measure before and after with `aieos report timing`: the capacity block lists model use, spill-down and how long ready
 tasks waited (model cap vs file ownership); the concurrency table shows which stage ran serially.
 
+## Where the time goes and stuck approvals (1.11)
+
+`aieos report timing --waits` attributes the workflow's wall time to four buckets: **agents** (a lock held),
+**orchestrator** (tool activity with no lock), **waiting for you** (an open inbox item holding the only runnable work,
+a BLOCKED or AWAITING_APPROVAL state, or an expired verify clock) and **idle** (a gap of five minutes or more with
+nothing running and nothing waiting, which is an orchestrator stall). It also lists the five longest waits and what
+each one was waiting for. Run it after a long run before tuning anything.
+
+**Stuck approvals.** An approval (permission, question or recovery item) that has waited 30 minutes is announced once,
+with a one-time code (`/ai-eos:decide approve-all <CODE>`). The code names exactly those items and answers each with
+its recommended option; a plan, budget or unblock item is never part of a code. A code is spent once and expires
+after four hours. Without a code, `/ai-eos:decide approve-all` is the same as `/ai-eos:decide recommended`. The
+announcement needs a notification channel (`aieos notify detect --write`).
+
+**Answers free their tasks.** Answering a parked item moves the BLOCKED tasks it held back to READY, and the answer
+says which. A refused or denied answer keeps its task blocked (a denied call must not become dispatchable again).
+
+**Recovery is per task.** A failing shared check blocks only the tasks that reported since its last PASS. The workflow
+stays in its current state while other work still runs: it moves to RECOVERING only from VERIFYING, because the state
+machine has no IN_PROGRESS to RECOVERING move. A partial report sends its task back to READY with the covered work in
+its next packet.
+
+**Known failures.** `aieos check baseline <CHK>` records the failures a check already had. The check then passes while
+only those failures remain, and a new failure fails it with `new_failures`. Secret-scan findings accepted with
+`aieos scan secrets --baseline` are suppressed the same way; a new finding still fails the scan.
+
+**Run state.** `aieos state run --stage <s> --step <t>` records where the orchestrator is in `engineering/.ai-eos/run.json`.
+After a compaction or resume the session is told the command, stage and step it was in, and reloads that stage's skill.
+
+**Sessions.** `aieos resume --apply` orphans only stale locks and locks whose session process has died. A live lock from
+another session is kept; `--apply --force` overrides that.
+
 ## Impact-based checks (1.7)
 
 A change to one module should not re-run every suite. Two optional fields on a catalog entry (config `checks[]` and

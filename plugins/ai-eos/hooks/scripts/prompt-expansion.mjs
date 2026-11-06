@@ -8,6 +8,8 @@
 //   /ai-eos:decide recommended [permission] [question] [recovery]   answer every OPEN item of those kinds (default all
 //        three) with its `recommended` option; plan, budget, unblock and items without a recommendation are skipped
 //        and listed with the exact line to type.
+//   /ai-eos:decide approve-all [CODE]      with the one-time code of a stuck-approvals notification, answer exactly its
+//        items with their recommended option (lib/bulkapprove.mjs); without a code, the same as `recommended`.
 //   /ai-eos:setup --approve-envelope        record an approval INTENT (autopilot-intent.json); the next
 //        `aieos autopilot propose` approves the envelope itself when it is safe (see maybeApproveByIntent).
 //   /ai-eos:decide approve autopilot|plan|release       record the approval (hash-bound)
@@ -25,6 +27,7 @@ import { findCodeElsewhere } from '../../scripts/lib/features.mjs';
 import { answerItem, checkReplyCode, describeSimilar, getItem, INBOX_KINDS, ITEM_ID, openItems, SIMILAR_OPTION } from '../../scripts/lib/inbox.mjs';
 import { nowIso } from '../../scripts/lib/io.mjs';
 import { looksLikeCode } from '../../scripts/lib/notify.mjs';
+import { takeBulkCode } from '../../scripts/lib/bulkapprove.mjs';
 import { budgetLimit } from '../../scripts/lib/budget.mjs';
 import { loadConfig } from '../../scripts/lib/config.mjs';
 import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
@@ -199,7 +202,7 @@ function answerMany(root, tokens, who, sessionId) {
   return messages.join('\n');
 }
 
-const DECIDE_USAGE = '⚠️ Usage: /ai-eos:decide D-NNN <option> [code] [D-NNN <option> …] · recommended [permission] [question] [recovery] · approve autopilot|plan|release · accept F-NNN <reason> · reopen REC-NNN <reason> · unblock <STATE> <reason>';
+const DECIDE_USAGE = '⚠️ Usage: /ai-eos:decide D-NNN <option> [code] [D-NNN <option> …] · recommended [permission] [question] [recovery] · approve-all [CODE] · approve autopilot|plan|release · accept F-NNN <reason> · reopen REC-NNN <reason> · unblock <STATE> <reason>';
 
 const RECOMMENDED_KINDS = ['permission', 'question', 'recovery'];
 // Kinds that are never answered with a recommendation: they always need the developer's own choice.
@@ -212,12 +215,13 @@ function typeLine(it) {
 }
 
 /** `/ai-eos:decide recommended [kinds…]`: answer open items with their recommended option via the D-NNN path. */
-function answerRecommended(root, kindWords, who, sessionId) {
+function answerRecommended(root, kindWords, who, sessionId, { ids = null } = {}) {
   const kinds = kindWords.map((w) => w.toLowerCase());
   const bad = kinds.filter((k) => !INBOX_KINDS.includes(k));
   if (bad.length) return `⚠️ Usage: /ai-eos:decide recommended [${RECOMMENDED_KINDS.join('] [')}] (unknown kind: ${bad.join(', ')})`;
   const wanted = kinds.length ? kinds : RECOMMENDED_KINDS;
-  const open = openItems(root);
+  // `ids` (a bulk code) limits the answer to exactly those items; otherwise every open item is considered.
+  const open = ids ? ids.map((id) => getItem(root, id)).filter((it) => it && it.status === 'open') : openItems(root);
   if (!open.length) return 'AI-EOS: no open inbox items; nothing to answer.';
   const lines = [];
   for (const it of open) {
@@ -239,6 +243,21 @@ function answerRecommended(root, kindWords, who, sessionId) {
   return lines.join('\n');
 }
 
+/**
+ * `/ai-eos:decide approve-all [CODE]`. With the one-time code of a stuck-approvals notification, answers exactly the
+ * items that code was issued for, each with its recommended option (through the same path as `recommended`). Without a
+ * code it is `recommended`: every open permission, question and recovery item.
+ */
+function approveAll(root, rest, who, sessionId) {
+  const [first] = rest;
+  if (!first) return answerRecommended(root, [], who, sessionId);
+  if (!looksLikeCode(first)) return '⚠️ Usage: /ai-eos:decide approve-all [CODE] (the code of a stuck-approvals notification; without it, every open item with its recommendation)';
+  const taken = takeBulkCode(root, first);
+  if (!taken.ok) return `⚠️ approve-all refused: ${taken.reason}. Nothing was recorded.`;
+  const out = answerRecommended(root, [], who, sessionId, { ids: taken.items });
+  return out || `AI-EOS: nothing left to answer under ${String(first).toUpperCase()}; every item it named is already answered.`;
+}
+
 function decide(root, tokens, sessionId) {
   const [verbRaw, ...rest] = tokens;
   const verb = String(verbRaw || '').toLowerCase();
@@ -254,6 +273,7 @@ function decide(root, tokens, sessionId) {
     return msg;
   }
   if (verb === 'recommended') return answerRecommended(root, rest, who, sessionId);
+  if (verb === 'approve-all') return approveAll(root, rest, who, sessionId);
   if (verb === 'accept') return doAccept(root, rest[0], reason, who, '/ai-eos:decide');
   if (verb === 'reopen') return doReopen(root, rest[0], reason, who, '/ai-eos:decide');
   if (verb === 'unblock') return doUnblock(root, rest[0], reason, who, '/ai-eos:decide');

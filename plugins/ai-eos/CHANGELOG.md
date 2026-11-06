@@ -42,6 +42,10 @@ the engine (enforced), not only in skill text, unless the entry says otherwise.
   developer, idle gaps and dead agents, and lists the five longest waits.
 - **Envelope asks.** Interpreter scripts (node, python, sh) inside the actor's ownership run without a prompt.
   `aieos autopilot replan <TASK>` grants that task's plan edits without leaving RECOVERING.
+- **Approve stuck approvals in one step.** An approval (permission, question or recovery) that has waited 30 minutes
+  is announced once, with a one-time code. `/ai-eos:decide approve-all <CODE>` answers exactly those items with
+  their recommended option. A plan, budget or unblock item is never part of a code. Without a code,
+  `approve-all` is the same as `recommended`.
 - **Text.** Check runs in skills use a ten-minute Bash timeout; corrections acquire their lock first; setup
   reserves analysts with `lock reserve --ids`; analysts and QA never run the suite mid-run.
 

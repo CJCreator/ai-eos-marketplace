@@ -4,6 +4,7 @@
 // When it does not block and agents are still running, it records a `stall` event.
 import { buildCatalog, latestByCheck, listEvidence } from '../../scripts/lib/checks.mjs';
 import { actionableWork } from '../../scripts/lib/actionable.mjs';
+import { notifyStuck } from '../../scripts/lib/bulkapprove.mjs';
 import { appendEvent } from '../../scripts/lib/events.mjs';
 import { evaluateGate } from '../../scripts/lib/gate.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
@@ -55,6 +56,8 @@ runHook('stop', async (input) => {
     });
     return;
   }
+  // Approvals that have waited too long: one notification with a one-time code that approves them all (never blocks).
+  if (active) notifyStuck(root);
   if (active) {
     const running = loadLocks(root).locks;
     if (running.length) appendEvent(root, 'stall', { state: state.state, locks: running.map((l) => l.task_id) });

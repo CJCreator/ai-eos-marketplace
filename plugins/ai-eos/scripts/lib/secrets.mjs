@@ -1,8 +1,12 @@
 // Secret detection and redaction. Findings never include the full secret value.
+// A secrets baseline (engineering/.ai-eos/secrets-baseline.json) records the findings a project accepts as false
+// positives, by file, rule and line content; only findings outside it are reported as new.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { toPosix } from './paths.mjs';
+import { atomicWriteJson, nowIso, readJson, sha256Text } from './io.mjs';
+import { matchAny } from './glob.mjs';
+import { toPosix, workspace } from './paths.mjs';
 
 export const SECRET_RULES = [
   { id: 'private-key', severity: 'high', re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g },
@@ -41,6 +45,11 @@ export function redact(text) {
   return out;
 }
 
+/** SHA-256 of a line's content, trimmed: the baseline identifies a finding by it, not by its line number. */
+export function lineHash(line) {
+  return sha256Text(String(line).trim());
+}
+
 export function findSecrets(text) {
   const findings = [];
   const lines = String(text).split(/\r?\n/);
@@ -50,7 +59,7 @@ export function findSecrets(text) {
       let m;
       while ((m = rule.re.exec(line))) {
         if (!PLACEHOLDER.test(m[0])) {
-          findings.push({ rule: rule.id, severity: rule.severity, line: i + 1, preview: preview(m[1] || m[0]) });
+          findings.push({ rule: rule.id, severity: rule.severity, line: i + 1, preview: preview(m[1] || m[0]), hash: lineHash(line) });
         }
         if (!rule.re.global) break;
       }
@@ -63,6 +72,8 @@ const SKIP_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt', 'vendor', 'target',
   '__pycache__', '.venv', 'venv', '.tox', '.mypy_cache', '.pytest_cache', '.gradle', 'bin', 'obj', '.dart_tool',
 ]);
+// Never scanned: test fixtures hold planted secrets on purpose, and the engineering folder holds AI-EOS's own records.
+const ALWAYS_SKIPPED = ['tests/fixtures', 'engineering'];
 const MAX_BYTES = 1024 * 1024;
 
 function isBinary(buf) {
@@ -71,7 +82,15 @@ function isBinary(buf) {
   return false;
 }
 
-export function scanTree(root, { exclude = ['engineering/.ai-eos/evidence/logs'] } = {}) {
+/**
+ * Scan the project's text files for secret-shaped values. Skips tests/fixtures and engineering (always), the `exclude`
+ * paths and `config.guards.exempt_paths` (pass the loaded config in). Returns { scanned, findings }.
+ */
+export function scanTree(root, { exclude = ['engineering/.ai-eos/evidence/logs'], config = null } = {}) {
+  const exempt = config?.guards?.exempt_paths || [];
+  const skipped = (rel) => exclude.some((x) => rel === x || rel.startsWith(x + '/'))
+    || ALWAYS_SKIPPED.some((x) => rel === x || rel.startsWith(x + '/'))
+    || (exempt.length > 0 && matchAny(rel, exempt, { anchored: true }));
   const findings = [];
   let scanned = 0;
   const walk = (dir) => {
@@ -84,7 +103,7 @@ export function scanTree(root, { exclude = ['engineering/.ai-eos/evidence/logs']
     for (const e of entries) {
       const full = path.join(dir, e.name);
       const rel = toPosix(path.relative(root, full));
-      if (exclude.some((x) => rel === x || rel.startsWith(x + '/'))) continue;
+      if (skipped(rel)) continue;
       if (e.isDirectory()) {
         if (!SKIP_DIRS.has(e.name)) walk(full);
         continue;
@@ -109,6 +128,7 @@ export function scanTree(root, { exclude = ['engineering/.ai-eos/evidence/logs']
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', timeout: 10000 });
   if (tracked.status === 0) {
     for (const f of tracked.stdout.split('\0').filter(Boolean)) {
+      if (skipped(f)) continue;
       const base = f.split('/').pop();
       if (/^\.env(\..+)?$/.test(base) && !/\.(example|sample|template|dist)$/.test(base)) {
         findings.push({ file: f, rule: 'committed-env-file', severity: 'high', line: null, preview: 'tracked by git' });
@@ -116,4 +136,51 @@ export function scanTree(root, { exclude = ['engineering/.ai-eos/evidence/logs']
     }
   }
   return { scanned, findings };
+}
+
+/** Where the accepted-findings baseline lives: engineering/.ai-eos/secrets-baseline.json. */
+export function secretsBaselinePath(root) {
+  return `${workspace(root).dot}/secrets-baseline.json`;
+}
+
+/** The stored baseline ({ schema_version, recorded_at, findings: [{ file, rule, hash }] }), or null when there is none. */
+export function loadSecretsBaseline(root) {
+  const data = readJson(secretsBaselinePath(root), null);
+  return Array.isArray(data?.findings) ? data : null;
+}
+
+/**
+ * Record the current findings as accepted. Only file, rule and the line-content hash are stored, never the value.
+ * Returns the number of findings recorded.
+ */
+export function writeSecretsBaseline(root, findings) {
+  const entries = findings
+    .map((f) => ({ file: f.file, rule: f.rule, hash: f.hash }))
+    .sort((a, b) => `${a.file}\0${a.rule}\0${a.hash}`.localeCompare(`${b.file}\0${b.rule}\0${b.hash}`));
+  atomicWriteJson(secretsBaselinePath(root), { schema_version: 1, recorded_at: nowIso(), findings: entries });
+  return entries.length;
+}
+
+/**
+ * Split findings into { fresh, known }: a known finding matches a baseline entry with the same file, rule and line
+ * hash. Matching is by count, so a second copy of an accepted line is still reported.
+ */
+export function applySecretsBaseline(findings, baseline) {
+  const allowance = new Map();
+  for (const entry of baseline?.findings || []) {
+    const key = `${entry.file}\0${entry.rule}\0${entry.hash}`;
+    allowance.set(key, (allowance.get(key) || 0) + 1);
+  }
+  const fresh = [];
+  const known = [];
+  for (const f of findings) {
+    const key = `${f.file}\0${f.rule}\0${f.hash}`;
+    if ((allowance.get(key) || 0) > 0) {
+      allowance.set(key, allowance.get(key) - 1);
+      known.push(f);
+    } else {
+      fresh.push(f);
+    }
+  }
+  return { fresh, known };
 }

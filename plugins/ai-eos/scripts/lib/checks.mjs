@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadConfig } from './config.mjs';
 import { appendEvent } from './events.mjs';
+import { failureSignature } from './failsig.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
 import { loadLocks } from './locks.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, listFiles, nowIso, readJson, sha256File, withLock } from './io.mjs';
@@ -184,8 +185,28 @@ function reserveEvidenceId(root) {
   });
 }
 
+// Evidence fields added with failure signatures and baselines. The evidence schema does not list them yet, so they are
+// checked here by shape and left out of the schema validation.
+const SIGNATURE_FIELDS = ['failure_signature', 'baseline', 'known_failures', 'new_failures'];
+const isStringList = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string');
+
+function signatureErrors(record) {
+  const errors = [];
+  const sig = record.failure_signature;
+  if (sig !== undefined && (!sig || typeof sig !== 'object' || !isStringList(sig.tests) || !isStringList(sig.files)
+    || !(sig.hash === null || typeof sig.hash === 'string'))) {
+    errors.push('failure_signature must be { tests[], files[], hash }');
+  }
+  if (record.baseline !== undefined && typeof record.baseline !== 'boolean') errors.push('baseline must be a boolean');
+  if (record.known_failures !== undefined && !isStringList(record.known_failures)) errors.push('known_failures must be a string list');
+  if (record.new_failures !== undefined && !isStringList(record.new_failures)) errors.push('new_failures must be a string list');
+  return errors;
+}
+
 function writeEvidence(root, record) {
-  const errors = validateWith('evidence', record);
+  const core = { ...record };
+  for (const key of SIGNATURE_FIELDS) delete core[key];
+  const errors = [...validateWith('evidence', core), ...signatureErrors(record)];
   if (errors.length) throw new Error(`Refusing to write invalid evidence ${record.evidence_id}: ${errors.join('; ')}`);
   const ws = workspace(root);
   atomicWriteJson(`${ws.evidence}/${record.evidence_id}.json`, record);
@@ -267,7 +288,7 @@ function tail(text, lines = 40, chars = 4000) {
  * Execute a catalog check and record evidence. Never throws for command failures;
  * a failing command is a FAIL verdict. Returns the evidence record.
  */
-export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint, locks, files = null } = {}) {
+export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint, locks, files = null, ignoreBaseline = false } = {}) {
   const catalog = buildCatalog(root);
   const check = catalog.get(checkId);
   if (!check) throw new Error(`Unknown check ${checkId}. Define it in ai-eos.config.json "checks" or a task's "validation".`);
@@ -311,6 +332,20 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   else if (timedOut) verdict = 'FAIL';
   else verdict = exitCode === 0 ? 'PASS' : 'FAIL';
 
+  const combined = `${stdout}\n${stderr}`;
+  // The tests a failing run names. Every failing record carries it; a PASS carries an empty signature.
+  const signature = verdict === 'PASS' ? null : failureSignature(spawnFailed ? result.error.message : combined, { command });
+  // Known failures: a check with a baseline passes when every failing test it names is in the baseline and nothing else
+  // fails. A run that names no test cannot be attributed to the baseline, so it stays a FAIL.
+  const baseline = ignoreBaseline ? null : baselineOf(root, checkId);
+  let known = null;
+  let newFailures = null;
+  if (baseline && signature && verdict === 'FAIL' && !timedOut && signature.tests.length) {
+    known = signature.tests.filter((t) => baseline.failing_tests.includes(t));
+    newFailures = signature.tests.filter((t) => !baseline.failing_tests.includes(t));
+    if (!newFailures.length) verdict = 'PASS';
+  }
+
   const logPath = `${ws.logs}/${evidenceId}.log`;
   ensureDir(ws.logs);
   const header = [
@@ -333,7 +368,6 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   ].join('\n');
   atomicWrite(logPath, header);
 
-  const combined = `${stdout}\n${stderr}`;
   const record = {
     evidence_id: evidenceId,
     check_id: check.check_id,
@@ -358,7 +392,18 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     attempt,
     tree_fingerprint: testedFingerprint,
     concurrent_tasks: concurrency.tasks,
+    failure_signature: signature
+      ? { tests: signature.tests, files: signature.files, hash: signature.hash }
+      : { tests: [], files: [], hash: null },
   };
+  if (known) {
+    record.baseline = true;
+    record.known_failures = known;
+    record.new_failures = newFailures;
+    record.actual_result = verdict === 'PASS'
+      ? `known failures: ${known.length} (baseline ${baseline.evidence_id})`
+      : `${record.actual_result} · new failures: ${newFailures.length} (baseline ${baseline.evidence_id})`;
+  }
   if (pathsFingerprint) {
     record.paths = check.paths;
     record.paths_fingerprint = pathsFingerprint;
@@ -379,6 +424,15 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   renderChecks(root);
   checkEvent(root, record);
   return record;
+}
+
+/**
+ * The `baseline` recorded for a configured check ({ evidence_id, failing_tests[], recorded_at }), or null. An invalid
+ * config has no checks, so it has no baseline either.
+ */
+export function baselineOf(root, checkId) {
+  const entry = loadConfig(root).config.checks?.find((c) => c.check_id === checkId);
+  return entry?.baseline ?? null;
 }
 
 /** `verification` config: "rolling" (default) or "wave" (1.5.0: whole-tree evidence only). */

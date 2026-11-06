@@ -42,6 +42,12 @@ export function evaluateGate(root, { forRelease = false } = {}) {
     else if (e.verdict !== 'PASS') unmet.push(`${c.check_id} latest verdict is ${e.verdict} (${e.evidence_id})`);
     else if (!fresh(e)) unmet.push(`${c.check_id} PASS ${e.evidence_id} is stale: code changed after it ran; re-run it`);
   }
+  // Known failures (a baseline accepted them): a note, not an unmet item, as long as the check still PASSES.
+  const known = [...latest.values()].filter((e) => e.verdict === 'PASS' && e.baseline === true);
+  if (known.length) {
+    const count = known.reduce((n, e) => n + (e.known_failures?.length || 0), 0);
+    notes.push(`${count} known failure(s) accepted by baseline: ${known.map((e) => `${e.check_id} (${e.evidence_id})`).join(', ')}`);
+  }
   for (const category of config.mandatory_categories) {
     const satisfied = [...latest.values()].some(
       (e) => e.category === category && ((e.verdict === 'PASS' && fresh(e)) || e.verdict === 'NOT APPLICABLE'),

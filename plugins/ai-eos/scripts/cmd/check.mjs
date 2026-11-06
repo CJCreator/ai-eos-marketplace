@@ -9,7 +9,7 @@ import { loadRecovery } from '../lib/recovery.mjs';
 import { loadState } from '../lib/state.mjs';
 import { CATEGORIES } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
-import { updateJson } from '../lib/io.mjs';
+import { atomicWriteJson, nowIso, readJson, updateJson, withLock } from '../lib/io.mjs';
 import { workspace } from '../lib/paths.mjs';
 import { runCheckWithRecovery } from '../lib/recovery.mjs';
 import { validateWith } from '../lib/schema.mjs';
@@ -168,6 +168,49 @@ export async function run({ root, args, flags, out }) {
     }
   }
 
+  if (sub === 'baseline') {
+    // Known failures: run the check now (ignoring any baseline it already has), refuse a PASS, and record the tests
+    // the FAIL names as checks[].baseline in engineering/ai-eos.config.json.
+    if (!checkId) throw new UsageError('Usage: aieos check baseline <CHK-ID>');
+    if (!ID.test(checkId)) throw new UsageError('Check IDs look like CHK-UNIT or CHK-NODE-LINT');
+    const configPath = workspace(root).config;
+    const before = readJson(configPath, null);
+    if (before && validateWith('config', before).length) throw new RuleError('ai-eos.config.json is invalid: fix it before recording a baseline');
+    if (!before?.checks?.some((c) => c.check_id === checkId)) {
+      throw new RuleError(`${checkId} is not in engineering/ai-eos.config.json "checks": only a configured check takes a baseline`);
+    }
+    let e;
+    try {
+      e = runCheck(root, checkId, { ignoreBaseline: true });
+    } catch (err) {
+      throw new RuleError(err.message);
+    }
+    if (e.verdict === 'PASS') throw new RuleError(`${checkId} PASSES (${e.evidence_id}): there are no known failures to record`);
+    if (e.verdict !== 'FAIL') throw new RuleError(`${checkId} is ${e.verdict} (${e.evidence_id}): only a FAIL can be recorded as known failures`);
+    const failing = e.failure_signature?.tests || [];
+    if (!failing.length) {
+      throw new RuleError(`${checkId} FAIL (${e.evidence_id}) names no failing test in its output, so its failures cannot be recorded as known: fix the output or the check`);
+    }
+    const recordedAt = nowIso();
+    withLock(`${configPath}.lock`, () => {
+      const current = readJson(configPath, null);
+      const target = current.checks.find((c) => c.check_id === checkId);
+      if (!target) throw new RuleError(`${checkId} was removed from ai-eos.config.json while the check ran`);
+      target.baseline = { evidence_id: e.evidence_id, failing_tests: failing, recorded_at: recordedAt };
+      const errors = validateWith('config', current);
+      if (errors.length) throw new RuleError(`Refusing to write an invalid ai-eos.config.json: ${errors.join('; ')}`);
+      atomicWriteJson(configPath, current);
+    });
+    const shown = failing.slice(0, 20).map((t) => `  - ${t}`);
+    const more = failing.length > 20 ? [`  … and ${failing.length - 20} more`] : [];
+    out.print([
+      `Baseline recorded for ${checkId} from ${e.evidence_id}: ${failing.length} known failing test(s).`,
+      ...shown, ...more,
+      `Run \`aieos check run ${checkId}\` to see it PASS as known failures; a new failure still FAILS.`,
+    ].join('\n'), { ok: true, check_id: checkId, evidence: e, failing_tests: failing });
+    return 0;
+  }
+
   if (sub === 'add') {
     // Adding checks only makes gates stricter, so it needs no approval; editing or removing
     // checks requires changing ai-eos.config.json by hand (a P2 change that prompts the human).
@@ -196,7 +239,7 @@ export async function run({ root, args, flags, out }) {
     out.print(`Added ${entry.check_id} (${entry.category}${entry.mandatory ? ', mandatory' : ''}): ${entry.command}`, { ok: true, check: entry });
     return 0;
   }
-  throw new UsageError('Usage: aieos check list | affected [--task T | --files a,b | --since-pass] | run <CHK> [--if-stale | --files a,b] | record <CHK> --verdict <V> --reason <R> | add <CHK> --name --command --category [--mandatory]');
+  throw new UsageError('Usage: aieos check list | affected [--task T | --files a,b | --since-pass] | run <CHK> [--if-stale | --files a,b] | record <CHK> --verdict <V> --reason <R> | add <CHK> --name --command --category [--mandatory] | baseline <CHK>');
 }
 
 /**

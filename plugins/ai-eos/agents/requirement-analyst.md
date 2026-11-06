@@ -36,8 +36,11 @@ stop and report `blocked` with its error; never write under another ID.
    acceptance criteria in Given/When/Then form.
 4. Write each requirement with the exact heading format `## REQ-NNN — Title` and the field table, so that
    `aieos trace` can parse it. Put requirements under `## Requirements`.
-5. Record every ambiguity or gap that **materially** affects implementation in `## Open questions`, and
-   in your report's `questions` (at most 6, each answerable in one sentence, with your recommended default).
+5. Ask only questions whose answer changes a task. Record such an ambiguity or gap in `## Open questions`, with
+   `requirement_ids:` naming the requirements it affects, and in your report's `questions` (at most 6, each answerable
+   in one sentence, with your recommended default). Start each report question with the IDs it affects, for example
+   `"REQ-002: Should …"`, so the orchestrator can park it against those requirements. Anything that changes no task
+   becomes a recorded default, not a question.
 
 ## Fragment mode (given a source, an ID range and a fragment path)
 

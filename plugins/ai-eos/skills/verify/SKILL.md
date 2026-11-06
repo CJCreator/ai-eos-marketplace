@@ -54,7 +54,7 @@ is `BLOCKED` and parked in the inbox.
      - explicit CHK IDs: only those.
    - `AIEOS check affected --since-pass --json` shows what must re-run: `affected[]` (a check whose `paths` meet a
      file changed since its last PASS, or one without `paths`) and `unaffected[]` with the PASS each can reuse.
-   - Run them all in one call: `AIEOS check run-many <CHK>... --if-stale` (parallel). It re-runs the affected ones
+   - Run them all in one call: `AIEOS check run-many <CHK>... --if-stale` (parallel, Bash `timeout: 600000`). It re-runs the affected ones
      and reuses a PASS whose code is unchanged: the whole tree, or, for a check with `paths`, the files under those
      paths (path-fresh). A reused PASS counts like a new run. A scoped PASS (`check run --files`, taken to verify one
      task) is never reused here: the full command runs. Report results exactly as recorded.
@@ -67,7 +67,7 @@ is `BLOCKED` and parked in the inbox.
    while a task held a lock) is not a failure yet: re-run it once no lock is held.
    With `--no-recover`: still `AIEOS recovery open --check <CHK> --category <c>` for each FAIL (it must be recorded)
    but make no correction attempts.
-4. After any correction, re-run all mandatory checks (`check run-many … --if-stale` re-runs exactly the stale ones).
+4. After any correction, re-run all mandatory checks (`check run-many … --if-stale`, Bash `timeout: 600000`, re-runs exactly the stale ones).
 5. Collect the coverage review(s) started in step 2 (if any), including groups that were queued and launched later:
    their gaps come back as findings, one report per group. New tests require a planned task. Wait for all of them
    before the gate.

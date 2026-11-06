@@ -56,8 +56,8 @@ stop and report `blocked` with its error; never write under another ID.
 ## Allowed commands
 
 Read-only commands only: `git log/show/diff/status/blame/ls-files`, `ls`, `find` (no `-delete`/`-exec rm`),
-`wc`, `npm ls`, `pip list`, `node <aieos> claim <your TASK_ID>|detect|trace|state get`. You may run the project's existing test
-command once to observe the baseline, and you must report the real outcome. The AI-EOS hook blocks mutations and
+`wc`, `npm ls`, `pip list`, `node <aieos> claim <your TASK_ID>|detect|trace|state get`. Do not run the project's test suite: setup
+records the baseline. Name the test command and framework from the code instead. The AI-EOS hook blocks mutations and
 secret reads.
 
 ## Boundaries
@@ -92,7 +92,7 @@ End with ONE fenced `json` block:
   "files_created": [],
   "files_modified": ["engineering/repo-analysis.md"],
   "implementation_summary": "Node.js 18 ESM service with vanilla JS UI; REQ-001 MISSING, REQ-002 MISSING; DELETE /api/items is a 501 stub.",
-  "tests_executed": [{ "name": "baseline unit tests", "command": "npm test", "result": "passed", "output_excerpt": "tests 7, pass 7" }],
+  "tests_executed": [],
   "evidence": ["src/server/app.js:52 DELETE returns 501", "test/api.test.js covers GET/POST only"],
   "blockers": [],
   "risks": ["In-memory store loses data on restart"],

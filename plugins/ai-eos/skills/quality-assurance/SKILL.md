@@ -27,7 +27,7 @@ command, exit code, output log and hash.
 1. `aieos check list` → each check's latest verdict. `aieos check affected --since-pass --json` → which checks the
    changes since their last PASS reach (`affected[]`), and which can reuse it (`unaffected[]`, with the evidence).
 2. Run every mandatory check and every task check that is not freshly PASS, on a quiet tree (no locks), in one call:
-   `aieos check run-many <CHK>... --if-stale` (or `aieos check run <CHK>`). `--if-stale` re-runs a check unless its
+   `aieos check run-many <CHK>... --if-stale` (or `aieos check run <CHK>`), with Bash `timeout: 600000`. `--if-stale` re-runs a check unless its
    last full-command PASS is fresh: the whole tree unchanged, or, for a check that declares `paths`, nothing under
    those paths changed (path-fresh). A scoped PASS (`check run <CHK> --files …`, used to verify one task) is never
    reused here. The runner
@@ -41,7 +41,7 @@ command, exit code, output log and hash.
    blocks completion. See [references/check-catalog-by-stack.md](references/check-catalog-by-stack.md).
 4. Any FAIL → `failure-recovery` skill (independent failures of disjoint tasks are corrected in parallel). With `--no-recover`, still `aieos recovery open` each failure (so it is
    recorded) but make no correction attempts.
-5. After any code change, re-run **all** mandatory checks with `--if-stale`: it re-runs every check the change
+5. After any code change, re-run **all** mandatory checks with `--if-stale` (Bash `timeout: 600000`): it re-runs every check the change
    reaches and reuses only path-fresh PASSes. Evidence older than the code it covers is stale and the gate rejects it.
 6. `aieos gate --complete`. Only this sets `COMPLETED`. It accepts a full-command PASS that is fresh for the whole
    tree or path-fresh for a check with `paths`; it never accepts a scoped (`--files`) run. If it fails, report every

@@ -69,6 +69,7 @@ queued. A refused reservation (the ID is already reserved) means another agent h
      (above) and start as analysts finish. One shard → one repository analyst
      as before. **Refresh** mode (an earlier survey exists and this request touches a few modules): one repository
      analyst refreshes that survey (changed modules and files, plus the areas this request touches); no shards.
+     Skip the refresh analyst when the survey's `Analysed commit:` equals `git rev-parse HEAD`: nothing has changed since it was written.
    - **Sources.** Several requirement source files → one requirement analyst per source, each with a reserved REQ
      ID range above the highest existing ID (`REQ-100…199`, `REQ-200…299`, …). One source → one analyst.
    - **Architecture.** Unless `--requirements-only`: `AIEOS analyze needs --kind architecture --json` →
@@ -124,8 +125,8 @@ queued. A refused reservation (the ID is already reserved) means another agent h
    all of them with defaults and ask nothing. **Under a valid autopilot policy** (`AIEOS autopilot status`) never use
    AskUserQuestion: a question in one of `autopilot.questions.ask` (`security`, `data_loss`, `scope_conflict`)
    stays `open` in Open questions with a recommended answer and is parked with
-   `AIEOS inbox park --kind question --category <c> --summary "<question>" --options <a,b> --recommended <a>`
-   (an inbox item `D-NNN`; the envelope check keeps the plan parked until it is answered); every other question is
+   `AIEOS inbox park --kind question --category <c> --summary "<question>" --options <a,b> --recommended <a> --req <REQ-NNN,...>`
+   (an inbox item `D-NNN` that blocks only the tasks tracing to those requirements, until it is answered); every other question is
    recorded with its default. Record answers in `requirements.md` and update affected requirements.
    Set `Status | approved` only for requirements the developer confirmed; anything out of scope or unresolved becomes
    `deferred` with their agreement. **Never fill gaps with invented requirements.**

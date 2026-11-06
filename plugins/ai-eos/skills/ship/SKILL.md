@@ -36,16 +36,20 @@ Arguments: `$ARGUMENTS`
 
 ## 1. Execute (as the run procedure)
 
+On entering this section: `AIEOS state run --stage execute --step "1 Execute"`.
+
 Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and follow it:
 
 1. Loop: `AIEOS tasks dispatch --json` (add `--max N` for `--max-parallel`) locks every dispatchable task and returns
    `dispatches[]` with `subagent_type`, `description`, `model` and `packet`. Launch them all **in one message** (Agent
    tool, `model` unless `inherit`, prompt = the packet verbatim). If the Agent tool reports an error or abort for a
    task, `AIEOS lock release <TASK>` at once and re-dispatch it once.
-2. **Rolling, no wave barrier.** As **each** agent finishes: review its report and diff, verify it (a check with a
+2. **Rolling, no wave barrier, one settle per wake.** On each wake, however many agents finished: `AIEOS tasks settle
+   --json` once (it verifies the low-risk REPORTED tasks and calls `task done` for each whose checks pass). Handle
+   each `needs_attention` task as the run procedure does: read its report and diff, verify it (a check with a
    `scoped_command`: `AIEOS check run <CHK> --files <the task's test files>`; the others in one
-   `AIEOS check run-many <CHK IDs> --if-stale`), `AIEOS task done <TASK>`, then `AIEOS tasks dispatch --json`
-   again and launch the new dispatches in one message to refill the free slots. `FAIL (concurrent)` opens no
+   `AIEOS check run-many <CHK IDs> --if-stale`, Bash `timeout: 600000`), then `AIEOS task done <TASK>`. Then
+   `AIEOS tasks dispatch --json` again and launch the new dispatches in one message to refill the free slots. `FAIL (concurrent)` opens no
    recovery: re-run it after the listed tasks report. Real failures follow **failure-recovery**
    (`ai-eos:failure-recovery`). With `verification: "wave"` or `scheduling: "waves"` in the config, verify only when
    `AIEOS lock list` is empty (the 1.5.0 barrier).
@@ -77,6 +81,8 @@ Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and fo
    section 2: the final review and the mandatory checks start together.
 
 ## 2. Final review and checks: one clock, one foreground message
+
+On entering this section: `AIEOS state run --stage verify --step "2 Final review and checks"`.
 
 **The clock.** Everything from here to a passing gate runs inside one window, `verify_budget_minutes` (default 20; `0` =
 no deadline). Start it as integration finishes: `AIEOS review clock --start --json` (safe to repeat). It returns
@@ -117,8 +123,8 @@ they run in parallel and your turn continues only when all of them have returned
    positives with evidence. Inside the window:
    - correct every confirmed **blocker**; correct a confirmed **major** only while the phase is `fix` or earlier;
    - leave **minor** and **info** findings open as notes (they do not block the gate): list them in the completion report;
-   - correct inside a task's ownership by re-dispatching that task's agent with a **Correction** section (`model` from
-     `AIEOS task packet <TASK> --json`); corrections for different tasks, and any recovery corrections, go out in **one
+   - correct inside a task's ownership: before a correction re-dispatch, `AIEOS lock acquire <TASK>`, then re-dispatch
+     that task's agent with a **Correction** section (`model` from `AIEOS task packet <TASK> --json`); corrections for different tasks, and any recovery corrections, go out in **one
      foreground message** that returns when they have all finished.
    Then `task done` and `finding resolve … --evidence EV-NNNN`, and mark each slice's tasks with its own reviewer ID:
    `AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` and
@@ -129,8 +135,10 @@ they run in parallel and your turn continues only when all of them have returned
 
 ## 3. Verify: re-check and delta review together
 
+On entering this section: `AIEOS state run --stage verify --step "3 Verify"`.
+
 After the last correction, **one foreground message**: `AIEOS check run-many <every mandatory and task CHK>...
---if-stale` (re-runs exactly what the corrections made stale: a check with `paths` only when a correction touched them)
+--if-stale` (Bash `timeout: 600000`; re-runs exactly what the corrections made stale: a check with `paths` only when a correction touched them)
 **and** the delta review. A correction after the reviewers marked their tasks re-lists them in `review pending
 --stage final`: review only the corrections of **blocker and major** findings, one reviewer per kind (security only
 when the corrected finding was a security finding or the file is sensitive), time-boxed to `minutes.verify`. Failures →
@@ -181,7 +189,7 @@ A second overrun → `AIEOS task set <TASK> BLOCKED --reason …`, or a re-plan 
 
 1. Tasks and states with evidence IDs; review findings by severity and what was corrected; check verdicts.
 2. Gate result: **COMPLETED** only if `gate --complete` passed; otherwise **NOT COMPLETE** with every unmet item.
-3. `AIEOS report timing` (where the time went) and its **Concurrency per stage** table: wall time, agent-busy time,
+3. `AIEOS report timing --waits` (where the time went, and what it waited on) and its **Concurrency per stage** table: wall time, agent-busy time,
    average and peak agents running, orchestrator-only time. For every stage flagged `serial`, say why it ran serially
    (for example: one repository analyst on a large repo, a plan written without planners, a chain of dependent tasks,
    ownership overlaps, reviews waiting for checks) and how to widen it next time (shards, planner fan-out, narrower

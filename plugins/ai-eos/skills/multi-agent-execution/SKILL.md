@@ -35,7 +35,7 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
    whole packet (`packet`).
 4. Agents may run in the background; wait for completion notifications rather than polling. The SubagentStop hook
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
-5. **Once per wake**, however many agents finished: `aieos tasks settle --json`. It verifies the low-risk REPORTED tasks
+5. **Once per wake**, however many agents finished: `aieos tasks settle --json` (Bash `timeout: 600000`). It verifies the low-risk REPORTED tasks
    in one pass (one shared check run, then `task done` for each whose checks pass) and returns `settled`,
    `needs_attention` (with reasons) and `skipped`. Each `needs_attention` task gets the usual orchestrator
    procedure: read its report (`aieos task show <TASK>`), **inspect the actual diff** of its files, run its checks
@@ -62,7 +62,7 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
     `aieos lock release <TASK>`, re-dispatch once with a narrower packet; a second overrun → `BLOCKED` or a re-plan
     that splits the task. Still progressing → say so and keep it.
 11. Repeat until no tasks remain. Then `aieos integrate check`, `aieos state set INTEGRATING`, run every mandatory
-    check once on a quiet tree (no locks) with `aieos check run-many … --if-stale` (`aieos check affected
+    check once on a quiet tree (no locks) with `aieos check run-many … --if-stale` (Bash `timeout: 600000`) (`aieos check affected
     --since-pass` shows which ones the changes reach; the others reuse a path-fresh PASS; scoped runs are never
     reused), and `aieos state set VERIFYING`.
 
@@ -94,8 +94,8 @@ run step 5's checks only when `aieos lock list` is empty.
 - Agent stopped without a valid report (task still `IN_PROGRESS`, `report_invalid`): `aieos lock release <TASK>`,
   then `aieos lock acquire <TASK>` and re-dispatch once with the packet plus the error. A second failure →
   `aieos task set <TASK> BLOCKED --reason …` and escalate.
-- Report status `partial`: the task cannot be verified. Re-dispatch it once to finish (re-acquire the lock), or
-  re-plan the remainder.
+- Report status `partial`: the task cannot be verified. Re-dispatch it once to finish (re-acquire the lock). Its new
+  packet shows the previous attempt's covered work, so the agent does not redo it. Or re-plan the remainder.
 - Report status `failed` (task `FAILED`): read its blockers and output. Re-dispatch at most once with that context;
   otherwise mark it `BLOCKED` and escalate. There is no check failure to recover yet.
 - Claim refused or ownership denial: the plan's ownership is wrong. Re-plan instead of widening edits ad hoc.

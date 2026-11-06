@@ -21,8 +21,8 @@ Arguments: `$ARGUMENTS`
 2. If the plan approval is required and not valid, stop and tell the developer to review `engineering/plan.md` and
    type `/ai-eos:decide approve plan` (or answer the parked plan's `D-NNN` in `AIEOS inbox`). Do not edit source files meanwhile (the hook blocks it anyway).
 3. If the workflow is `BLOCKED`, stop and report the blocking items. Only the developer can unblock.
-4. Baseline failures recorded during planning have open recovery items. Do not re-run those checks until the
-   planned fix task has reported.
+4. Known baseline failures (recorded at setup with `AIEOS check baseline <CHK>`) are not recovery items and have no
+   fix task. Do not re-run those checks to make them pass.
 
 ## Execute
 
@@ -45,7 +45,7 @@ protocol exactly:
    re-dispatch once.
 4. **Rolling loop, no wave barrier, one settle per wake.** Wait for completion notifications. On each wake, however
    many agents finished:
-   1. `AIEOS tasks settle --json` once. For every REPORTED task with a valid report it checks risk: complexity ≤ M, not
+   1. `AIEOS tasks settle --json` once (Bash `timeout: 600000`). For every REPORTED task with a valid report it checks risk: complexity ≤ M, not
       P2, not `critical` priority, no open recovery item, every recorded change inside `files_owned`, no open blocker
       finding, and (M tasks) not dispatched on a spilled-down model. It runs the eligible tasks' checks once together
       (`check run-many --if-stale`, scoped runs where a check has a `scoped_command`) and calls `task done` for each
@@ -55,9 +55,9 @@ protocol exactly:
       ownership, blocker, spilled) means read the report and the diff, then verify the task the cheapest valid way and
       `AIEOS task done <TASK>`:
       - the check has a `scoped_command` (`AIEOS check list --json`): `AIEOS check run <CHK> --files <the task's test
-        files>` runs only those files. `task done` accepts it when the files cover every changed file of the task that
+        files>` (Bash `timeout: 600000`) runs only those files. `task done` accepts it when the files cover every changed file of the task that
         falls under the check's `paths`; otherwise it names the missing files: add them and re-run.
-      - no `scoped_command`: `AIEOS check run-many <its CHKs> --if-stale` (one call for all of them).
+      - no `scoped_command`: `AIEOS check run-many <its CHKs> --if-stale` (one call for all of them, Bash `timeout: 600000`).
       Other agents may still be running: the evidence records them and `task done` accepts a PASS whose tree is
       unchanged outside their ownership.
    3. Check failures that settle returns are yours to recover; settle opens nothing. `FAIL (concurrent)`: the run
@@ -109,7 +109,7 @@ takes only VERIFIED tasks and refuses the whole call if one is not.
 2. `AIEOS state set INTEGRATING --reason "all tasks reported"`.
 3. On a quiet tree (`AIEOS lock list` empty), run every mandatory check once in one call to catch cross-task
    regressions: `AIEOS check affected --since-pass --json` shows which checks the changes reach, then
-   `AIEOS check run-many <every mandatory CHK>... --if-stale` re-runs those and reuses the others' PASS. It reuses a
+   `AIEOS check run-many <every mandatory CHK>... --if-stale` (Bash `timeout: 600000`) re-runs those and reuses the others' PASS. It reuses a
    full-command PASS only when its code is unchanged: the whole tree, or the files under the check's `paths`
    (path-fresh). A PASS taken while other tasks ran, and a scoped run (`--files`), are never reused: the full
    command runs.

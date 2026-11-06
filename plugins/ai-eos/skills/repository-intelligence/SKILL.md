@@ -28,8 +28,8 @@ right code and never duplicate or break what exists.
 4. **APIs.** Enumerate routes/handlers/operations with method, path, handler location, auth requirement.
 5. **Data.** Databases, ORMs, schemas/models, migrations, caches, file storage. Who owns which data.
 6. **Authn/authz.** Where identity is established, where permissions are enforced, gaps.
-7. **Tests.** Frameworks, locations, commands, approximate counts. Run the existing test command once if
-   allowed and record the real result (baseline).
+7. **Tests.** Frameworks, locations, commands, approximate counts. Do not run the test suite: setup records
+   the baseline. Name the test command and framework from the code.
 8. **Configuration and CI/CD.** Config files and environment variable **names**; pipelines and deploy targets.
 9. **Requirement status.** For each requirement, search (symbols, routes, UI text, tests), read the logic and
    classify per [references/status-classification.md](references/status-classification.md).

@@ -83,11 +83,11 @@ and the number of dispatches, not the number of requirements: merge trivial work
    apply (e.g. typecheck for plain JavaScript), and never register placeholder commands such as `echo` or `true`.
    Note the category in plan.md's Test strategy; it is recorded as NOT APPLICABLE at verification.
    Post-deployment smoke checks are added **without** `--mandatory` (they cannot pass before deployment).
-8. **Baseline.** One call: `aieos check run-many <every registered CHK> --if-stale`. Setup already ran the baselines,
+8. **Baseline.** One call: `aieos check run-many <every registered CHK> --if-stale` (Bash `timeout: 600000`). Setup already ran the baselines,
    so a check whose paths are unchanged reuses its PASS and only a check you just registered (or one whose files
-   changed) runs; never re-run everything with plain `check run`. For a pre-existing failure: plan a fix task,
-   record it in `risks.md`, and `aieos recovery open --check <ID> --category <c> --note "baseline failure; fix planned
-   in <TASK>"`. Do not re-run that check until the fix task reports (leave it out of later `run-many` calls).
+   changed) runs; never re-run everything with plain `check run`. A pre-existing failure that setup recorded
+   (`aieos check baseline <ID>`) is a known failure: plan no fix task for it and open no recovery item; note it in
+   `risks.md`. Leave it out of later `run-many` calls and do not re-run it to make it pass.
 9. **Releases.** If the work will be released, include a `release-engineer` task (`REL-NNN`) owning version files and
    `CHANGELOG.md` (P2 for manifests), so the bump is verified with everything else.
 10. **P2 work.** Mark tasks touching migrations, dependencies, auth/security or CI with `"permission_level": "P2"`.

@@ -35,19 +35,24 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
    whole packet (`packet`).
 4. Agents may run in the background; wait for completion notifications rather than polling. The SubagentStop hook
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
-5. **Once per wake**, however many agents finished: `aieos tasks settle --json` (Bash `timeout: 600000`). It verifies the low-risk REPORTED tasks
-   in one pass (one shared check run, then `task done` for each whose checks pass) and returns `settled`,
-   `needs_attention` (with reasons) and `skipped`. Each `needs_attention` task gets the usual orchestrator
+5. **Once per wake**, however many agents finished: `aieos tasks settle --json`. It returns at once. The low-risk REPORTED
+   tasks (complexity up to `settle.max_complexity`; from `settle.agent_tests_from` a passing agent test run is also
+   required) are verified by a background batch (one shared check run, then `task done` for each whose checks pass). When a
+   batch runs and no agent does, `aieos tasks settle --wait --json` in a background Bash call. The result lists `settled`,
+   `needs_attention` (with reasons and an `attribution`) and `skipped`. P2 and `critical` tasks come back
+   `review_required` and get a code-review slice before the gate. Each `needs_attention` task gets the usual orchestrator
    procedure: read its report (`aieos task show <TASK>`), **inspect the actual diff** of its files, run its checks
    (see the protocol), then `aieos task done <TASK>`; check failures go to recovery. A task is verified only by
-   `task done` (settle calls the same core); an agent's "completed" is a claim, not proof. A PASS taken while other
-   tasks ran is accepted when nothing outside their ownership changed since.
+   `task done` (settle calls the same core); an agent's "completed" is a claim, not proof. A PASS counts only when it
+   started after the task's last write (a PASS that began before it is stale).
 6. Refill: `aieos tasks dispatch --json` again and launch the new dispatches in one message.
-7. `FAIL (concurrent)`: the check ran while running tasks that own files under its `paths` (any running task when it
-   has none) were editing. No recovery item, no attempt. Re-run it after they report. Any other FAIL: follow the
-   `failure-recovery` skill. Blocked agents: read their blockers; resolve them with the developer or re-plan (a plan
+7. Check failures by attribution: `real` → the `failure-recovery` skill. `concurrent`: the check ran while running tasks
+   that own files under its `paths` (any running task when it has none) were editing. No recovery item, no attempt;
+   re-run it after the `attributed_tasks` report. `environment`: an inbox item for the developer (`aieos inbox`). `flaky`:
+   one retry; a repeat FAIL is `real`. Blocked agents: read their blockers; resolve them with the developer or re-plan (a plan
    change requires re-approval).
-8. When `aieos review pending --json` reports `due` (8 or more VERIFIED tasks pending review) or slots would
+8. When `aieos review pending --json` reports `due` (8 or more VERIFIED tasks pending review, or at once when a P2,
+   `critical` or `review_required` task is pending) or slots would
    otherwise sit idle: reserve each reviewer's ID (`aieos lock reserve --ids REVIEW-NNN,SEC-NNN --agent code-reviewer`
    for code, the same for `security-engineer`; reviewers count against the per-model caps), launch only the admitted
    IDs on the `model` returned (re-reserve the queued ones after a SubagentStop), in one message, each prompt starting with

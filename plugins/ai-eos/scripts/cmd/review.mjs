@@ -1,8 +1,9 @@
-import { loadConfig } from '../lib/config.mjs';
+import { loadConfig, reviewRequired } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
 import { openItem } from '../lib/inbox.mjs';
 import { describeSlices, markReviewed, pendingScope, REVIEW_KINDS, reviewMinPending, reviewStatus, securityReviewNeeded, sliceScope } from '../lib/review.mjs';
+import { loadPlan } from '../lib/plan.mjs';
 import { loadState } from '../lib/state.mjs';
 import { clockStatus, loadClock, parkClock, startClock, verifyBudgetMinutes } from '../lib/verifyclock.mjs';
 
@@ -47,6 +48,15 @@ function clockCommand({ root, flags, out }) {
 }
 export const SKIP_REASON = 'skipped-low-risk';
 
+/** Pending code-review tasks that carry the review-required flag (P2, critical or review_required): the review is due for them at once. */
+function reviewRequiredPending(root, config, pending) {
+  if (!pending.length) return [];
+  const { plan } = loadPlan(root);
+  const state = loadState(root);
+  const required = new Set((plan?.tasks || []).filter((t) => reviewRequired(t, config, state.tasks?.[t.task_id])).map((t) => t.task_id));
+  return pending.filter((p) => required.has(p.task_id)).map((p) => p.task_id);
+}
+
 function kindOf(flags) {
   if (flags.kind === undefined) return 'code';
   const kind = typeof flags.kind === 'string' ? flags.kind.toLowerCase() : '';
@@ -80,12 +90,15 @@ export async function run({ root, args, flags, out }) {
     const s = reviewStatus(root, { kind, final });
     const minPending = reviewMinPending(config);
     const empty = s.pending.length === 0 && s.unowned.length === 0;
+    const flagged = kind === 'code' ? reviewRequiredPending(root, config, s.pending) : [];
     const data = {
       kind, stage, pending: s.pending, unowned: s.unowned,
-      min_pending: minPending, due: s.pending.length >= minPending,
+      min_pending: minPending, due: flagged.length > 0 || s.pending.length >= minPending,
+      review_required: flagged,
       needed: !empty, reason: empty ? 'nothing to review' : null,
     };
     const lines = [];
+    if (flagged.length) lines.push(`Review required (P2, critical or review_required): ${flagged.join(', ')}`);
     for (const p of s.pending) lines.push(`${p.task_id} ${p.agent} (${p.reason}): ${p.files.join(', ') || 'no files'}`);
     if (s.unowned.length) lines.push(`Unowned changes: ${s.unowned.join(', ')}`);
     if (!s.git) lines.push('(not a git repository: only report files are considered)');

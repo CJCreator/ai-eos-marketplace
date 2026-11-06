@@ -44,18 +44,16 @@ Load the **multi-agent-execution** skill (`ai-eos:multi-agent-execution`) and fo
    `dispatches[]` with `subagent_type`, `description`, `model` and `packet`. Launch them all **in one message** (Agent
    tool, `model` unless `inherit`, prompt = the packet verbatim). If the Agent tool reports an error or abort for a
    task, `AIEOS lock release <TASK>` at once and re-dispatch it once.
-2. **Rolling, no wave barrier, one settle per wake.** On each wake, however many agents finished: `AIEOS tasks settle
-   --json` once (it verifies the low-risk REPORTED tasks and calls `task done` for each whose checks pass). Handle
-   each `needs_attention` task as the run procedure does: read its report and diff, verify it (a check with a
-   `scoped_command`: `AIEOS check run <CHK> --files <the task's test files>`; the others in one
-   `AIEOS check run-many <CHK IDs> --if-stale`, Bash `timeout: 600000`), then `AIEOS task done <TASK>`. Then
-   `AIEOS tasks dispatch --json` again and launch the new dispatches in one message to refill the free slots. `FAIL (concurrent)` opens no
+2. **Rolling, no wave barrier.** As **each** agent finishes: review its report and diff, verify it (a check with a
+   `scoped_command` and `test_glob` or `coverage_map`: `AIEOS check run <CHK> --for-task <TASK>`; the others in one
+   `AIEOS check run-many <CHK IDs> --if-stale`), `AIEOS task done <TASK>`, then `AIEOS tasks dispatch --json`
+   again and launch the new dispatches in one message to refill the free slots. `FAIL (concurrent)` opens no
    recovery: re-run it after the listed tasks report. Real failures follow **failure-recovery**
    (`ai-eos:failure-recovery`). With `verification: "wave"` or `scheduling: "waves"` in the config, verify only when
    `AIEOS lock list` is empty (the 1.5.0 barrier).
    **Incremental review**, unless `--no-review`. Not on a fixed task count: look at `AIEOS review pending --kind code
    --json` as tasks become VERIFIED and review when `due` is true (`min_pending` or more tasks are pending review,
-   default 8, config `review.min_pending`) or when agent slots would otherwise sit idle (nothing is dispatchable,
+   default 8, config `review.min_pending`; at once when a P2, `critical` or `review_required` task is pending) or when agent slots would otherwise sit idle (nothing is dispatchable,
    slots are free, and VERIFIED tasks are still unreviewed). Then:
    1. **Slice the pending scope.** `AIEOS review pending --kind code --slices N --json` and the same with `--kind
       security`. N = reviewers to run in parallel: 1 up to about 150 changed lines (`scope.lines`; the

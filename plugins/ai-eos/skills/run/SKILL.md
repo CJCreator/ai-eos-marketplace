@@ -45,27 +45,37 @@ protocol exactly:
    re-dispatch once.
 4. **Rolling loop, no wave barrier, one settle per wake.** Wait for completion notifications. On each wake, however
    many agents finished:
-   1. `AIEOS tasks settle --json` once (Bash `timeout: 600000`). For every REPORTED task with a valid report it checks risk: complexity ≤ M, not
-      P2, not `critical` priority, no open recovery item, every recorded change inside `files_owned`, no open blocker
-      finding, and (M tasks) not dispatched on a spilled-down model. It runs the eligible tasks' checks once together
-      (`check run-many --if-stale`, scoped runs where a check has a `scoped_command`) and calls `task done` for each
-      task whose checks all PASS. Result: `settled[]`, `needs_attention[]` (`task_id`, `reasons`, `failed_checks`) and
-      `skipped[]` (waiting for a dependency; the next settle takes them). `--dry-run` shows the decision only.
-   2. Handle each `needs_attention` entry with the usual procedure: a risk-tier reason (P2, critical, L/XL, outside
-      ownership, blocker, spilled) means read the report and the diff, then verify the task the cheapest valid way and
-      `AIEOS task done <TASK>`:
-      - the check has a `scoped_command` (`AIEOS check list --json`): `AIEOS check run <CHK> --files <the task's test
-        files>` (Bash `timeout: 600000`) runs only those files. `task done` accepts it when the files cover every changed file of the task that
-        falls under the check's `paths`; otherwise it names the missing files: add them and re-run.
-      - no `scoped_command`: `AIEOS check run-many <its CHKs> --if-stale` (one call for all of them, Bash `timeout: 600000`).
+   1. `AIEOS tasks settle --json` once. It returns at once. The eligible REPORTED tasks (complexity up to
+      `settle.max_complexity`, default L; not P2, not `critical` priority, no open recovery item, every recorded change inside
+      `files_owned`, no open blocker finding; from `settle.agent_tests_from`, default L, a passing agent test run is also
+      required) are verified by a background batch: each runs its checks once together (`check run-many --if-stale`) and
+      `task done` is called for each task whose checks all PASS. P2 and `critical` tasks come back `review_required` and get a
+      code-review slice before the gate (step 5). Result: `batch` (its SB-N id), `needs_attention[]` (`task_id`, `reasons`,
+      `failed_checks`, `attribution`) and `skipped[]` (waiting for a dependency; the next settle takes them). `--dry-run`
+      shows the decision only. With `settle.async: false` the batch runs in the foreground and the result is final.
+      When a batch is running and no agent is still running, run `AIEOS tasks settle --wait --json` in a background Bash
+      call and continue dispatching when it returns; do not block the session on it.
+   2. Handle each `needs_attention` entry by its `attribution` (the reason is in `attribution_reason`):
+      - `real`: a task that really fails. Use the **failure-recovery** skill.
+      - `concurrent`: the run overlapped running tasks that own files under the check's `paths` (any running task when it
+        declares none), so it may reflect their half-finished work. Opens no recovery item and counts no attempt. Re-run
+        that check with `AIEOS check run-many <CHK> --if-stale` after the `attributed_tasks` report; a repeat past
+        `settle.concurrent_fail_limit` is treated as `real`.
+      - `environment`: the failure is outside the code (a missing tool, a network or service fault). Open an inbox item
+        (`AIEOS inbox`) for the developer; do not change the code for it.
+      - `flaky`: run the check once more (`AIEOS check run <CHK>`); a PASS on the retry clears the item (`flaky_retry`
+        records it), a second FAIL is `real`.
+      For a task with a risk-tier reason (P2, critical, L/XL, outside ownership, blocker, spilled) read the report and the
+      diff first. Then verify the cheapest valid way and `AIEOS task done <TASK>`:
+      - the check has a `scoped_command` and `test_glob` or `coverage_map` (`AIEOS check list --json`):
+        `AIEOS check run <CHK> --for-task <TASK>` runs only the tests that cover the task's changed files. Use it in place of
+        hand-picked files. `task done` accepts it when those tests cover every changed file of the task that falls under the
+        check's `paths`; otherwise it names the missing files: add them and re-run.
+      - no `scoped_command`: `AIEOS check run-many <its CHKs> --if-stale` (one call for all of them).
       Other agents may still be running: the evidence records them and `task done` accepts a PASS whose tree is
       unchanged outside their ownership.
-   3. Check failures that settle returns are yours to recover; settle opens nothing. `FAIL (concurrent)`: the run
-      overlapped running tasks that own files under the check's `paths` (any running task when it declares none) and may
-      reflect their half-finished work. No recovery item is opened and no attempt is counted. Re-run that check after
-      the listed tasks report; only a FAIL without that overlap goes to **failure-recovery**. A check whose command the
-      guard would ask about is left to you: run it yourself so the prompt happens. Blocked agents: resolve their
-      blockers with the developer or re-plan.
+   3. Check failures that settle returns are yours to recover; settle opens nothing. Only an attribution of `real` enters
+      the **failure-recovery** skill.
    4. `AIEOS tasks dispatch --json` again and launch the new dispatches in one message to refill the free slots.
    Real failures follow the **failure-recovery** skill.
    - **Parked.** Under a valid autopilot policy a guard ask outside the envelope is denied with "parked as D-NNN"
@@ -74,7 +84,7 @@ protocol exactly:
      dispatching: `tasks dispatch` skips tasks blocked by open items. An answered item releases the task; it
      becomes dispatchable again.
 5. **Incremental review.** When `AIEOS review pending --json` reports `due` (8 or more VERIFIED tasks pending review,
-   `review.min_pending`) or agent slots would otherwise sit idle, dispatch the background reviewers (see below).
+   `review.min_pending`; or at once when a P2, `critical` or `review_required` task is pending, `review_required[]`) or agent slots would otherwise sit idle, dispatch the background reviewers (see below).
    Reviewers count against the per-model caps and the overall ceiling like any agent: reserve them with
    `AIEOS lock reserve --ids … --agent …`, launch only the admitted IDs on the `model` it returns, and reserve the
    queued ones again after a SubagentStop. Keep dispatching tasks while they run.

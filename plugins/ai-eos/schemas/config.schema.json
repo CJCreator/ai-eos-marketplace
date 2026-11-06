@@ -117,7 +117,20 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "min_pending": { "description": "An incremental review is due once this many verified tasks are pending review, or when agent slots would otherwise sit idle. Default 8.", "type": "integer", "minimum": 1 }
+        "min_pending": { "description": "An incremental review is due once this many verified tasks are pending review, or when agent slots would otherwise sit idle. Default 8.", "type": "integer", "minimum": 1 },
+        "required_for": { "description": "Tasks whose permission level, priority or complexity is listed (or that carry review_required) need a code-review record before the gate passes. Default [\"P2\", \"critical\"].", "$ref": "#/$defs/stringList" }
+      }
+    },
+    "settle": {
+      "description": "Batch verification of low-risk reported tasks (`aieos tasks settle`).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "async": { "description": "true (default): an eligible settle runs as a background batch that `tasks settle --wait` can wait for.", "type": "boolean" },
+        "debounce_s": { "description": "Seconds to wait after the last report before a background batch starts. Default 20.", "type": "integer", "minimum": 0, "maximum": 600 },
+        "max_complexity": { "description": "Largest task complexity settled without an agent review. Default L.", "enum": ["XS", "S", "M", "L", "XL"] },
+        "agent_tests_from": { "description": "From this complexity up, a passing agent test run is required to settle. Default L.", "enum": ["XS", "S", "M", "L", "XL"] },
+        "concurrent_fail_limit": { "description": "FAILs taken while other tasks run that park a verification as concurrent. Default 3.", "type": "integer", "minimum": 1, "maximum": 10 }
       }
     },
     "overdue_factor": {
@@ -312,6 +325,14 @@
         "paths": {
           "description": "Ownership-style (root-anchored) globs of the code this check covers. Its PASS stays fresh while files under them are unchanged (impact.enabled), and `check affected` lists it only when a changed file matches.",
           "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "test_glob": {
+          "description": "Test files this check runs for a task (`check run <CHK> --for-task <TASK>` maps the task's changed files to them).",
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "coverage_map": {
+          "description": "Command template that lists the tests covering the given files: `{files}` is replaced by the quoted changed paths.",
+          "type": "string", "minLength": 1, "pattern": "\\{files\\}"
         },
         "scoped_command": {
           "description": "Command that runs only the given files: `{files}` is replaced by the quoted paths of `aieos check run <CHK> --files a,b`.",

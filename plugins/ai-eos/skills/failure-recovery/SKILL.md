@@ -21,9 +21,11 @@ unresolved failure.
   (`engineering/.ai-eos/evidence/logs/EV-NNNN.log`).
 - The related task(s), their agent reports and file ownership.
 
-A `FAIL (concurrent)` (the run overlapped tasks still holding locks) is not an input: it opens no item and counts no
-attempt. Re-run it after the listed tasks report; only a FAIL that repeats without them comes here. With
-`verification: "wave"` every FAIL comes here.
+Only a settle attribution of `real` is an input. `FAIL (concurrent)` (the run overlapped tasks still holding locks)
+opens no item and counts no attempt: re-run it after the `attributed_tasks` report, and only a FAIL that repeats
+without them comes here (it is then `real`). `environment` (a missing tool, a network or service fault) is not a code
+failure: open an inbox item (`aieos inbox`) for the developer and open no recovery item. `flaky` gets one retry first
+(`aieos check run <CHK>`): a PASS clears it, a second FAIL is `real`. With `verification: "wave"` every FAIL comes here.
 
 ## Execution workflow
 
@@ -61,8 +63,8 @@ attempt. Re-run it after the listed tasks report; only a FAIL that repeats witho
 - Never retry an unchanged operation (the engine refuses it). Understand first.
 - Never weaken tests, acceptance criteria or thresholds. Never mark tests skipped. Never edit evidence.
 - Never report overall completion while any recovery item is OPEN or BLOCKED (the gate enforces it).
-- Environment failures (missing tool, network) are reported to the developer. Do not "fix" them by changing the check
-  command without approval.
+- Environment failures (missing tool, network) are reported to the developer through the inbox. Do not "fix" them by
+  changing the check command without approval.
 
 ## Expected outputs
 

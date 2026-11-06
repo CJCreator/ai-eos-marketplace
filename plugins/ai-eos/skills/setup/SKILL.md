@@ -90,7 +90,8 @@ Load **test-strategy** (Skill tool: `ai-eos:test-strategy`) for the check rules,
    - `--paths`: the source and test globs the check really covers (include every file its tests import). A build
      or whole-repo lint gets no paths: it is always affected.
    - `--scoped-command`: only when the runner takes test files as arguments (`npx vitest run {files}`,
-     `python -m pytest {files}`, `node --test {files}`).
+     `python -m pytest {files}`, `node --test {files}`). Register it together with `--test-glob` (the test files the
+     check runs, as `AIEOS detect` proposes them) so `check run --for-task` can pick the tests that cover a task.
    - `AIEOS check add CHK-SECRETS --name "secret scan" --command "aieos scan secrets --fail-on-findings" --category security --mandatory`.
    - Never register placeholder commands (`echo`, `true`); never register a check for a category that does not
      apply.

@@ -19,7 +19,7 @@ stop and report status `blocked` with the error text.
 
 - Requirements: {{requirement_ids}}
 - Priority: {{priority}} · Complexity: {{complexity}} · Permission level: {{permission_level}}
-- Depends on (already verified): {{depends_on}}
+- Depends on (verified, or reported with all its listed tests passed; read its handoff): {{depends_on}}
 
 ## Previous attempt
 

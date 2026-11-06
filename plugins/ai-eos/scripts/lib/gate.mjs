@@ -1,11 +1,12 @@
 // Completion and release gates: the only path to COMPLETED.
 import { approvalStatus } from './approvals.mjs';
 import { buildCatalog, freshness, latestForIntegration, listEvidence } from './checks.mjs';
-import { loadConfig } from './config.mjs';
+import { loadConfig, reviewRequired } from './config.mjs';
 import { openBlockers, loadFindings } from './findings.mjs';
 import { readText } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { planCheck } from './plan.mjs';
+import { reviewStatus } from './review.mjs';
 import { unresolved } from './recovery.mjs';
 import { loadState, setWorkflowState, taskState } from './state.mjs';
 
@@ -26,6 +27,14 @@ export function evaluateGate(root, { forRelease = false } = {}) {
   for (const t of plan.plan?.tasks || []) {
     const s = taskState(state, t.task_id);
     if (s !== 'VERIFIED') unmet.push(`${t.task_id} is ${s}, not VERIFIED`);
+  }
+  // Review-required tasks (P2, critical, or review_required) need a code-review record that matches their current
+  // files: a skipped-low-risk record does not count here. `final` lists every verified task still without one.
+  const reviewNeeded = (plan.plan?.tasks || []).filter((t) => reviewRequired(t, config, state.tasks?.[t.task_id]));
+  if (reviewNeeded.length) {
+    const ids = new Set(reviewNeeded.map((t) => t.task_id));
+    const pending = reviewStatus(root, { kind: 'code', final: true }).pending.filter((p) => ids.has(p.task_id));
+    for (const p of pending) unmet.push(`${p.task_id} needs a code review before the gate passes (${p.reason}); run \`aieos review pending --stage final\``);
   }
 
   // Integration never accepts scoped (`check run --files`) evidence: the latest full run counts per check.

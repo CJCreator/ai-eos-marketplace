@@ -348,3 +348,13 @@ export function recordAutoReplan(root, taskId, reason) {
   renderRecovery(root);
   return { ok: true, reason: `${taskId} re-planned (${allowed.used + 1}/${allowed.budget})`, recovery_ids: items, used: allowed.used + 1, budget: allowed.budget };
 }
+
+/**
+ * Workflow state after recovery blocked tasks (1.11.0 interface; implemented by the recovery-scope workstream).
+ * Stays RECOVERING while other work can still run; becomes BLOCKED only when nothing can. Returns { state } (the
+ * workflow state after the call, or null while this stub is in place).
+ */
+export function settleWorkflowAfterBlock(root) {
+  void root;
+  return { state: null };
+}

@@ -57,7 +57,7 @@ function reported(dir, taskId, files, { agentId = null, status = 'completed', ex
   setTask(dir, taskId, 'REPORTED', { report_captured_at: at, workflow: 'IN_PROGRESS' });
 }
 
-const settle = (dir, ...extra) => aieos(dir, ['tasks', 'settle', '--json', ...extra]);
+const settle = (dir, ...extra) => aieos(dir, ['tasks', 'settle', '--json', ...extra, '--sync']);
 const attention = (r, id) => r.json.needs_attention.find((a) => a.task_id === id);
 const recoveryItems = (dir) => {
   const file = path.join(dir, 'engineering/.ai-eos/recovery.json');
@@ -88,7 +88,7 @@ describe('settle: batch verification of eligible tasks', () => {
     const dir = project([['FE-001', 'a'], ['BE-002', 'b', { complexity: 'XL' }]]);
     reported(dir, 'FE-001', ['src/a/f.js']);
     reported(dir, 'BE-002', ['src/b/f.js']);
-    const r = aieos(dir, ['tasks', 'settle']);
+    const r = aieos(dir, ['tasks', 'settle', '--sync']);
     assert.equal(r.code, 0, r.stdout + r.stderr);
     const lines = r.stdout.trim().split('\n');
     assert.match(lines[0], /^Settled 1: FE-001$/);

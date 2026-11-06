@@ -2,18 +2,21 @@
 //
 // With many agents running at once, one orchestrator turn per finished task (read report, read diff, run checks,
 // `task done`) is the bottleneck. `settle` handles every REPORTED task in one pass:
-//   - a task is ELIGIBLE for automatic verification when it is low risk: complexity <= M, not P2, not critical
-//     priority, no open recovery item, a valid completed report, every recorded change (report files and the
-//     PostToolUse touch record) inside its files_owned, no open blocker finding, and (M only) it did not run on a
-//     spilled-down model;
+//   - a task is ELIGIBLE for automatic verification when its report is valid and completed, no recovery item is open,
+//     every recorded change (report files and the PostToolUse touch record) is inside its files_owned, and no blocker
+//     finding is open. Complexity up to settle.max_complexity (default L) qualifies; L tasks and spilled-down M tasks
+//     also need agent tests that all passed (report tests_executed). P2 and critical tasks settle as well, and come
+//     back in `review_required` for a review record before the gate (review.required_for);
 //   - the checks of all eligible tasks run once (one `check run-many --if-stale`, plus scoped runs for checks
 //     that declare a scoped_command), and every eligible task whose checks all PASS goes through the same
 //     `markTaskDone` core as `aieos task done`, so every precondition (evidence newer than the report, fresh
 //     evidence, dependencies VERIFIED, ...) is identical;
 //   - everything else is returned in `needs_attention` with the reasons, for the orchestrator's normal diff review
-//     and failure-recovery. A failing check is never recovered here, and a FAIL taken while other tasks held
-//     locks (concurrent) is reported, never marked done.
+//     and failure-recovery. A failing check is never recovered here. A FAIL attributed to a concurrent run (other tasks
+//     held locks) is skipped and never marked done; a real, environment or flaky FAIL needs attention.
 // This module holds the decisions (pure where possible); process spawning and `markTaskDone` are injected.
+import { attributionOf } from './attribution.mjs';
+import { loadConfig } from './config.mjs';
 import { readEvents } from './events.mjs';
 import { loadFindings } from './findings.mjs';
 import { matchAny } from './glob.mjs';
@@ -22,12 +25,17 @@ import { loadPlan } from './plan.mjs';
 import { loadRecovery } from './recovery.mjs';
 import { validateReport } from './reports.mjs';
 import { loadState, taskState } from './state.mjs';
+import { testsFor as mapTests } from './testmap.mjs';
 import { loadTouched } from './touched.mjs';
 import { loadReport } from './trace.mjs';
 
 export const COMPLEXITY_ORDER = ['XS', 'S', 'M', 'L', 'XL'];
-/** Highest complexity that may be settled without the orchestrator reading the diff. */
-export const MAX_SETTLE_COMPLEXITY = 'M';
+/** Highest complexity settled without the orchestrator reading the diff (settle.max_complexity). */
+export const MAX_SETTLE_COMPLEXITY = 'L';
+/** Complexity from which a task needs passing agent tests to settle (settle.agent_tests_from). */
+export const AGENT_TESTS_FROM = 'L';
+/** Tasks that need a review record before the gate (review.required_for). */
+export const DEFAULT_REVIEW_REQUIRED_FOR = ['P2', 'critical'];
 /** A scoped run substitutes its files into one command line: keep that line bounded. */
 export const MAX_SCOPED_FILES = 100;
 
@@ -94,18 +102,34 @@ export function reportProblems(report) {
   return problems;
 }
 
+/** Did the agent run tests and every one of them pass? (`tests_executed` non-empty, every entry `result: passed`.) */
+export function agentTestsPassed(report) {
+  const tests = report?.tests_executed;
+  return Array.isArray(tests) && tests.length > 0 && tests.every((t) => t?.result === 'passed');
+}
+
+/** Does a task need a review record before the gate? `requiredFor` is review.required_for (permission levels or priorities). */
+export function requiresReview(task, requiredFor = DEFAULT_REVIEW_REQUIRED_FOR) {
+  return requiredFor.includes(task.permission_level || 'P1') || requiredFor.includes(task.priority);
+}
+
 /**
  * Pure tier decision. `facts`: { reportProblems[], openRecovery[{id,check_id}], changes: {files, outside},
- * blockers[{id,title}], spilled: string|null }. Returns the reasons the task needs the orchestrator; [] = eligible.
+ * blockers[{id,title}], spilled: string|null, agentTests: boolean, maxComplexity?, agentTestsFrom? }. Returns the reasons
+ * the task needs the orchestrator; [] = eligible. P2 and critical priority are not reasons (see requiresReview).
  */
 export function eligibilityReasons(task, facts) {
   const reasons = [...(facts.reportProblems || [])];
+  const cap = facts.maxComplexity ?? MAX_SETTLE_COMPLEXITY;
+  const capRank = COMPLEXITY_ORDER.indexOf(cap);
+  const testsRank = COMPLEXITY_ORDER.indexOf(facts.agentTestsFrom ?? AGENT_TESTS_FROM);
   const rank = COMPLEXITY_ORDER.indexOf(task.complexity);
-  if (rank === -1 || rank > COMPLEXITY_ORDER.indexOf(MAX_SETTLE_COMPLEXITY)) {
-    reasons.push(`complexity ${task.complexity ?? 'unknown'} is above ${MAX_SETTLE_COMPLEXITY}: orchestrator diff review required`);
+  if (rank === -1) reasons.push(`complexity ${task.complexity ?? 'unknown'} is not a known size: orchestrator diff review required`);
+  else if (rank > capRank) reasons.push(`complexity ${task.complexity} is above ${cap}: orchestrator diff review required`);
+  else if (!facts.agentTests) {
+    if (rank >= testsRank) reasons.push(`complexity ${task.complexity} needs passing agent tests (tests_executed): orchestrator diff review required`);
+    else if (facts.spilled && task.complexity === 'M') reasons.push(`M task dispatched on a spilled-down model (${facts.spilled}) needs passing agent tests (tests_executed): orchestrator diff review required`);
   }
-  if ((task.permission_level || 'P1') === 'P2') reasons.push('P2 task: orchestrator diff review required');
-  if (task.priority === 'critical') reasons.push('critical priority: orchestrator diff review required');
   if (facts.openRecovery?.length) {
     reasons.push(`open recovery item ${facts.openRecovery.map((i) => `${i.id} (${i.check_id})`).join(', ')}: continue with the failure-recovery procedure`);
   }
@@ -115,7 +139,6 @@ export function eligibilityReasons(task, facts) {
     reasons.push('no recorded changes (the report lists no files and the touch record has none): orchestrator diff review required');
   }
   if (facts.blockers?.length) reasons.push(`open blocker finding ${facts.blockers.map((f) => f.id).join(', ')}: resolve it first`);
-  if (facts.spilled && task.complexity === 'M') reasons.push(`M task dispatched on a spilled-down model (${facts.spilled}): orchestrator diff review required`);
   return reasons;
 }
 
@@ -148,9 +171,12 @@ export function dependencyOrder(tasks) {
  *     unknown, a file no longer exists (a deletion is not coverable by a scoped run), the list is too long, a file name
  *     cannot be quoted safely, or the guard flags the scoped command.
  * `inputs`: { tasks, catalog, impact, reusable(id), filesOf(task), exists(file), scopedGuard(check, files), normalizeFiles(files) }.
+ * A check that declares `test_glob` is scoped to the test files its tasks' changes map to (`testsFor`, lib/testmap.mjs):
+ * if any changed file is uncovered, or a task maps to no test, the check runs in full.
+ * `root` is passed to `testsFor`; `testsFor` is injectable (defaults to lib/testmap.mjs).
  * Returns { full: [ids], scoped: [{ check_id, files, task_ids }] }.
  */
-export function planCheckRuns({ tasks, catalog, impact, reusable, filesOf, exists, scopedGuard = () => null, normalizeFiles = (f) => f }) {
+export function planCheckRuns({ root, tasks, catalog, impact, reusable, filesOf, exists, scopedGuard = () => null, normalizeFiles = (f) => f, testsFor = mapTests }) {
   const users = new Map();
   for (const t of tasks) for (const v of t.validation || []) users.set(v.check_id, [...(users.get(v.check_id) || []), t]);
   const full = [];
@@ -161,18 +187,10 @@ export function planCheckRuns({ tasks, catalog, impact, reusable, filesOf, exist
       full.push(id);
       continue;
     }
-    let files = new Set();
-    let ok = true;
-    for (const t of using) {
-      const changed = filesOf(t);
-      if (!changed.length) {
-        ok = false;
-        break;
-      }
-      for (const f of check.paths?.length ? changed.filter((x) => matchAny(x, check.paths, ANCHORED)) : changed) files.add(f);
-    }
-    files = [...files].sort();
-    if (ok && files.length && files.length <= MAX_SCOPED_FILES && files.every((f) => !f.includes(',') && exists(f))) {
+    const scope = scopeFiles(root, check, using, { filesOf, exists, testsFor });
+    let files = scope ? [...scope].sort() : [];
+    if (files.length && files.length <= MAX_SCOPED_FILES && files.every((f) => !f.includes(',') && exists(f))) {
+      let ok = true;
       try {
         files = normalizeFiles(files);
       } catch {
@@ -188,15 +206,48 @@ export function planCheckRuns({ tasks, catalog, impact, reusable, filesOf, exist
   return { full, scoped };
 }
 
-/** The reason a failed check keeps a task from being settled, and what the orchestrator does next. */
-function failureReason(checkId, r) {
-  if (!r) return { text: `${checkId} was not run`, next: 'run it: aieos check run' };
-  if (r.verdict === 'SKIPPED') return { text: `${checkId} was skipped (${String(r.error || 'open recovery item; its fix task has not reported yet').replace(/^skipped:\s*/, '')})`, next: 'failure-recovery' };
-  if (r.concurrent) {
-    return { text: `${checkId} FAIL (concurrent) ${r.evidence_id}: it ran while other tasks held locks; re-run after they report (no recovery attempt counted)`, next: 'rerun after the running tasks report' };
+/**
+ * The files a check's scoped run covers for the tasks using it, or null when it must run in full. Without `test_glob`:
+ * every changed file under the check's `paths`. With `test_glob`: the test files `testsFor` maps those changes to.
+ */
+function scopeFiles(root, check, using, { filesOf, exists, testsFor }) {
+  const files = new Set();
+  for (const t of using) {
+    const changed = filesOf(t);
+    if (!changed.length) return null;
+    const under = check.paths?.length ? changed.filter((x) => matchAny(x, check.paths, ANCHORED)) : changed;
+    if (!check.test_glob?.length) {
+      for (const f of under) files.add(f);
+      continue;
+    }
+    if (under.some((f) => !exists(f))) return null;
+    if (!under.length) continue;
+    const mapped = testsFor(root, check, under, { exists });
+    if (!mapped || mapped.uncovered?.length || !mapped.tests?.length) return null;
+    for (const f of mapped.tests) files.add(f);
   }
-  if (r.verdict === 'ERROR') return { text: `${checkId} could not run: ${r.error || 'unknown error'}`, next: 'aieos check run' };
-  return { text: `${checkId} ${r.verdict} ${r.evidence_id}${r.scoped ? ' (scoped run)' : ''}`, next: 'failure-recovery' };
+  return files;
+}
+
+/**
+ * The reason a non-PASS check keeps a task from being settled, what the orchestrator does next, and whether it blocks
+ * (`blocking: false` = the task is skipped for this pass: a concurrent FAIL, see lib/attribution.mjs).
+ */
+function failureReason(checkId, r) {
+  if (!r) return { text: `${checkId} was not run`, next: 'run it: aieos check run', blocking: true };
+  if (r.verdict === 'SKIPPED') return { text: `${checkId} was skipped (${String(r.error || 'open recovery item; its fix task has not reported yet').replace(/^skipped:\s*/, '')})`, next: 'failure-recovery', blocking: true };
+  if (r.verdict === 'ERROR') return { text: `${checkId} could not run: ${r.error || 'unknown error'}`, next: 'aieos check run', blocking: true };
+  const attribution = attributionOf({ verdict: r.verdict, concurrent: r.concurrent, attribution: r.attribution, attribution_reason: r.attribution_reason });
+  if (attribution === 'concurrent') {
+    return { text: `${checkId} FAIL (concurrent) ${r.evidence_id}: it ran while other tasks held locks; re-run after they report (no recovery attempt counted)`, next: 'rerun after the running tasks report', blocking: false };
+  }
+  if (attribution === 'environment') {
+    return { text: `${checkId} FAIL (environment) ${r.evidence_id}: the failure comes from the environment, not the change${r.attribution_reason ? ` (${r.attribution_reason})` : ''}`, next: 'environment', blocking: true };
+  }
+  if (attribution === 'flaky') {
+    return { text: `${checkId} FAIL (flaky) ${r.evidence_id}: the check failed intermittently${r.attribution_reason ? ` (${r.attribution_reason})` : ''}`, next: 'rerun', blocking: true };
+  }
+  return { text: `${checkId} ${r.verdict} ${r.evidence_id}${r.scoped ? ' (scoped run)' : ''}`, next: 'failure-recovery', blocking: true };
 }
 
 const DEPENDENCY_LINE = /^Dependency \S+ is /;
@@ -208,14 +259,23 @@ const DEPENDENCY_LINE = /^Dependency \S+ is /;
  *   runChecks({ full, scoped }) -> Map<check_id, { verdict, evidence_id, reused, concurrent, scoped, error }>
  *   markDone(taskId) -> { evidence: [...], labels: [...] }   (throws RuleError, as `task done` does)
  * Returns { ok, settled[], needs_attention[{task_id, reasons[], next, failed_checks?}], skipped[{task_id, reason}],
- *   checks: { full[], scoped[], results[] }, evidence: {task: [EV...]} }; `dryRun` runs nothing and returns what would be settled.
+ *   review_required[task_id] (settled P2/critical tasks, review.required_for), checks: { full[], scoped[], results[] },
+ *   evidence: {task: [EV...]} }; `dryRun` runs nothing and returns what would be settled.
+ * `config` (default: loadConfig(root)) supplies settle.max_complexity, settle.agent_tests_from and review.required_for.
  */
-export async function settleTasks(root, io, { dryRun = false, plan = null } = {}) {
+export async function settleTasks(root, io, { dryRun = false, plan = null, config = null } = {}) {
   plan ??= loadPlan(root).plan;
+  config ??= loadConfig(root).config;
   const state = loadState(root);
   const reported = (plan?.tasks || []).filter((t) => taskState(state, t.task_id) === 'REPORTED');
-  const result = { ok: true, settled: [], needs_attention: [], skipped: [], checks: { full: [], scoped: [], results: [] }, evidence: {} };
+  const result = { ok: true, settled: [], needs_attention: [], skipped: [], review_required: [], checks: { full: [], scoped: [], results: [] }, evidence: {} };
   if (!reported.length) return result;
+
+  // Settings (defaults when a key is absent or invalid): settle.max_complexity, settle.agent_tests_from, review.required_for.
+  const settleCfg = config.settle && typeof config.settle === 'object' ? config.settle : {};
+  const maxComplexity = COMPLEXITY_ORDER.includes(settleCfg.max_complexity) ? settleCfg.max_complexity : MAX_SETTLE_COMPLEXITY;
+  const agentTestsFrom = COMPLEXITY_ORDER.includes(settleCfg.agent_tests_from) ? settleCfg.agent_tests_from : AGENT_TESTS_FROM;
+  const requiredFor = Array.isArray(config.review?.required_for) ? config.review.required_for : DEFAULT_REVIEW_REQUIRED_FOR;
 
   // Facts, read once.
   const openRecovery = loadRecovery(root).items.filter((i) => i.status === 'OPEN' || i.status === 'BLOCKED');
@@ -250,6 +310,9 @@ export async function settleTasks(root, io, { dryRun = false, plan = null } = {}
       changes: changeFacts(task, report, touched),
       blockers: blockers.filter((f) => (f.task_ids || []).includes(task.task_id) || String(f.source || '').endsWith(`:${task.task_id}`) || (f.file && matchAny(cleanRel(f.file), task.files_owned || [], ANCHORED))),
       spilled: spillMarker(dispatches.get(task.task_id)),
+      agentTests: agentTestsPassed(report),
+      maxComplexity,
+      agentTestsFrom,
     };
     const reasons = eligibilityReasons(task, facts);
     if (reasons.length) needs(task, reasons, facts.openRecovery.length ? { next: 'failure-recovery' } : {});
@@ -293,6 +356,7 @@ export async function settleTasks(root, io, { dryRun = false, plan = null } = {}
   if (dryRun) {
     result.dry_run = true;
     result.would_settle = candidates.map((t) => t.task_id);
+    result.review_required = candidates.filter((t) => requiresReview(t, requiredFor)).map((t) => t.task_id);
     return finish(result, attention);
   }
 
@@ -303,10 +367,15 @@ export async function settleTasks(root, io, { dryRun = false, plan = null } = {}
     const failed = (task.validation || []).map((v) => [v.check_id, results.get(v.check_id)]).filter(([, r]) => !r || r.verdict !== 'PASS');
     if (failed.length) {
       const why = failed.map(([id, r]) => failureReason(id, r));
-      needs(task, why.map((w) => w.text), {
-        next: why[0].next,
-        failed_checks: failed.map(([id, r]) => ({ check_id: id, verdict: r?.verdict ?? 'NOT RUN', evidence_id: r?.evidence_id ?? null, concurrent: Boolean(r?.concurrent) })),
-      });
+      const blocking = why.filter((w) => w.blocking);
+      if (blocking.length) {
+        needs(task, blocking.map((w) => w.text), {
+          next: blocking[0].next,
+          failed_checks: failed.map(([id, r]) => ({ check_id: id, verdict: r?.verdict ?? 'NOT RUN', evidence_id: r?.evidence_id ?? null, concurrent: Boolean(r?.concurrent) })),
+        });
+      } else {
+        for (const w of why) result.skipped.push({ task_id: task.task_id, reason: w.text });
+      }
       continue;
     }
     // Dependencies: an earlier task of this pass that was not settled leaves its dependents waiting.
@@ -319,6 +388,7 @@ export async function settleTasks(root, io, { dryRun = false, plan = null } = {}
       const done = io.markDone(task.task_id);
       result.settled.push(task.task_id);
       result.evidence[task.task_id] = done?.evidence ?? [];
+      if (requiresReview(task, requiredFor)) result.review_required.push(task.task_id);
     } catch (err) {
       if (!(err instanceof RuleError)) throw err;
       const details = Array.isArray(err.details) && err.details.length ? err.details : [err.message];

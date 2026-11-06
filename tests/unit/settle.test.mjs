@@ -67,7 +67,7 @@ const evidenceIds = (dir) => fs.readdirSync(path.join(dir, 'engineering/.ai-eos/
 
 describe('settle: batch verification of eligible tasks', () => {
   test('settles every low-risk REPORTED task with one shared run and hands the rest back with reasons', () => {
-    const dir = project([['FE-001', 'a'], ['BE-002', 'b'], ['BE-003', 'c', { complexity: 'L' }]]);
+    const dir = project([['FE-001', 'a'], ['BE-002', 'b'], ['BE-003', 'c', { complexity: 'XL' }]]);
     for (const [id, d] of [['FE-001', 'a'], ['BE-002', 'b'], ['BE-003', 'c']]) reported(dir, id, [`src/${d}/f.js`]);
     const r = settle(dir);
     assert.equal(r.code, 0, r.stdout + r.stderr);
@@ -75,7 +75,7 @@ describe('settle: batch verification of eligible tasks', () => {
     assert.equal(r.json.ok, false);
     assert.deepEqual(r.json.checks.full, ['CHK-FE001', 'CHK-BE002'], 'only the eligible tasks checks run');
     assert.deepEqual(r.json.skipped, []);
-    assert.equal(attention(r, 'BE-003').reasons[0], 'complexity L is above M: orchestrator diff review required');
+    assert.equal(attention(r, 'BE-003').reasons[0], 'complexity XL is above L: orchestrator diff review required');
     assert.equal(taskStateOf(dir, 'FE-001'), 'VERIFIED');
     assert.equal(taskStateOf(dir, 'BE-002'), 'VERIFIED');
     assert.equal(taskStateOf(dir, 'BE-003'), 'REPORTED', 'untouched');
@@ -85,14 +85,14 @@ describe('settle: batch verification of eligible tasks', () => {
   });
 
   test('plain output has one line per group', () => {
-    const dir = project([['FE-001', 'a'], ['BE-002', 'b', { permission_level: 'P2' }]]);
+    const dir = project([['FE-001', 'a'], ['BE-002', 'b', { complexity: 'XL' }]]);
     reported(dir, 'FE-001', ['src/a/f.js']);
     reported(dir, 'BE-002', ['src/b/f.js']);
     const r = aieos(dir, ['tasks', 'settle']);
     assert.equal(r.code, 0, r.stdout + r.stderr);
     const lines = r.stdout.trim().split('\n');
     assert.match(lines[0], /^Settled 1: FE-001$/);
-    assert.match(lines[1], /^Needs attention 1: BE-002 \(P2 task: orchestrator diff review required\)$/);
+    assert.match(lines[1], /^Needs attention 1: BE-002 \(complexity XL is above L: orchestrator diff review required\)$/);
     assert.match(lines[2], /^Checks: 1 /);
     assert.equal(lines.length, 3);
   });
@@ -101,7 +101,7 @@ describe('settle: batch verification of eligible tasks', () => {
     const dir = project([['FE-001', 'a']]);
     const r = settle(dir);
     assert.equal(r.code, 0);
-    assert.deepEqual(r.json, { ok: true, settled: [], needs_attention: [], skipped: [], checks: { full: [], scoped: [], results: [] }, evidence: {} });
+    assert.deepEqual(r.json, { ok: true, settled: [], needs_attention: [], skipped: [], review_required: [], checks: { full: [], scoped: [], results: [] }, evidence: {} });
     assert.match(aieos(dir, ['tasks', 'settle']).stdout, /Nothing to settle/);
   });
 
@@ -112,9 +112,10 @@ describe('settle: batch verification of eligible tasks', () => {
     const r = settle(dir, '--dry-run');
     assert.equal(r.code, 0, r.stdout + r.stderr);
     assert.equal(r.json.dry_run, true);
-    assert.deepEqual(r.json.would_settle, ['FE-001']);
+    assert.deepEqual(r.json.would_settle, ['FE-001', 'BE-002'], 'a critical task settles too');
+    assert.deepEqual(r.json.review_required, ['BE-002']);
     assert.deepEqual(r.json.settled, []);
-    assert.equal(attention(r, 'BE-002').reasons[0], 'critical priority: orchestrator diff review required');
+    assert.equal(attention(r, 'BE-002'), undefined);
     assert.equal(taskStateOf(dir, 'FE-001'), 'REPORTED');
     assert.equal(fs.existsSync(path.join(dir, 'engineering/.ai-eos/evidence')) ? evidenceIds(dir).length : 0, 0);
   });
@@ -139,14 +140,16 @@ describe('settle: batch verification of eligible tasks', () => {
 });
 
 describe('settle: tier rules (reasons returned as needs_attention)', () => {
-  test('P2, critical, complexity above M, open recovery item, outside files_owned, open blocker, spilled M', () => {
+  test('P2 and critical settle (flagged for review); XL, open recovery item, outside files_owned, open blocker, spilled M without tests', () => {
     const dir = project([
-      ['TT-001', 'a', { permission_level: 'P2' }], ['TT-002', 'b', { priority: 'critical' }], ['TT-003', 'c', { complexity: 'L' }], ['TT-004', 'd'],
+      ['TT-001', 'a', { permission_level: 'P2' }], ['TT-002', 'b', { priority: 'critical' }], ['TT-003', 'c', { complexity: 'XL' }], ['TT-004', 'd'],
       ['TT-005', 'e'], ['TT-006', 'f'], ['TT-007', 'g', { complexity: 'M' }], ['TT-008', 'h', { complexity: 'M' }], ['TT-009', 'i', { complexity: 'XS' }],
     ]);
     for (const [id, d] of [['TT-001', 'a'], ['TT-002', 'b'], ['TT-003', 'c'], ['TT-004', 'd'], ['TT-005', 'e'], ['TT-006', 'f'], ['TT-007', 'g'], ['TT-008', 'h'], ['TT-009', 'i']]) reported(dir, id, [`src/${d}/f.js`]);
     // TT-005 changed a file outside its ownership (its report says so).
     reported(dir, 'TT-005', ['src/e/f.js', 'src/other/x.js']);
+    // TT-007 ran on a spilled-down model without running any test.
+    reported(dir, 'TT-007', ['src/g/f.js'], { extra: { tests_executed: [] } });
     write(dir, 'src/other/x.js', 'x\n');
     // TT-004 has an open recovery item on its check.
     write(dir, 'engineering/.ai-eos/recovery.json', { items: [{ id: 'REC-001', check_id: 'CHK-TT004', status: 'OPEN', category: 'test', task_ids: ['TT-004'], attempts: [], max_attempts: 3 }] });
@@ -159,16 +162,15 @@ describe('settle: tier rules (reasons returned as needs_attention)', () => {
     ].map((e) => JSON.stringify(e)).join('\n') + '\n');
     const r = settle(dir);
     assert.equal(r.code, 0, r.stdout + r.stderr);
-    assert.deepEqual(r.json.settled, ['TT-008', 'TT-009']);
-    assert.equal(attention(r, 'TT-001').reasons[0], 'P2 task: orchestrator diff review required');
-    assert.equal(attention(r, 'TT-002').reasons[0], 'critical priority: orchestrator diff review required');
-    assert.match(attention(r, 'TT-003').reasons[0], /^complexity L is above M/);
+    assert.deepEqual(r.json.settled, ['TT-001', 'TT-002', 'TT-008', 'TT-009']);
+    assert.deepEqual(r.json.review_required, ['TT-001', 'TT-002'], 'P2 and critical settle, flagged for a review record');
+    assert.match(attention(r, 'TT-003').reasons[0], /^complexity XL is above L/);
     assert.match(attention(r, 'TT-004').reasons[0], /^open recovery item REC-001 \(CHK-TT004\)/);
     assert.equal(attention(r, 'TT-004').next, 'failure-recovery');
     assert.match(attention(r, 'TT-005').reasons[0], /^changes outside files_owned \(src\/other\/x\.js\)/);
     assert.match(attention(r, 'TT-006').reasons[0], /^open blocker finding F-001/);
-    assert.match(attention(r, 'TT-007').reasons[0], /^M task dispatched on a spilled-down model \(spilled from sonnet to haiku\)/);
-    assert.equal(r.json.needs_attention.length, 7);
+    assert.match(attention(r, 'TT-007').reasons[0], /^M task dispatched on a spilled-down model \(spilled from sonnet to haiku\) needs passing agent tests/);
+    assert.equal(r.json.needs_attention.length, 5);
   });
 
   test('a spilled marker is ignored below M and when absent', () => {
@@ -236,9 +238,9 @@ describe('settle: check failures stay with the orchestrator', () => {
     write(dir, 'src/b/f.js', 'BAD\n');
     const r = settle(dir);
     assert.deepEqual(r.json.settled, ['FE-001'], 'a PASS taken with another task running is accepted (its files were left out of the fingerprint)');
-    const a = attention(r, 'BE-002');
-    assert.match(a.reasons[0], /^CHK-BE002 FAIL \(concurrent\) EV-\d+: it ran while other tasks held locks/);
-    assert.equal(a.failed_checks[0].concurrent, true);
+    assert.equal(attention(r, 'BE-002'), undefined, 'a concurrent FAIL is skipped, not needs_attention');
+    const skip = r.json.skipped.find((s) => s.task_id === 'BE-002');
+    assert.match(skip.reason, /^CHK-BE002 FAIL \(concurrent\) EV-\d+: it ran while other tasks held locks/);
     assert.equal(taskStateOf(dir, 'BE-002'), 'REPORTED');
     assert.deepEqual(recoveryItems(dir), []);
   });
@@ -312,7 +314,7 @@ describe('pure decisions', () => {
     assert.deepEqual(eligibilityReasons({ complexity: 'XS', permission_level: 'P1', priority: 'high' }, base), []);
     assert.equal(eligibilityReasons({ complexity: 'L' }, base).length, 1);
     assert.equal(eligibilityReasons({ complexity: undefined }, base).length, 1, 'unknown complexity is not low risk');
-    assert.equal(eligibilityReasons({ complexity: 'S', permission_level: 'P2', priority: 'critical' }, base).length, 2);
+    assert.deepEqual(eligibilityReasons({ complexity: 'S', permission_level: 'P2', priority: 'critical' }, base), [], 'P2 and critical settle; they are flagged by requiresReview');
     assert.deepEqual(eligibilityReasons({ complexity: 'S' }, { ...base, spilled: 'spilled' }), [], 'spill below M is fine');
     assert.equal(eligibilityReasons({ complexity: 'M' }, { ...base, spilled: 'spilled' }).length, 1);
   });

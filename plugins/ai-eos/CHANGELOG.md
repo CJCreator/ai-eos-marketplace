@@ -4,6 +4,34 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [1.12.0] - 2026-11-06
+
+### Changed (faster verification: async settle, write-time freshness, scoped tests, attribution)
+
+The verification path was the largest share of a long run: every settle re-ran the whole suite inside the
+orchestrator's turn, and one failing shared check could stall every task using it. These changes are in the engine.
+
+- **Async settle batches.** `aieos tasks settle` returns at once. The REPORTED tasks become a batch
+  (`engineering/.ai-eos/settle/SB-NNNN.json`) that a detached worker verifies after a short debounce, while the
+  orchestrator keeps dispatching. `--sync` runs the old inline path; `--wait [--timeout-s N]` waits for the batch. A
+  dead worker marks its batch failed. The gate refuses while a batch runs.
+- **Freshness by write time.** A PASS counts for a task when it started after the task's last write, not after its
+  report, so one suite run covers every task that finished editing before it started.
+- **Scoped tests by mapping.** `check run <CHK> --for-task <TASK>` runs only the tests that cover the task's changed
+  files, found by naming convention or by a `coverage_map` command. It refuses with the uncovered list when a change
+  has no test. `check add` takes `--test-glob` and `--coverage-map`; `detect` proposes `paths`, `test_glob` and scoped
+  commands for vitest, jest, node:test and pytest.
+- **Failure attribution.** Each non-PASS run is labelled `real`, `concurrent`, `environment` or `flaky`. Only a real
+  failure opens a recovery item or counts an attempt. An environment failure parks an inbox item under autopilot. A
+  flaky failure gets one free retry. After `settle.concurrent_fail_limit` (default 3) concurrent FAILs in a row,
+  dispatch of the overlapping tasks is held until a clean result.
+- **Settle eligibility and the review tier.** L tasks and spilled-down M tasks settle when their agent tests pass.
+  P2 and critical tasks settle on check evidence and are listed in `review_required`; the gate requires a code-review
+  record for each (`review.required_for`).
+- **Known behaviour changes.** `tasks settle` is asynchronous by default: scripts that read its result inline need
+  `--sync`. Evidence recorded before this release may need one re-run, because freshness now uses write times.
+- Speculative start stays opt-in (`scheduling: "speculative"`).
+
 ## [1.11.0] - 2026-11-06
 
 ### Changed (fewer stops and waits; faster recovery; known failures stop blocking)

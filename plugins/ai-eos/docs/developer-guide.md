@@ -392,6 +392,31 @@ After a compaction or resume the session is told the command, stage and step it 
 **Sessions.** `aieos resume --apply` orphans only stale locks and locks whose session process has died. A live lock from
 another session is kept; `--apply --force` overrides that.
 
+## Async settle and scoped tests (1.12)
+
+**Settle is asynchronous.** `aieos tasks settle` turns the REPORTED tasks into a batch (`engineering/.ai-eos/settle/SB-NNNN.json`)
+and returns at once. A detached worker runs the checks after `settle.debounce_s` (20 seconds), joining any task that is
+reported meanwhile. While it runs, the gate refuses and `aieos tasks settle --wait` blocks until it finishes. `--sync`
+runs the same settle inline and returns the result; `verification: "wave"` also runs inline. A worker that died is
+marked failed with `worker died`; its tasks stay REPORTED and the next settle takes them.
+
+**A PASS counts from the last write.** A PASS is accepted for a task when it started after the last write to any file the
+task changed, not after its report. One suite run therefore covers every task that finished editing before it started.
+
+**Scoped tests by mapping.** A check with `test_glob` maps each changed source file to its tests, by naming convention
+(`foo.test.*`, `__tests__/foo*`, `test_foo.py`, `foo_test.go`) or with a `coverage_map` command that prints the test files.
+`aieos check run <CHK> --for-task <TASK>` runs only those tests and refuses, listing the uncovered files, when a change has
+no test. Set both keys with `aieos check add ... --test-glob a,b --coverage-map '<cmd> {files}'`.
+
+**Attribution.** Every non-PASS run carries `attribution`: `real` (the code fails: a recovery item and an attempt),
+`concurrent` (other tasks were editing: re-run after they report), `environment` (a missing tool, a network or service
+fault: an inbox item under autopilot) or `flaky` (same tree, different failure: one free retry). After
+`settle.concurrent_fail_limit` (default 3) concurrent FAILs in a row, dispatch of the tasks that overlap the check is held
+in `engineering/.ai-eos/settle/hold.json` until a clean result clears it.
+
+**Review tier.** P2 and critical tasks settle on the same evidence and come back as `review_required`. The gate then needs a
+code-review record for each (`review.required_for`); `aieos review pending` reports them as due.
+
 ## Impact-based checks (1.7)
 
 A change to one module should not re-run every suite. Two optional fields on a catalog entry (config `checks[]` and

@@ -90,7 +90,7 @@ Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <te
             tasks settle [--sync] [--wait [--timeout-s N]] [--dry-run] [--json] (REPORTED tasks are verified by a background batch; --sync runs them inline, --wait waits for the batch)
             lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] [--waits] · report prompts [--json] · integrate check
 Quality     check list · check baseline <CHK> (known failures of a failing check) · check run <CHK> [--if-stale] · check run <CHK> --for-task <TASK> (only the tests that cover the task's changes) · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
-            check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}']
+            check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}'] [--test-glob a,b] [--coverage-map '<cmd> {files}']
             check affected [--task T | --files a,b | --since-pass] · check run <CHK> --files a,b (scoped run over those files)
             gate [--for release] [--complete]
             review pending [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] · review status · review clock [--start | --park --reason <text>] [--json] (the verify_budget_minutes window of the final review and checks)

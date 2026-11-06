@@ -272,6 +272,9 @@ export async function run({ root, args, flags, out }) {
     if (flags.serial === true || flags.serial === 'true') entry.serial = true;
     if (flags.paths && flags.paths !== true) entry.paths = String(flags.paths).split(',').map((s) => s.trim()).filter(Boolean);
     if (flags['scoped-command'] && flags['scoped-command'] !== true) entry.scoped_command = String(flags['scoped-command']);
+    // 1.12.0: which test files a changed source maps to (lib/testmap.mjs).
+    if (flags['test-glob'] && flags['test-glob'] !== true) entry.test_glob = String(flags['test-glob']).split(',').map((s) => s.trim()).filter(Boolean);
+    if (flags['coverage-map'] && flags['coverage-map'] !== true) entry.coverage_map = String(flags['coverage-map']);
     const errors = validateWith('config', { schema_version: 1, checks: [entry] });
     if (errors.length) throw new UsageError(`Invalid check: ${errors.join('; ')}\nUsage: aieos check add <CHK-ID> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,REQ-002] [--timeout <s>] [--serial] [--paths <glob,…>] [--scoped-command '<cmd> {files}']`);
     updateJson(workspace(root).config, { schema_version: 1 }, (config) => {

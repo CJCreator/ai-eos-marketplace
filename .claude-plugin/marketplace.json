@@ -4,7 +4,7 @@
     "name": "Techgramam Engineering",
     "email": "saravanakumar@techgramam.com"
   },
-  "description": "Internal marketplace for AI-EOS, the AI Engineering Operating System for Claude Code",
+  "description": "Marketplace for AI-EOS, the AI Engineering Operating System for Claude Code",
   "plugins": [
     {
       "name": "ai-eos",

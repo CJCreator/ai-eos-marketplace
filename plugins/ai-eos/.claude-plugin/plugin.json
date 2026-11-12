@@ -8,6 +8,8 @@
     "email": "saravanakumar@techgramam.com"
   },
   "license": "MIT",
+  "homepage": "https://github.com/CJCreator/ai-eos-marketplace",
+  "repository": "https://github.com/CJCreator/ai-eos-marketplace",
   "keywords": [
     "workflow",
     "multi-agent",

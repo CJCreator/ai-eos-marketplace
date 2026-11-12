@@ -229,6 +229,7 @@ function answerRecommended(root, kindWords, who, sessionId) {
     const skip = (why) => lines.push(`⏭️ ${it.id} [${it.kind}] skipped: ${why}. Type ${typeLine(it)}`);
     const rec = it.recommended ? String(it.recommended) : '';
     if (RECOMMENDED_NEVER.includes(it.kind)) { skip(`a ${it.kind} item always needs your own answer`); continue; }
+    if (it.category === 'waiver') { skip('a waiver of a mandatory check category always needs your own typed /ai-eos:decide waive <category> <reason>'); continue; }
     if (!wanted.includes(it.kind)) { skip(`kind ${it.kind} was not requested`); continue; }
     if (!rec) { skip('it has no recommended option'); continue; }
     if (rec.toLowerCase() === SIMILAR_OPTION) { skip(`its recommendation (${SIMILAR_OPTION}) grants more than one call`); continue; }

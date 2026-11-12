@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.10.1 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 20, git
+- **Version:** 2.0.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 20, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 

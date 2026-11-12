@@ -165,7 +165,7 @@ Features    worktree new <name> [--base <ref>] (git worktree on ai-eos/<name> wi
 Human-only  typed by the developer in Claude Code (never available to the model or this CLI):
             /ai-eos:decide D-NNN <option> [D-NNN <option> …] · /ai-eos:decide approve autopilot|plan|release
             /ai-eos:decide accept F-NNN <reason> · /ai-eos:decide reopen REC-NNN <reason>
-            /ai-eos:decide unblock RECOVERING|PLANNING|ANALYZING <reason>`;
+            /ai-eos:decide unblock RECOVERING|PLANNING|ANALYZING <reason> · /ai-eos:decide waive <category> <reason>`;
 
 export function makeOut(json) {
   return {

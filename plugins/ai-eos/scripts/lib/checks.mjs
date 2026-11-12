@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadConfig } from './config.mjs';
 import { appendEvent } from './events.mjs';
+import { failureSignature } from './failsig.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
 import { diffSnapshots, treeSnapshot } from './integration.mjs';
 import { recordCheckTouches } from './touched.mjs';
@@ -316,7 +317,7 @@ function tail(text, lines = 40, chars = 4000) {
  * Execute a catalog check and record evidence. Never throws for command failures;
  * a failing command is a FAIL verdict. Returns the evidence record.
  */
-export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint, locks, files = null } = {}) {
+export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint, locks, files = null, ignoreBaseline = false } = {}) {
   const catalog = buildCatalog(root);
   const check = catalog.get(checkId);
   if (!check) throw new Error(`Unknown check ${checkId}. Define it in ai-eos.config.json "checks" or a task's "validation".`);
@@ -363,6 +364,19 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   else if (timedOut) verdict = 'FAIL';
   else verdict = exitCode === 0 ? 'PASS' : 'FAIL';
 
+  const combined = `${stdout}\n${stderr}`;
+  // The tests a failing run names; a PASS carries an empty signature.
+  const signature = verdict === 'PASS' ? null : failureSignature(spawnFailed ? result.error.message : combined, { command });
+  // Known failures (a baseline recorded by `aieos check baseline`): a FAIL whose named tests are all in the baseline only
+  // predates the workflow. It stays a FAIL, so no gate and no task verification accepts it; it opens no recovery item.
+  const baseline = ignoreBaseline ? null : baselineOf(root, checkId);
+  let known = null;
+  let newFailures = null;
+  if (baseline && signature && verdict === 'FAIL' && !timedOut && signature.tests.length) {
+    known = signature.tests.filter((t) => baseline.failing_tests.includes(t));
+    newFailures = signature.tests.filter((t) => !baseline.failing_tests.includes(t));
+  }
+
   const logPath = `${ws.logs}/${evidenceId}.log`;
   ensureDir(ws.logs);
   const header = [
@@ -385,7 +399,6 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   ].join('\n');
   atomicWrite(logPath, header);
 
-  const combined = `${stdout}\n${stderr}`;
   const record = {
     evidence_id: evidenceId,
     check_id: check.check_id,
@@ -410,7 +423,18 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     attempt,
     tree_fingerprint: testedFingerprint,
     concurrent_tasks: concurrency.tasks,
+    failure_signature: signature
+      ? { tests: signature.tests, files: signature.files, hash: signature.hash }
+      : { tests: [], files: [], hash: null },
   };
+  if (known) {
+    record.baseline = { evidence_id: baseline.evidence_id, recorded_at: baseline.recorded_at };
+    record.known_failures = known;
+    record.new_failures = newFailures;
+    record.actual_result = newFailures.length
+      ? `${record.actual_result} · new failures: ${newFailures.length} (baseline ${baseline.evidence_id})`
+      : `${record.actual_result} · only known failures: ${known.length} (baseline ${baseline.evidence_id}); still FAIL`;
+  }
   if (pathsFingerprint) {
     record.paths = check.paths;
     record.paths_fingerprint = pathsFingerprint;
@@ -437,6 +461,21 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   if (process.env.AIEOS_SKIP_RENDER !== '1') renderChecks(root); // run-many renders once after its batch
   checkEvent(root, record);
   return record;
+}
+
+/**
+ * The `baseline` recorded for a configured check ({ evidence_id, failing_tests[], recorded_at }), or null. An invalid
+ * config has no checks, so it has no baseline either.
+ */
+export function baselineOf(root, checkId) {
+  const entry = loadConfig(root).config.checks?.find((c) => c.check_id === checkId);
+  return entry?.baseline ?? null;
+}
+
+/** True when a FAIL names failing tests and every one is in the check's baseline (a failure that predates the workflow). */
+export function onlyKnownFailures(evidence) {
+  return Boolean(evidence && evidence.verdict === 'FAIL' && evidence.baseline && Array.isArray(evidence.new_failures)
+    && evidence.new_failures.length === 0 && evidence.known_failures?.length);
 }
 
 /** `verification` config: "rolling" (default) or "wave" (1.5.0: whole-tree evidence only). */

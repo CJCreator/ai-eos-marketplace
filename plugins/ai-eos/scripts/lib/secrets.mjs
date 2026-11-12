@@ -1,8 +1,11 @@
 // Secret detection and redaction. Findings never include the full secret value.
+// A secrets baseline (engineering/.ai-eos/secrets-baseline.json) records the findings a project accepts as false
+// positives, by file, rule and line content; `aieos scan secrets` reports only findings outside it as new.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { toPosix } from './paths.mjs';
+import { atomicWriteJson, nowIso, readJson, sha256Text } from './io.mjs';
+import { toPosix, workspace } from './paths.mjs';
 
 // `secret`: the capture group that holds the secret value (the placeholder test applies to it, never to the whole
 // match: a host such as db.example.org must not excuse a real password). Without it the whole match is the secret.
@@ -74,6 +77,11 @@ export function redact(text) {
   return out;
 }
 
+/** SHA-256 of a line's content, trimmed: the baseline identifies a finding by it, not by its line number. */
+export function lineHash(line) {
+  return sha256Text(String(line).trim());
+}
+
 export function findSecrets(text) {
   const findings = [];
   const lines = String(text).split(/\r?\n/);
@@ -83,7 +91,7 @@ export function findSecrets(text) {
       let m;
       while ((m = rule.re.exec(line))) {
         if (!PLACEHOLDER.test(secretOf(rule, m))) {
-          findings.push({ rule: rule.id, severity: rule.severity, line: i + 1, preview: preview(m[1] || m[0]) });
+          findings.push({ rule: rule.id, severity: rule.severity, line: i + 1, preview: preview(m[1] || m[0]), hash: lineHash(line) });
         }
         if (!rule.re.global) break;
       }
@@ -149,4 +157,53 @@ export function scanTree(root, { exclude = ['engineering/.ai-eos/evidence/logs']
     }
   }
   return { scanned, findings };
+}
+
+/** Where the accepted-findings baseline lives: engineering/.ai-eos/secrets-baseline.json. */
+export function secretsBaselinePath(root) {
+  return `${workspace(root).dot}/secrets-baseline.json`;
+}
+
+/** The stored baseline ({ schema_version, recorded_at, findings: [{ file, rule, hash }] }), or null when there is none. */
+export function loadSecretsBaseline(root) {
+  const data = readJson(secretsBaselinePath(root), null);
+  return Array.isArray(data?.findings) ? data : null;
+}
+
+/**
+ * Record the current findings as accepted. Only file, rule and the line-content hash are stored, never the value.
+ * A finding without a line hash (a committed env file) is not baselined: it is never an accepted false positive.
+ * Returns the number of findings recorded.
+ */
+export function writeSecretsBaseline(root, findings) {
+  const entries = findings
+    .filter((f) => f.hash)
+    .map((f) => ({ file: f.file, rule: f.rule, hash: f.hash }))
+    .sort((a, b) => `${a.file}\0${a.rule}\0${a.hash}`.localeCompare(`${b.file}\0${b.rule}\0${b.hash}`));
+  atomicWriteJson(secretsBaselinePath(root), { schema_version: 1, recorded_at: nowIso(), findings: entries });
+  return entries.length;
+}
+
+/**
+ * Split findings into { fresh, known }: a known finding matches a baseline entry with the same file, rule and line
+ * hash. Matching is by count, so a second copy of an accepted line is still reported.
+ */
+export function applySecretsBaseline(findings, baseline) {
+  const allowance = new Map();
+  for (const entry of baseline?.findings || []) {
+    const key = `${entry.file}\0${entry.rule}\0${entry.hash}`;
+    allowance.set(key, (allowance.get(key) || 0) + 1);
+  }
+  const fresh = [];
+  const known = [];
+  for (const f of findings) {
+    const key = `${f.file}\0${f.rule}\0${f.hash}`;
+    if (f.hash && (allowance.get(key) || 0) > 0) {
+      allowance.set(key, allowance.get(key) - 1);
+      known.push(f);
+    } else {
+      fresh.push(f);
+    }
+  }
+  return { fresh, known };
 }

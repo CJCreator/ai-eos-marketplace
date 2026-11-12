@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { appendEvent } from './events.mjs';
 import { matchAny } from './glob.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
@@ -70,7 +71,7 @@ export function gitBase(root) {
 }
 
 function walk(root, dir = '', out = []) {
-  let entries = [];
+  let entries;
   try {
     entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
   } catch {
@@ -395,4 +396,15 @@ export function partialWorkNote(root, taskId) {
   return w.inherited
     ? `An earlier attempt of ${taskId} left partial work in ${w.files.length} file(s): ${shown}. Read it before editing; \`aieos task revert ${taskId}\` (orchestrator) discards it.`
     : `Partial work of ${taskId} remains in ${w.files.length} file(s): ${shown}. \`aieos task revert ${taskId} --dry-run\` shows what a revert would change; \`aieos task revert ${taskId}\` discards it (\`--undo\` brings it back).`;
+}
+
+/**
+ * The partial-work note of a task whose agent stopped without finishing (also logged: event `partial_work`), or null
+ * when it changed nothing. Exported for the commands that end a task unfinished (FAILED, BLOCKED, resume).
+ */
+export function noteAndLogPartial(root, taskId, why) {
+  let note;
+  try { note = partialWorkNote(root, taskId); } catch { note = null; }
+  if (note) appendEvent(root, 'partial_work', { task_id: taskId, reason: why, note });
+  return note;
 }

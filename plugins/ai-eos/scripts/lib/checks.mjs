@@ -122,6 +122,7 @@ export function checkAffected(check, changedFiles) {
 
 // Characters a file argument may carry: it is wrapped in double quotes, which is safe for POSIX sh, cmd.exe and
 // PowerShell only when none of " $ ` \ % ! or control characters occur.
+// eslint-disable-next-line no-control-regex -- control characters are the point of this pattern
 const UNSAFE_FILE = /["$`\\%!\r\n\t\0\x01-\x1f\x7f]/;
 
 /**

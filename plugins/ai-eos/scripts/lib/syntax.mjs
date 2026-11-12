@@ -16,7 +16,7 @@ function python() {
 export function syntaxError(abs, rel) {
   if (/\.json$/i.test(rel) && !JSONC.test(rel)) {
     try {
-      JSON.parse(fs.readFileSync(abs, 'utf8').replace(/^﻿/, ''));
+      JSON.parse(fs.readFileSync(abs, 'utf8').replace(/^\uFEFF/, ''));
     } catch (err) {
       return err.message;
     }

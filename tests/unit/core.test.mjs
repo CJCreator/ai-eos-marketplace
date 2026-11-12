@@ -153,3 +153,12 @@ test('applyConcernPolicy defers only classifier-safe concerns, only in auto mode
   assert.equal(applyConcernPolicy(ask(['removal']), { config: cfg('ask'), permissionMode: 'auto' }).decision, 'ask');
   assert.equal(applyConcernPolicy({ decision: 'deny', reasons: ['x'], tags: ['removal'] }, { config: cfg('classifier'), permissionMode: 'auto' }).decision, 'deny');
 });
+
+test('glob: ** and * match a filename that contains a newline', () => {
+  assert.equal(matchGlob('src/a\nb.js', 'src/**'), true);
+  assert.equal(matchGlob('src/dir/a\nb.js', 'src/**'), true);
+  assert.equal(matchGlob('src/a\nb.js', 'src/*.js'), true);
+  assert.equal(matchGlob('x/a\nb.js', '**/*.js'), true);
+  assert.equal(matchGlob('src/a\nb.js', 'src/a?b.js'), true);
+  assert.equal(matchGlob('src/a\nb.ts', 'src/*.js'), false);
+});

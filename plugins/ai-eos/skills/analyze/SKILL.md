@@ -99,7 +99,7 @@ so the merge order does not change) and re-reserve them as analysts finish. Put 
    other question goes to `requirements.md` → Open questions with a recommended default, and the work continues with it.
    With `--no-questions`, or when the request says to proceed without questions, record all of them with defaults and
    ask nothing. **Under a valid autopilot policy** (`AIEOS autopilot status`) never use AskUserQuestion: a question in one
-   of `autopilot.questions.ask` (`security`, `data_loss`, `scope_conflict`) stays `open` in Open questions with a
+   of `autopilot.questions.ask` (`security`, `data_loss`, `scope_conflict`; a `waiver` question is always parked) stays `open` in Open questions with a
    recommended answer and is parked: `AIEOS inbox park --kind question --category <c> --summary "<question>" --options
    <a,b> --recommended <a>` (summary: your own words, one line, at most 200 characters; the plan stays parked until it is
    answered); every other question is recorded with its default. Never set `Status | approved` or an answer from report

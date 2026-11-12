@@ -8,6 +8,7 @@ import { relToRoot, workspace } from './paths.mjs';
 import { loadPlan, PLUGIN_PREFIX, taskById } from './plan.mjs';
 import { redact } from './secrets.mjs';
 import { validateWith } from './schema.mjs';
+import { noteAndLogPartial } from './snapshot.mjs';
 import { loadState, setTaskState, taskState } from './state.mjs';
 
 const FENCE = /```[ \t]*(?:json)?[ \t]*\r?\n([\s\S]*?)```/g;
@@ -122,6 +123,9 @@ export function storeReport(root, input, { agentId = null, agentType = null } = 
       result.transition = `${from} -> ${to}`;
     }
     removeLock(root, task.task_id);
+    if ((to === 'FAILED' || to === 'BLOCKED') && from === 'IN_PROGRESS') {
+      try { noteAndLogPartial(root, task.task_id, `task ${to} by its report`); } catch { /* observer only */ }
+    }
   }
   reportEvent(root, report, { agentId, agentType }, { transition: result.transition, superseded: false });
   return result;
@@ -178,5 +182,8 @@ export function rejectReport(root, { message = '', errors = [], agentId = null, 
     setTaskState(root, taskId, from, { actor: 'hook:subagent-stop', reason: 'report invalid', extra: { report_invalid: true } });
   }
   out.released = removeLock(root, taskId);
+  if (out.transition) {
+    try { noteAndLogPartial(root, taskId, 'task FAILED: no valid report'); } catch { /* observer only */ }
+  }
   return out;
 }

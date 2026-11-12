@@ -119,3 +119,48 @@ test('doctor on a healthy workspace passes', () => {
   assert.equal(r.code, 0, r.stdout);
   assert.match(r.stdout, /No errors/);
 });
+
+const OLD_IGNORE = '# my own\nlocks.json\nmy-local-notes.txt\nevents.jsonl\n';
+
+test('doctor warns about missing .gitignore entries and --repair appends them without removing user lines', () => {
+  const dir = project();
+  const file = path.join(dot(dir), '.gitignore');
+  fs.writeFileSync(file, OLD_IGNORE);
+  const diag = aieos(dir, ['doctor', '--json']);
+  const f = diag.json.findings.find((x) => x.code === 'gitignore');
+  assert.ok(f, JSON.stringify(diag.json.findings));
+  assert.equal(f.level, 'warn');
+  assert.equal(f.fixable, true);
+  for (const e of ['state.json.bak', 'snapshots.json', 'snapshots/', 'integration.json', 'migrations/']) assert.ok(f.missing.includes(e), e);
+  assert.ok(!f.missing.includes('locks.json'));
+  assert.equal(fs.readFileSync(file, 'utf8'), OLD_IGNORE, 'diagnosis writes nothing');
+
+  const fix = aieos(dir, ['doctor', '--repair', '--json']);
+  assert.equal(fix.code, 0, fix.stdout + fix.stderr);
+  assert.ok(fix.json.actions.some((a) => a.action === 'gitignore'));
+  assert.ok(!fix.json.findings.some((x) => x.code === 'gitignore'), 'clean after the repair');
+  const after = fs.readFileSync(file, 'utf8');
+  assert.ok(after.startsWith(OLD_IGNORE.trimEnd()), 'user lines kept in place');
+  assert.match(after, /^state\.json\.bak$/m);
+  assert.match(after, /^snapshots\/$/m);
+  assert.equal(after.split('\n').filter((l) => l === 'locks.json').length, 1, 'no duplicates');
+});
+
+test('aieos migrate (and --dry-run) completes an existing .gitignore', () => {
+  const dir = project();
+  const file = path.join(dot(dir), '.gitignore');
+  fs.writeFileSync(file, OLD_IGNORE);
+  const dry = aieos(dir, ['migrate', '--dry-run', '--json']);
+  assert.equal(dry.code, 0, dry.stdout + dry.stderr);
+  assert.ok(dry.json.gitignore.missing.includes('state.json.bak'));
+  assert.deepEqual(dry.json.gitignore.added, []);
+  assert.equal(fs.readFileSync(file, 'utf8'), OLD_IGNORE);
+
+  const run = aieos(dir, ['migrate', '--json']);
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.ok(run.json.gitignore.added.includes('snapshots/'));
+  assert.match(aieos(dir, ['migrate']).stdout, /Nothing to migrate/);
+  const after = fs.readFileSync(file, 'utf8');
+  assert.ok(after.includes('my-local-notes.txt'));
+  assert.match(after, /^migrations\/$/m);
+});

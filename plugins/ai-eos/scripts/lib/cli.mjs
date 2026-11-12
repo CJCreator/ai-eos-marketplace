@@ -159,7 +159,7 @@ Release     release prepare --version <v> · release status · release mark-depl
             approval status [plan|release]
 Context     checkpoint · completion-report
 Autopilot   autopilot propose [--json] · autopilot status · autopilot evaluate · autopilot replan --reason <text> · inbox [list] [--all] [--json] (decisions waiting for the developer)
-            inbox park --kind question --category security|data_loss|scope_conflict --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2]
+            inbox park --kind question --category security|data_loss|scope_conflict|waiver --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2]
 Notify      notify detect [--write] [--json] (find desktop/webhook channels; --write adds them to notify.channels) · notify test [--json] (send one test notification)
 Features    worktree new <name> [--base <ref>] (git worktree on ai-eos/<name> with its own workflow) · worktree list · worktree remove <name> [--force]
 Human-only  typed by the developer in Claude Code (never available to the model or this CLI):

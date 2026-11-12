@@ -5,12 +5,12 @@
 // question (parking only ever restricts: it holds work back until the developer answers).
 // There is deliberately NO answer subcommand: an item is answered only by the developer typing
 // /ai-eos:decide D-NNN <option> (UserPromptExpansion hook).
-import { QUESTION_CATEGORIES } from '../lib/autopilot.mjs';
+import { PARKABLE_CATEGORIES } from '../lib/autopilot.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { featureInboxes } from '../lib/features.mjs';
 import { loadInbox, openItem, renderItem } from '../lib/inbox.mjs';
 
-const PARK_USAGE = 'aieos inbox park --kind question --category security|data_loss|scope_conflict --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2] [--json]';
+const PARK_USAGE = 'aieos inbox park --kind question --category security|data_loss|scope_conflict|waiver --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2] [--json]';
 const USAGE = `Usage: aieos inbox [list] [--all] [--all-features] [--json] · ${PARK_USAGE}  (answers: only the typed /ai-eos:decide D-NNN <option>)`;
 
 const csv = (v) => (typeof v === 'string' ? v.split(',').map((x) => x.trim()).filter(Boolean) : []);
@@ -19,7 +19,7 @@ function park({ root, flags, out }) {
   const kind = flags.kind;
   if (kind !== 'question') throw new UsageError(`Only questions can be parked from the CLI (--kind question).\nUsage: ${PARK_USAGE}`);
   const category = flags.category;
-  if (!QUESTION_CATEGORIES.includes(category)) throw new UsageError(`--category must be one of ${QUESTION_CATEGORIES.join(', ')}.\nUsage: ${PARK_USAGE}`);
+  if (!PARKABLE_CATEGORIES.includes(category)) throw new UsageError(`--category must be one of ${PARKABLE_CATEGORIES.join(', ')}.\nUsage: ${PARK_USAGE}`);
   const summary = typeof flags.summary === 'string' ? flags.summary.trim() : '';
   if (summary.length < 5) throw new UsageError(`--summary <text> (at least 5 characters) is required.\nUsage: ${PARK_USAGE}`);
   const options = csv(flags.options);

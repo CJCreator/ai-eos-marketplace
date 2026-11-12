@@ -84,7 +84,7 @@ and the number of dispatches, not the number of requirements: merge trivial work
    --fail-on-findings" --category security --mandatory`. Do **not** register a check for a category that does not
    apply (e.g. typecheck for plain JavaScript), and never register placeholder commands such as `echo` or `true`.
    Note the category in plan.md's Test strategy. You never record it NOT APPLICABLE (the engine refuses for a mandatory
-   category): verification parks an inbox question and the developer types `/ai-eos:decide waive <category> <reason>`.
+   category): verification parks an inbox question (category `waiver`, always parked) and the developer types `/ai-eos:decide waive <category> <reason>`.
    Post-deployment smoke checks are added **without** `--mandatory` (they cannot pass before deployment).
 8. **Baseline.** One call: `aieos check run-many <every registered CHK> --if-stale`. Setup already ran the baselines,
    so a check whose paths are unchanged reuses its PASS and only a check you just registered (or one whose files

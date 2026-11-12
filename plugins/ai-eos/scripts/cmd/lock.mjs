@@ -11,7 +11,7 @@ import { syncApprovalState } from '../lib/preconditions.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
 import { loadSession } from '../lib/resume.mjs';
 import { speculativeDeps } from '../lib/schedule.mjs';
-import { dropSnapshot, latestSnapshot, partialWorkNote, recordTaskSnapshot } from '../lib/snapshot.mjs';
+import { dropSnapshot, latestSnapshot, noteAndLogPartial, partialWorkNote, recordTaskSnapshot } from '../lib/snapshot.mjs';
 import { cancelSpeculativeTask, reconcileSpeculative, recordSpeculative, runningSpeculative, supersedeSpeculative } from '../lib/speculative.mjs';
 import { loadState, setTaskState, setWorkflowState, taskState } from '../lib/state.mjs';
 
@@ -57,16 +57,7 @@ export function unclaimedLocks(root, { now = Date.now(), graceMs = RELAUNCH_GRAC
   });
 }
 
-/**
- * The partial-work note of a task whose agent stopped without finishing (also logged: event `partial_work`), or null
- * when it changed nothing. Exported for the commands that end a task unfinished (FAILED, BLOCKED, resume).
- */
-export function noteAndLogPartial(root, taskId, why) {
-  let note = null;
-  try { note = partialWorkNote(root, taskId); } catch { note = null; }
-  if (note) appendEvent(root, 'partial_work', { task_id: taskId, reason: why, note });
-  return note;
-}
+export { noteAndLogPartial };
 
 const zombieText = (dropped) => dropped.map((d) => `Dropped the lock of ${d.task_id} (${d.state}: its agent is done)${d.partial_work ? `. ${d.partial_work}` : ''}`).join('\n');
 
@@ -170,7 +161,7 @@ export async function run({ root, args, flags, out }) {
     const batch = flags.ids !== undefined;
     const ids = reserveIds(taskId, flags);
     if (!ids.length) throw new UsageError(USAGE);
-    let plan = null;
+    let plan;
     try { plan = loadPlan(root).plan; } catch { plan = null; }
     const locked = new Set(loadLocks(root).locks.map((l) => l.task_id));
     for (const id of ids) {
@@ -223,7 +214,7 @@ export async function run({ root, args, flags, out }) {
     return 0;
   }
   if (sub === 'release' && adhocAgentFor(taskId) && !loadLocks(root).locks.some((l) => l.task_id === taskId)) {
-    let known = false;
+    let known;
     try { known = Boolean(taskById(loadPlan(root).plan, taskId)); } catch { known = false; }
     if (!known) {
       out.print(`${taskId} was not reserved`, { ok: true, removed: false, reservation: true });

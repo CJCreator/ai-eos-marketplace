@@ -211,7 +211,7 @@ export function startCommand(p) {
 export function findArchive(wtRoot, workflowId) {
   if (!workflowId) return null;
   const dir = path.join(workspace(wtRoot).eng, 'archive');
-  let names = [];
+  let names;
   try { names = fs.readdirSync(dir); } catch { return null; }
   for (const n of names.filter((x) => x === workflowId || x.startsWith(`${workflowId}-`)).sort().reverse()) {
     try {
@@ -247,7 +247,7 @@ export function worktreeStatus(mainRoot, entry, { known = null, self = null } = 
     row.percent = archived.final_state === 'COMPLETED' ? 100 : null;
     row.eta_ms = archived.final_state === 'COMPLETED' ? 0 : null;
   } else {
-    let s = null;
+    let s;
     try { s = readJson(workspace(entry.path).state, null); } catch { s = null; }
     if (s && (!entry.workflow_id || s.workflow_id === entry.workflow_id)) {
       row.state = s.state ?? null;
@@ -308,7 +308,7 @@ export function removeWorktree(root, name, { force = false } = {}) {
 }
 
 function walk(dir, base, out) {
-  let entries = [];
+  let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
   for (const e of entries) {
     const rel = `${base}/${e.name}`;
@@ -364,7 +364,7 @@ export function restoreBaseWorkspace(root) {
   }
   // Drop directories the removals emptied (git does not track empty ones; this keeps the tree tidy).
   const prune = (dir) => {
-    let entries = [];
+    let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) if (e.isDirectory()) prune(path.join(dir, e.name));
     try { if (!fs.readdirSync(dir).length) fs.rmdirSync(dir); } catch { /* not empty */ }

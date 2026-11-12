@@ -15,10 +15,13 @@ export async function run({ root, flags, out }) {
   if (!result.ok) {
     throw new RuleError('Migration refused; nothing was changed', result.files.filter((f) => f.status === 'error').map((f) => `${f.file}: ${f.error}`));
   }
-  const pending = result.files.some((f) => f.status === 'migrate' || f.status === 'migrated');
+  const ig = result.gitignore;
+  const pending = result.files.some((f) => f.status === 'migrate' || f.status === 'migrated') || Boolean(ig?.missing.length);
+  const igLine = ig?.missing.length ? [`- ${ig.file}: ${result.dryRun ? 'would add' : 'added'} ${ig.missing.join(', ')}`] : [];
   const lines = [
     result.dryRun ? 'Migration plan (dry run, nothing written):' : (pending ? 'Migration done:' : 'Nothing to migrate.'),
     ...result.files.map(describe),
+    ...igLine,
     ...(result.backup ? [`Originals saved in ${result.backup}/`] : []),
     ...result.warnings.map((w) => `! ${w}`),
   ];

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { RuleError } from './errors.mjs';
 import { atomicWrite, nowIso, readText, updateJson, withLock } from './io.mjs';
+import { addMissingIgnoreEntries, missingIgnoreEntries } from './gitignore.mjs';
 import { workspace } from './paths.mjs';
 import { SCHEMA_VERSIONS, validateWith, versionProblem } from './schema.mjs';
 
@@ -128,7 +129,9 @@ function plan(root) {
 /**
  * Upgrade the workspace's versioned files. All files are planned and validated first; nothing is written when any file
  * cannot be migrated (ok: false). Originals are copied to engineering/.ai-eos/migrations/<stamp>/ before they are replaced.
- * Returns { ok, dryRun, files: [{ kind, file, from, to, status, steps, error }], backup, warnings }.
+ * An existing engineering/.ai-eos/.gitignore also gets the entries this plugin version needs (never removing a line):
+ * `gitignore: { file, missing, added }` (null when the file does not exist; `missing` is what a dry run would add).
+ * Returns { ok, dryRun, files: [{ kind, file, from, to, status, steps, error }], gitignore, backup, warnings }.
  * status: 'current' | 'migrate' (dry run) | 'migrated' | 'absent' | 'error'.
  */
 export function migrateWorkspace(root, { dryRun = false } = {}) {
@@ -168,6 +171,14 @@ export function migrateWorkspace(root, { dryRun = false } = {}) {
       e.status = 'migrated';
     }
   }
-  const files = entries.map(({ text, path: _p, ...rest }) => rest);
-  return { ok: !bad, dryRun, files, backup, warnings };
+  let gitignore = null;
+  const ignoreFile = `${ws.dot}/.gitignore`;
+  if (!bad) {
+    const missing = missingIgnoreEntries(ignoreFile);
+    if (missing) {
+      gitignore = { file: rel(ws, ignoreFile), missing, added: !dryRun && missing.length ? addMissingIgnoreEntries(ignoreFile) : [] };
+    }
+  }
+  const files = entries.map(({ text: _text, path: _p, ...rest }) => rest);
+  return { ok: !bad, dryRun, files, gitignore, backup, warnings };
 }

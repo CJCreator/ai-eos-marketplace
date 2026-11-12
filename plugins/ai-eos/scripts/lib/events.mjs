@@ -6,9 +6,9 @@
 // Event shape: { ts: ISO-8601, seq: number, type: string, ...fields }. Types and their fields:
 //   state     { from, to, actor, reason }
 //   task      { task_id, from, to, actor, reason }
-//   dispatch  { task_id, agent, subagent_type, model, wave, rank, critical, scheduling, description }
+//   dispatch  { task_id, agent, subagent_type, model, wave, rank, critical, scheduling, description, relaunch }  (relaunch: true when the task already held a lock whose agent is gone and `tasks dispatch` hands it out again)
 //   report    { task_id, agent_id, agent_type, status, valid, transition, superseded }
-//   lock      { task_id, action: 'acquired'|'bound'|'released'|'stale'|'orphaned', agent_id }  ('orphaned': freed by `aieos resume --apply`)
+//   lock      { task_id, action: 'acquired'|'bound'|'released'|'stale'|'orphaned'|'zombie'|'speculative'|'confirmed', agent_id }  ('orphaned': freed by `aieos resume --apply`; 'zombie': the lock of a REPORTED/VERIFIED/FAILED/BLOCKED task dropped by `lock sweep` or a dispatch; 'speculative'/'confirmed': a speculative start cancelled / confirmed)
 //   agent     { action: 'start'|'stop', agent_type, agent_id, task_id, session_id }  (AI-EOS subagent began/ended; SubagentStart/SubagentStop hooks; task_id on stop only, when known; session_id on start only: the parent Claude Code session)
 //   reservation { id, action: 'reserved'|'bound'|'released'|'orphaned', agent_type, agent_id }  (ad-hoc IDs, lib/adhoc.mjs)
 //   resume    { session_id, released, reservations, tasks_ready }  (`aieos resume --apply` freed what a dead session left: lock task_ids, reservation ids, tasks set back to READY)
@@ -23,6 +23,11 @@
 //   held_by_model     { tasks: [{ task_id, model, cap, adhoc? }], scheduling }   (ready work that waited because its model family was at its cap)
 //   blocked_by_overlap { tasks: [{ task_id, conflicts_with }], scheduling }      (ready work that waited because its files_owned overlapped a running task)
 //   spilled   { tasks: [{ task_id, from, to, cap }], scheduling }                 (work dispatched on a cheaper family because its own was full)
+//   partial_work { task_id, reason, note }                                         (a task ended unfinished and left changed files; `note` names them and the `aieos task revert` hint; reason e.g. 'lock released', 'task set BLOCKED', 'report rejected')
+//   revert    { task_id, action: 'revert'|'undo', restored, deleted, refused, snapshot_id }  (`aieos task revert`)
+//   speculative { task_id, action: 'cancelled'|'confirmed', dep, lost_ms, saved_ms, restored, deleted, refused }  (speculative starts, lib/speculative.mjs)
+//   integration { action: 'unattributed-write', task_id, agent_id, files, suspects }  (tree changes no report or hook record explains, lib/integration.mjs)
+//   inbox_open { id, kind, summary, blocks }  /  inbox_answer { id, kind, option, by, grant_id }  /  grant_used { grant_id, from_item, category, scope, uses, key }  (decision inbox, lib/inbox.mjs)
 //   settle    { settled, needs_attention, skipped, checks }                       (`aieos tasks settle`: counts and task ids of one batch verification)
 //   clock     { action: 'started'|'parked', budget_minutes, attempt, reason }     (`aieos review clock`: the final review and verification window, lib/verifyclock.mjs)
 // dispatch and the lock `acquired` event also carry `model` (the family the task actually runs on) and `spilled_from`.
@@ -41,7 +46,7 @@ const SUMMARY_MAX = 160;
 /** The rotated logs of this workspace, oldest first (events.1.jsonl, events.2.jsonl, …). */
 export function rotatedEventFiles(root) {
   const dot = workspace(root).dot;
-  let names = [];
+  let names;
   try { names = fs.readdirSync(dot); } catch { return []; }
   return names.map((n) => /^events\.(\d+)\.jsonl$/.exec(n)).filter(Boolean)
     .sort((a, b) => Number(a[1]) - Number(b[1])).map((m) => `${dot}/${m[0]}`);
@@ -128,7 +133,7 @@ export function readEvents(root, { since = 0, types = null, last = null, all = f
   const want = types ? new Set(types) : null;
   const out = [];
   for (const file of files) {
-    let text = '';
+    let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
       if (!line) continue;

@@ -46,7 +46,7 @@ export function readJson(p, fallback = null) {
   try {
     return JSON.parse(text);
   } catch (err) {
-    throw new Error(`Invalid JSON in ${p}: ${err.message}`);
+    throw new Error(`Invalid JSON in ${p}: ${err.message}`, { cause: err });
   }
 }
 
@@ -194,7 +194,7 @@ export function withLock(lockPath, fn, { timeoutMs = 8000, staleMs = 15000 } = {
       if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
       if (err.code === 'EEXIST' && breakStale(lockPath, staleMs)) continue;
       if (Date.now() - start > timeoutMs) {
-        throw new Error(`Timed out waiting for lock ${lockPath}`);
+        throw new Error(`Timed out waiting for lock ${lockPath}`, { cause: err });
       }
       sleepSync(15 + Math.floor(Math.random() * 20));
     }
@@ -227,7 +227,7 @@ export function updateJson(p, fallback, mutate) {
       try {
         current = JSON.parse(text);
       } catch (err) {
-        throw new Error(`Invalid JSON in ${p}: ${err.message}`);
+        throw new Error(`Invalid JSON in ${p}: ${err.message}`, { cause: err });
       }
     }
     const result = mutate(current);

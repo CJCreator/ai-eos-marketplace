@@ -68,7 +68,7 @@ function copyInto(src, dest, keep = null) {
  */
 export function completeArchive(root, id) {
   const base = path.join(workspace(root).eng, 'archive');
-  let names = [];
+  let names;
   try { names = fs.readdirSync(base); } catch { return null; }
   for (const n of names.filter((x) => x === id || x.startsWith(`${id}-`)).sort().reverse()) {
     try {

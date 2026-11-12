@@ -14,6 +14,7 @@ import { appendEntry, table, writeSection } from './markers.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
 import { redact } from './secrets.mjs';
+import { noteAndLogPartial } from './snapshot.mjs';
 import { cancelSpeculative } from './speculative.mjs';
 import { loadState, setTaskState, setWorkflowState, taskState } from './state.mjs';
 
@@ -124,6 +125,11 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
   return { item, created };
 }
 
+/** Log the partial-work note of a task that just went BLOCKED (its lock is already gone); never throws. */
+function partialNote(root, taskId) {
+  try { noteAndLogPartial(root, taskId, 'task BLOCKED by recovery'); } catch { /* observer only */ }
+}
+
 /**
  * Bring the workflow state in line with the recovery items after a crash between the two writes (the item is
  * updated first, the workflow and the tasks after). Idempotent; returns the actions taken.
@@ -145,6 +151,7 @@ export function reconcileRecovery(root) {
       try {
         setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} exhausted ${item.max_attempts} attempts (reconciled)` });
         actions.push({ action: 'task_blocked', task_id: taskId });
+        partialNote(root, taskId);
       } catch { /* a concurrent or illegal transition is left as it is */ }
     }
     setWorkflowState(root, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} (${item.check_id}) is BLOCKED after ${item.attempts.length} attempts (reconciled)` });
@@ -252,6 +259,7 @@ export function runCheckWithRecovery(root, checkId) {
       if (['PENDING', 'READY', 'IN_PROGRESS'].includes(taskState(states, taskId))) continue;
       try {
         setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} exhausted its attempts; awaiting autopilot re-plan` });
+        partialNote(root, taskId);
       } catch { /* terminal */ }
     }
     updateJson(workspace(root).recovery, EMPTY, (data) => {
@@ -272,6 +280,7 @@ export function runCheckWithRecovery(root, checkId) {
       if (['PENDING', 'READY', 'IN_PROGRESS'].includes(taskState(states, taskId))) continue;
       try {
         setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} exhausted ${item.max_attempts} attempts` });
+        partialNote(root, taskId);
       } catch { /* task already in a terminal state */ }
     }
     setWorkflowState(root, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} (${checkId}) failed ${item.max_attempts} correction attempts` });

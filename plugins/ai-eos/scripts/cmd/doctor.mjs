@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite, lockStaleReason, nowIso, readJson, withLock } from '../lib/io.mjs';
+import { addMissingIgnoreEntries, missingIgnoreEntries } from '../lib/gitignore.mjs';
 import { checkVersion } from '../lib/migrate.mjs';
 import { pluginRoot, workspace } from '../lib/paths.mjs';
 import { validateWith } from '../lib/schema.mjs';
@@ -149,9 +150,28 @@ export function runDoctor(root, { repair = false } = {}) {
   walk(ws.dot, visit, { skip: (d) => d === ws.logs });
   walk(ws.eng, (full, name) => { if (name.startsWith('ai-eos.config.json.')) visit(full, name); }, { recursive: false });
 
+  // .gitignore of the workspace: entries a newer plugin version needs (runtime files that would otherwise show up in git).
+  const ignoreFile = `${ws.dot}/.gitignore`;
+  let missingIgnore;
+  try { missingIgnore = missingIgnoreEntries(ignoreFile) ?? []; } catch { missingIgnore = []; }
+  if (missingIgnore.length) {
+    add('warn', 'gitignore', `${relOf(ws, ignoreFile)} lacks ${missingIgnore.length} entr${missingIgnore.length === 1 ? 'y' : 'ies'} for runtime files: ${missingIgnore.join(', ')} (\`aieos migrate\` or \`aieos doctor --repair\` adds them)`, { file: relOf(ws, ignoreFile), fixable: true, missing: missingIgnore });
+  }
+
   // Repair.
   let repaired = false;
   if (repair) {
+    if (missingIgnore.length) {
+      try {
+        const added = addMissingIgnoreEntries(ignoreFile);
+        if (added.length) {
+          actions.push({ action: 'gitignore', message: `Added ${added.join(', ')} to ${relOf(ws, ignoreFile)}` });
+          repaired = true;
+        }
+      } catch (err) {
+        add('error', 'repair-failed', `Could not update ${relOf(ws, ignoreFile)}: ${err.message}`);
+      }
+    }
     for (const full of staleFiles) {
       try {
         fs.unlinkSync(full);

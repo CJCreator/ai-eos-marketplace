@@ -211,6 +211,7 @@ export async function run({ root, args, flags, out }) {
     const notes = [
       dispatches.length && sel.blocked_by_overlap.length ? overlapText(sel.blocked_by_overlap).slice(2) : '',
       heldText(sel.held_by_model).slice(2), spilledText(spilled).slice(2),
+      ...dispatches.filter((d) => d.partial_work_note).map((d) => `${d.partial_work_note.replace(/\.$/, '')} (its packet carries the files, not the revert hint)`),
     ].filter(Boolean).map((n) => `\n\n${n}.`).join('');
     const launchLine = (d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.prompt}`;
     const relaunchText = relaunch.length

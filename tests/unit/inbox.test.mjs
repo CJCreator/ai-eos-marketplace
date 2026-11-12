@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { answerItem, consumeGrant, openItem, openItems, parkedTasks } from '../../plugins/ai-eos/scripts/lib/inbox.mjs';
+import { evaluatePlan } from '../../plugins/ai-eos/scripts/lib/autopilot.mjs';
 import { selectDispatchable } from '../../plugins/ai-eos/scripts/lib/schedule.mjs';
 import { evaluateCommand } from '../../plugins/ai-eos/scripts/lib/policy.mjs';
 import { AIEOS, aieos, cleanup, decisionOf, hook, read, readJson, tempProject, write } from '../helpers/env.mjs';
@@ -262,6 +263,21 @@ describe('aieos inbox park (orchestrator parks a blocking question)', () => {
     assert.equal(decisionOf(bash(dir, `node "${AIEOS}" inbox --json`, BE)), 'allow', 'listing is read-only');
     assert.match(message(decide(dir, 'D-001 headers')), /D-001 answered "headers".*requirements\.md/);
     assert.match(read(dir, 'engineering/requirements.md'), /Store tokens in cookies or headers\?.*\*\*headers\*\*/);
+  });
+});
+
+describe('waiver category', () => {
+  test('inbox park accepts category waiver and autopilot always holds the plan for it, whatever questions.ask lists', () => {
+    const dir = tempProject('node-web');
+    dirs.push(dir);
+    const r = aieos(dir, ['inbox', 'park', '--kind', 'question', '--category', 'waiver', '--summary', 'typecheck does not apply: plain JavaScript', '--options', 'waive,keep', '--recommended', 'waive', '--json']);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.item.category, 'waiver');
+    assert.match(aieos(dir, ['inbox', 'park', '--kind', 'question', '--category', 'style', '--summary', 'x']).stderr, /security, data_loss, scope_conflict, waiver/);
+    const plan = { tasks: [{ task_id: 'BE-001', depends_on: [], files_owned: ['src/**'], files_deleted: [] }] };
+    const policy = { questions: { ask: [] }, allowed_paths: ['src/**'], forbidden_paths: [], max_tasks: 20, max_estimate_minutes: 240 };
+    const v = evaluatePlan(plan, policy, null, { root: dir });
+    assert.ok(v.reasons.some((x) => /open blocking question D-001 \(waiver\)/.test(x)), v.reasons.join('\n'));
   });
 });
 

@@ -134,7 +134,7 @@ function merge(root, config, out) {
   const drafts = loadDrafts(root);
   if (!drafts.length) throw new RuleError('No drafts to merge: expected engineering/.ai-eos/drafts/PLANDR-NNN.json');
   const ws = workspace(root);
-  let raw = null;
+  let raw;
   try {
     raw = readJson(ws.tasks, null);
   } catch (err) {
@@ -183,7 +183,7 @@ export async function run({ root, args, flags, out }) {
     const raw = readJson(ws.tasks, null);
     const task = raw?.tasks?.find((t) => t.task_id === taskId);
     if (!task) throw new RuleError(`Unknown task ${taskId}`);
-    const state = loadState(root);
+    loadState(root);
     const running = loadLocks(root).locks.find((l) => l.task_id === taskId);
     if (running) throw new RuleError(`${taskId} is locked (running); wait for its report, then amend and re-dispatch`);
     task.files_owned = [...new Set([...(task.files_owned || []), ...addFiles])];

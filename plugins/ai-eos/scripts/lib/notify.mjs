@@ -400,7 +400,7 @@ export async function deliver(job) {
 
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 if (process.argv[2] === '--deliver' && process.argv[1] && real(process.argv[1]) === real(SELF)) {
-  let job = null;
+  let job;
   try { job = JSON.parse(process.env.AIEOS_NOTIFY_JOB || 'null'); } catch { job = null; }
   delete process.env.AIEOS_NOTIFY_JOB;
   if (job) {

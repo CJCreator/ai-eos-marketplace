@@ -36,7 +36,7 @@ command, exit code, output log and hash.
 3. **Categories without a registered check.** A mandatory *category* that genuinely does not apply and has no
    registered check (e.g. typecheck for plain JavaScript) can only be waived by the developer: `aieos check record …
    --verdict "NOT APPLICABLE"` is refused for it. Park an inbox question (`aieos inbox park --kind question --category
-   scope_conflict --summary "<category> does not apply: <specific reason>" --options waive,keep --recommended waive`)
+   waiver --summary "<category> does not apply: <specific reason>" --options waive,keep --recommended waive`)
    and name the line the developer types, `/ai-eos:decide waive <category> <reason>`. A *registered* mandatory check can
    never be NOT APPLICABLE; remove it by re-planning instead.
    A check that should run but cannot (missing tool, no network) is recorded `BLOCKED` with the reason; it still

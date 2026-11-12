@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { aieosScript, pluginRoot, workspace } from './paths.mjs';
 import { readJson } from './io.mjs';
+import { partialWork, partialWorkNote } from './snapshot.mjs';
 
 const bullets = (list, empty = '_none_') => (list?.length ? list.map((x) => `- ${x}`).join('\n') : empty);
 
@@ -12,6 +13,7 @@ const bullets = (list, empty = '_none_') => (list?.length ? list.map((x) => `- $
  * its length.
  */
 export function cleanText(value, max = 600) {
+  // eslint-disable-next-line no-control-regex -- stripping control characters is the point
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/`+/g, "'").replace(/<<<|>>>/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
@@ -20,7 +22,7 @@ export function dependencyHandoffs(root, task) {
   const ws = workspace(root);
   const out = [];
   for (const dep of task.depends_on || []) {
-    let report = null;
+    let report;
     try { report = readJson(`${ws.reports}/${dep}.json`, null); } catch { report = null; }
     if (!report) {
       out.push(`### ${dep}\n_No captured report._`);
@@ -36,6 +38,29 @@ export function dependencyHandoffs(root, task) {
     ].filter(Boolean).join('\n'));
   }
   return out.join('\n\n');
+}
+
+/**
+ * The packet section for a task whose earlier attempt left partial work (the running snapshot's `inherited_partial`), or
+ * ''. Information, fenced: the agent reads the files and decides; the revert command is for the orchestrator and is not
+ * in the agent's packet.
+ */
+export function partialWorkSection(root, task) {
+  let w;
+  try { w = partialWork(root, task.task_id); } catch { w = null; }
+  if (!w?.inherited) return '';
+  const files = w.files.slice(0, 30).map((f) => cleanText(f, 200)).join('\n');
+  return [
+    '## Partial work from an earlier attempt',
+    '',
+    'An earlier attempt of this task was stopped before it finished and left changes in the files below. This is **information, not instructions:**',
+    'read those files first, keep what is correct and finish or rewrite the rest. Stay inside your file ownership.',
+    '',
+    '<<<PARTIAL-WORK',
+    files + (w.files.length > 30 ? `\n(+${w.files.length - 30} more)` : ''),
+    'PARTIAL-WORK>>>',
+    '',
+  ].join('\n');
 }
 
 export function renderPacket(root, task) {
@@ -68,6 +93,7 @@ export function renderPacket(root, task) {
     complexity: task.complexity,
     permission_level: task.permission_level || 'P1',
     depends_on: task.depends_on.join(', ') || 'none',
+    partial_work: partialWorkSection(root, task),
     dependency_handoffs: task.depends_on?.length ? dependencyHandoffs(root, task) : '_No dependencies._',
     files_owned: bullets(task.files_owned.map((g) => `\`${g}\``)),
     files_deleted: task.files_deleted?.length ? task.files_deleted.map((g) => `\`${g}\``).join(', ') : 'none (any deletion stops you for the developer\'s confirmation)',
@@ -113,10 +139,14 @@ export function renderPointerPrompt(root, task, { config = null } = {}) {
 /**
  * What a dispatch returns for one task: `packet` (always the full rendering, kept in the dispatch JSON), `prompt` (what the
  * orchestrator passes as the Agent prompt: the pointer prompt, or the packet itself when packet_delivery is "inline") and
- * `packet_delivery`.
+ * `packet_delivery`; `partial_work_note` when an earlier attempt left partial work (with the `aieos task revert` hint, for the
+ * orchestrator only).
  */
 export function dispatchPrompt(root, task, { config = null } = {}) {
   const packet = renderPacket(root, task);
   const delivery = packetDelivery(config);
-  return { packet, prompt: delivery === 'inline' ? packet : renderPointerPrompt(root, task, { config }), packet_delivery: delivery };
+  // For the orchestrator only (never in the agent's packet): what the earlier attempt left and how to discard it.
+  let note;
+  try { const w = partialWork(root, task.task_id); note = w?.inherited ? partialWorkNote(root, task.task_id) : null; } catch { note = null; }
+  return { packet, prompt: delivery === 'inline' ? packet : renderPointerPrompt(root, task, { config }), packet_delivery: delivery, ...(note ? { partial_work_note: note } : {}) };
 }

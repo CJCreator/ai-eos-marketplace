@@ -296,3 +296,61 @@ test('lock release --stale and plain lock release print the partial-work note an
   assert.deepEqual(latestSnapshot(dir, 'IO-001').inherited_partial, ['src/io/new.js']);
   assert.match(partialWorkNote(dir, 'IO-001'), /An earlier attempt of IO-001 left partial work in 1 file/);
 });
+
+test('the dispatch packet of a task with inherited partial work lists the files, fenced, without the revert hint', () => {
+  const dir = project();
+  acquireLock(dir, IO1, { config: CONFIG });
+  write(dir, 'src/io/new.js', 'partial\n');
+  aieos(dir, ['lock', 'release', 'IO-001', '--json']);
+  acquireLock(dir, IO1, { config: CONFIG });
+  const r = aieos(dir, ['task', 'packet', 'IO-001', '--json']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.json.packet, /## Partial work from an earlier attempt/);
+  assert.match(r.json.packet, /<<<PARTIAL-WORK\nsrc\/io\/new\.js\nPARTIAL-WORK>>>/);
+  assert.ok(!/task revert/.test(r.json.packet), 'the revert hint is for the orchestrator only');
+  // A task without partial work has no such section.
+  const clean = aieos(dir, ['task', 'packet', 'IO-002', '--json']);
+  assert.ok(!/Partial work/.test(clean.json.packet));
+});
+
+test('a rejected report that FAILs the task logs the partial-work note after the lock is removed', async () => {
+  const dir = project();
+  acquireLock(dir, IO1, { config: CONFIG });
+  write(dir, 'src/io/new.js', 'partial\n');
+  const { bindAgent } = await import('../../plugins/ai-eos/scripts/lib/locks.mjs');
+  bindAgent(dir, 'IO-001', 'agent-1', 'ai-eos:backend-engineer');
+  setTaskState(dir, 'IO-001', 'IN_PROGRESS', { actor: 'orchestrator', reason: 'test' });
+  const { rejectReport } = await import('../../plugins/ai-eos/scripts/lib/reports.mjs');
+  const out = rejectReport(dir, { message: 'no report', errors: ['missing block'], agentId: 'agent-1' });
+  assert.equal(out.transition, 'IN_PROGRESS -> FAILED');
+  const events = read(dir, 'engineering/.ai-eos/events.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.ok(events.some((e) => e.type === 'partial_work' && e.task_id === 'IO-001' && /src\/io\/new\.js/.test(e.note)));
+});
+
+test('aieos resume --apply prints and logs the partial-work note of each orphan it releases', async () => {
+  const dir = project();
+  acquireLock(dir, IO1, { config: CONFIG });
+  write(dir, 'src/io/new.js', 'partial\n');
+  setTaskState(dir, 'IO-001', 'IN_PROGRESS', { actor: 'orchestrator', reason: 'test' });
+  const { recordSessionStart } = await import('../../plugins/ai-eos/scripts/lib/resume.mjs');
+  recordSessionStart(dir, 'sess-new', { now: new Date(Date.now() + 60000).toISOString() });
+  const r = aieos(dir, ['resume', '--apply']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Partial work of IO-001 remains in 1 file\(s\): src\/io\/new\.js/);
+  const j = aieos(dir, ['resume', '--json']);
+  assert.equal(j.json.orphans.length, 0, 'second run finds nothing');
+  const events = read(dir, 'engineering/.ai-eos/events.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.ok(events.some((e) => e.type === 'partial_work' && e.task_id === 'IO-001'));
+});
+
+test('aieos resume --apply --json carries partial_work and reconciled', async () => {
+  const dir = project();
+  acquireLock(dir, IO1, { config: CONFIG });
+  write(dir, 'src/io/new.js', 'partial\n');
+  setTaskState(dir, 'IO-001', 'IN_PROGRESS', { actor: 'orchestrator', reason: 'test' });
+  const { recordSessionStart } = await import('../../plugins/ai-eos/scripts/lib/resume.mjs');
+  recordSessionStart(dir, 'sess-new', { now: new Date(Date.now() + 60000).toISOString() });
+  const r = aieos(dir, ['resume', '--apply', '--json']);
+  assert.ok(Array.isArray(r.json.reconciled));
+  assert.match(r.json.done.find((d) => d.action === 'release_lock').partial_work, /IO-001/);
+});

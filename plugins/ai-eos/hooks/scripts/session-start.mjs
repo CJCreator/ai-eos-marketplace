@@ -14,7 +14,7 @@ import path from 'node:path';
 runHook('session-start', async (input) => {
   const root = hookRoot(input);
   // Host version: a notice when Claude Code is older than the plugin supports, silence when unknown. Never blocks.
-  let host = null;
+  let host;
   try { host = hostVersion(input); } catch { host = null; }
   const hostNote = host && belowMinimum(host.version) ? `⚠️ ${oldHostMessage(host.version)}` : null;
   if (!hasWorkspace(root)) {

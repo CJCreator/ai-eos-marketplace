@@ -31,6 +31,10 @@ export const NEVER_TAGS = Object.freeze([
 ]);
 
 export const QUESTION_CATEGORIES = ['security', 'data_loss', 'scope_conflict'];
+// A waiver request (a mandatory check category the plan wants waived) is a developer decision: parked and blocking whatever
+// `questions.ask` lists, never answered with a default. Not part of the policy's `questions.ask` (the developer cannot opt out).
+export const ALWAYS_PARKED_CATEGORIES = ['waiver'];
+export const PARKABLE_CATEGORIES = [...QUESTION_CATEGORIES, ...ALWAYS_PARKED_CATEGORIES];
 export const RECOVERY_DEFAULTS = Object.freeze({ auto_reopen: 1, auto_replan: 1 });
 
 // Forbidden by default, grouped for the summary. Root-anchored globs.
@@ -224,7 +228,7 @@ function openBlockingQuestions(root, ask) {
   } catch {
     return [];
   }
-  return (inbox?.items || []).filter((i) => i.status === 'open' && i.kind === 'question' && (!i.category || ask.includes(i.category)));
+  return (inbox?.items || []).filter((i) => i.status === 'open' && i.kind === 'question' && (!i.category || ALWAYS_PARKED_CATEGORIES.includes(i.category) || ask.includes(i.category)));
 }
 
 /**

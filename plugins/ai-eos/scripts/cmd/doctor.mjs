@@ -10,6 +10,7 @@ import { addMissingIgnoreEntries, missingIgnoreEntries } from '../lib/gitignore.
 import { checkVersion } from '../lib/migrate.mjs';
 import { pluginRoot, workspace } from '../lib/paths.mjs';
 import { validateWith } from '../lib/schema.mjs';
+import { deadBatches, repairDeadBatches } from '../lib/settle-batch.mjs';
 
 const TMP_STALE_MS = 60 * 1000;
 const RESERVATION_STALE_MS = 10 * 60 * 1000;
@@ -150,6 +151,13 @@ export function runDoctor(root, { repair = false } = {}) {
   walk(ws.dot, visit, { skip: (d) => d === ws.logs });
   walk(ws.eng, (full, name) => { if (name.startsWith('ai-eos.config.json.')) visit(full, name); }, { recursive: false });
 
+  // Settle batches (`tasks settle` workers): a queued or running batch whose worker is gone (or whose workflow ended).
+  let deadWorkers;
+  try { deadWorkers = deadBatches(root); } catch { deadWorkers = []; }
+  for (const d of deadWorkers) {
+    add('warn', 'dead-settle-worker', `settle batch ${d.id} is ${d.status} but its worker is gone (${d.reason}${d.pid ? `, pid ${d.pid}` : ''}); its tasks stay REPORTED: run \`aieos tasks settle\` again (\`aieos doctor --repair\` marks the batch failed)`, { file: `${relOf(ws, ws.dot)}/settle/${d.id}.json`, fixable: true });
+  }
+
   // .gitignore of the workspace: entries a newer plugin version needs (runtime files that would otherwise show up in git).
   const ignoreFile = `${ws.dot}/.gitignore`;
   let missingIgnore;
@@ -161,6 +169,17 @@ export function runDoctor(root, { repair = false } = {}) {
   // Repair.
   let repaired = false;
   if (repair) {
+    if (deadWorkers.length) {
+      try {
+        const ids = repairDeadBatches(root);
+        if (ids.length) {
+          actions.push({ action: 'settle-batch', message: `Marked settle batch ${ids.join(', ')} failed (its worker is gone)` });
+          repaired = true;
+        }
+      } catch (err) {
+        add('error', 'repair-failed', `Could not update the settle batches: ${err.message}`);
+      }
+    }
     if (missingIgnore.length) {
       try {
         const added = addMissingIgnoreEntries(ignoreFile);

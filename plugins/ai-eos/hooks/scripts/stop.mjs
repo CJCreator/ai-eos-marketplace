@@ -11,6 +11,7 @@ import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
 import { loadLocks } from '../../scripts/lib/locks.mjs';
 import { hasWorkspace } from '../../scripts/lib/paths.mjs';
 import { loadRecovery } from '../../scripts/lib/recovery.mjs';
+import { activeBatch } from '../../scripts/lib/settle-batch.mjs';
 import { loadState, setWorkflowState } from '../../scripts/lib/state.mjs';
 
 const ACTIVE = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
@@ -67,7 +68,14 @@ runHook('stop', async (input) => {
     const work = actionableWork(root);
     const named = (id) => unmet.some((u) => u.startsWith(`${id} FAILED`));
     if (work.dispatchable.length) unmet.push(`Tasks ready but not dispatched: ${work.dispatchable.join(', ')} (aieos tasks dispatch)`);
-    if (work.settle.length) unmet.push(`Reported tasks not yet settled: ${work.settle.join(', ')} (aieos tasks settle)`);
+    if (work.settle.length) {
+      // A background settle batch is already verifying them: wait for it instead of starting another settle.
+      let batch = null;
+      try { batch = activeBatch(root); } catch { /* a broken batch file never fails the hook */ }
+      unmet.push(batch
+        ? `Reported tasks not yet settled: ${work.settle.join(', ')} (settle batch ${batch.id} is ${batch.status}: wait for it with aieos tasks settle --wait)`
+        : `Reported tasks not yet settled: ${work.settle.join(', ')} (aieos tasks settle)`);
+    }
     for (const id of work.failing.filter((c) => !named(c))) unmet.push(`${id} FAILED and has no recovery record`);
   }
   if (unmet.length) {

@@ -2,10 +2,12 @@
 //
 // With many agents running at once, one orchestrator turn per finished task (read report, read diff, run checks,
 // `task done`) is the bottleneck. `settle` handles every REPORTED task in one pass:
-//   - a task is ELIGIBLE for automatic verification when it is low risk: complexity <= M, not P2, not critical
-//     priority, no open recovery item, a valid completed report, every recorded change (report files and the
-//     PostToolUse touch record) inside its files_owned, no open blocker finding, and (M only) it did not run on a
-//     spilled-down model;
+//   - a task is ELIGIBLE for automatic verification when its report is valid and completed, none of its own
+//     recovery items is open, every recorded change (report files and the PostToolUse touch record) is inside its
+//     files_owned, and no blocker finding is open. Complexity up to settle.max_complexity (default L) qualifies; L
+//     tasks and M tasks dispatched on a spilled-down model also need agent tests that all passed (report
+//     tests_executed). P2 and critical tasks settle as well, on check evidence, and come back in `review_required`:
+//     the completion gate wants a code-review record for them (review.required_for);
 //   - the checks of all eligible tasks run once (one `check run-many --if-stale`, plus scoped runs for checks
 //     that declare a scoped_command), and every eligible task whose checks all PASS goes through the same
 //     `markTaskDone` core as `aieos task done`, so every precondition (evidence newer than the report, fresh
@@ -14,6 +16,7 @@
 //     and failure-recovery. A failing check is never recovered here, and a FAIL taken while other tasks held
 //     locks (concurrent) is reported, never marked done.
 // This module holds the decisions (pure where possible); process spawning and `markTaskDone` are injected.
+import { loadConfig, reviewRequired } from './config.mjs';
 import { readEvents } from './events.mjs';
 import { loadFindings } from './findings.mjs';
 import { matchAny } from './glob.mjs';
@@ -26,8 +29,10 @@ import { loadTouched } from './touched.mjs';
 import { loadReport } from './trace.mjs';
 
 export const COMPLEXITY_ORDER = ['XS', 'S', 'M', 'L', 'XL'];
-/** Highest complexity that may be settled without the orchestrator reading the diff. */
-export const MAX_SETTLE_COMPLEXITY = 'M';
+/** Highest complexity settled without the orchestrator reading the diff (settle.max_complexity). */
+export const MAX_SETTLE_COMPLEXITY = 'L';
+/** Complexity from which a task needs passing agent tests to settle (settle.agent_tests_from). */
+export const AGENT_TESTS_FROM = 'L';
 /** A scoped run substitutes its files into one command line: keep that line bounded. */
 export const MAX_SCOPED_FILES = 100;
 
@@ -94,18 +99,30 @@ export function reportProblems(report) {
   return problems;
 }
 
+/** Did the agent run tests and every one of them pass? (`tests_executed` non-empty, every entry `result: passed`.) */
+export function agentTestsPassed(report) {
+  const tests = report?.tests_executed;
+  return Array.isArray(tests) && tests.length > 0 && tests.every((t) => t?.result === 'passed');
+}
+
 /**
  * Pure tier decision. `facts`: { reportProblems[], openRecovery[{id,check_id}], changes: {files, outside},
- * blockers[{id,title}], spilled: string|null }. Returns the reasons the task needs the orchestrator; [] = eligible.
+ * blockers[{id,title}], spilled: string|null, agentTests: boolean, maxComplexity?, agentTestsFrom? }. Returns the
+ * reasons the task needs the orchestrator; [] = eligible. P2 and critical priority are not reasons: those tasks
+ * settle and are listed in `review_required` (reviewRequired, lib/config.mjs).
  */
 export function eligibilityReasons(task, facts) {
   const reasons = [...(facts.reportProblems || [])];
+  const cap = facts.maxComplexity ?? MAX_SETTLE_COMPLEXITY;
+  const capRank = COMPLEXITY_ORDER.indexOf(cap);
+  const testsRank = COMPLEXITY_ORDER.indexOf(facts.agentTestsFrom ?? AGENT_TESTS_FROM);
   const rank = COMPLEXITY_ORDER.indexOf(task.complexity);
-  if (rank === -1 || rank > COMPLEXITY_ORDER.indexOf(MAX_SETTLE_COMPLEXITY)) {
-    reasons.push(`complexity ${task.complexity ?? 'unknown'} is above ${MAX_SETTLE_COMPLEXITY}: orchestrator diff review required`);
+  if (rank === -1) reasons.push(`complexity ${task.complexity ?? 'unknown'} is not a known size: orchestrator diff review required`);
+  else if (rank > capRank) reasons.push(`complexity ${task.complexity} is above ${cap}: orchestrator diff review required`);
+  else if (!facts.agentTests) {
+    if (rank >= testsRank) reasons.push(`complexity ${task.complexity} needs passing agent tests (tests_executed): orchestrator diff review required`);
+    else if (facts.spilled && task.complexity === 'M') reasons.push(`M task dispatched on a spilled-down model (${facts.spilled}) needs passing agent tests (tests_executed): orchestrator diff review required`);
   }
-  if ((task.permission_level || 'P1') === 'P2') reasons.push('P2 task: orchestrator diff review required');
-  if (task.priority === 'critical') reasons.push('critical priority: orchestrator diff review required');
   if (facts.openRecovery?.length) {
     reasons.push(`open recovery item ${facts.openRecovery.map((i) => `${i.id} (${i.check_id})`).join(', ')}: continue with the failure-recovery procedure`);
   }
@@ -115,7 +132,6 @@ export function eligibilityReasons(task, facts) {
     reasons.push('no recorded changes (the report lists no files and the touch record has none): orchestrator diff review required');
   }
   if (facts.blockers?.length) reasons.push(`open blocker finding ${facts.blockers.map((f) => f.id).join(', ')}: resolve it first`);
-  if (facts.spilled && task.complexity === 'M') reasons.push(`M task dispatched on a spilled-down model (${facts.spilled}): orchestrator diff review required`);
   return reasons;
 }
 
@@ -208,14 +224,23 @@ const DEPENDENCY_LINE = /^Dependency \S+ is /;
  *   runChecks({ full, scoped }) -> Map<check_id, { verdict, evidence_id, reused, concurrent, scoped, error }>
  *   markDone(taskId) -> { evidence: [...], labels: [...] }   (throws RuleError, as `task done` does)
  * Returns { ok, settled[], needs_attention[{task_id, reasons[], next, failed_checks?}], skipped[{task_id, reason}],
- *   checks: { full[], scoped[], results[] }, evidence: {task: [EV...]} }; `dryRun` runs nothing and returns what would be settled.
+ *   review_required[task_id] (settled tasks that need a code-review record before the gate), checks: { full[], scoped[],
+ *   results[] }, evidence: {task: [EV...]} }; `dryRun` runs nothing and returns what would be settled.
+ * `config` (default: loadConfig(root)) supplies settle.max_complexity, settle.agent_tests_from and review.required_for.
  */
-export async function settleTasks(root, io, { dryRun = false, plan = null } = {}) {
+export async function settleTasks(root, io, { dryRun = false, plan = null, config = null } = {}) {
   plan ??= loadPlan(root).plan;
+  config ??= loadConfig(root).config;
   const state = loadState(root);
   const reported = (plan?.tasks || []).filter((t) => taskState(state, t.task_id) === 'REPORTED');
-  const result = { ok: true, settled: [], needs_attention: [], skipped: [], checks: { full: [], scoped: [], results: [] }, evidence: {} };
+  const result = { ok: true, settled: [], needs_attention: [], skipped: [], review_required: [], checks: { full: [], scoped: [], results: [] }, evidence: {} };
   if (!reported.length) return result;
+
+  // Settings (the default when a key is absent or invalid).
+  const settleCfg = config.settle && typeof config.settle === 'object' ? config.settle : {};
+  const maxComplexity = COMPLEXITY_ORDER.includes(settleCfg.max_complexity) ? settleCfg.max_complexity : MAX_SETTLE_COMPLEXITY;
+  const agentTestsFrom = COMPLEXITY_ORDER.includes(settleCfg.agent_tests_from) ? settleCfg.agent_tests_from : AGENT_TESTS_FROM;
+  const needsReview = (task) => reviewRequired(task, config, state.tasks?.[task.task_id]);
 
   // Facts, read once.
   const openRecovery = loadRecovery(root).items.filter((i) => i.status === 'OPEN' || i.status === 'BLOCKED');
@@ -233,13 +258,26 @@ export async function settleTasks(root, io, { dryRun = false, plan = null } = {}
 
   let candidates = [];
   for (const task of reported) {
+    // Recovery is per task: an item names the tasks it blocks. A task that only shares a check with an item naming
+    // other tasks waits for that item; only the named tasks need attention.
+    const named = openRecovery.filter((i) => (i.task_ids || []).includes(task.task_id));
+    if (!named.length) {
+      const waiting = openRecovery.find((i) => (task.validation || []).some((v) => v.check_id === i.check_id));
+      if (waiting) {
+        result.skipped.push({ task_id: task.task_id, reason: `waits for ${waiting.id} on ${waiting.check_id}` });
+        continue;
+      }
+    }
     const report = loadReport(root, task.task_id);
     const facts = {
       reportProblems: reportProblems(report),
-      openRecovery: openRecovery.filter((i) => (i.task_ids || []).includes(task.task_id) || (task.validation || []).some((v) => v.check_id === i.check_id)),
+      openRecovery: named,
       changes: changeFacts(task, report, touched),
       blockers: blockers.filter((f) => (f.task_ids || []).includes(task.task_id) || String(f.source || '').endsWith(`:${task.task_id}`) || (f.file && matchAny(cleanRel(f.file), task.files_owned || [], ANCHORED))),
       spilled: spillMarker(dispatches.get(task.task_id)),
+      agentTests: agentTestsPassed(report),
+      maxComplexity,
+      agentTestsFrom,
     };
     const reasons = eligibilityReasons(task, facts);
     if (reasons.length) needs(task, reasons, facts.openRecovery.length ? { next: 'failure-recovery' } : {});
@@ -283,6 +321,7 @@ export async function settleTasks(root, io, { dryRun = false, plan = null } = {}
   if (dryRun) {
     result.dry_run = true;
     result.would_settle = candidates.map((t) => t.task_id);
+    result.review_required = candidates.filter(needsReview).map((t) => t.task_id);
     return finish(result, attention);
   }
 
@@ -309,6 +348,7 @@ export async function settleTasks(root, io, { dryRun = false, plan = null } = {}
       const done = io.markDone(task.task_id);
       result.settled.push(task.task_id);
       result.evidence[task.task_id] = done?.evidence ?? [];
+      if (needsReview(task)) result.review_required.push(task.task_id);
     } catch (err) {
       if (!(err instanceof RuleError)) throw err;
       const details = Array.isArray(err.details) && err.details.length ? err.details : [err.message];

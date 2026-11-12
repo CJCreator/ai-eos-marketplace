@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import { listEvidence } from './checks.mjs';
 import { readEvents } from './events.mjs';
+import { loadInbox } from './inbox.mjs';
 import { speculativeTiming } from './speculative.mjs';
 import { loadConfig } from './config.mjs';
 import { readJson } from './io.mjs';
@@ -549,5 +550,222 @@ export function renderPromptsReport(r) {
   lines.push('', r.suggested.length
     ? `Suggested allow rules (read-only only): ${r.suggested.join(', ')}\nTo add them to .claude/settings.json: aieos config install-settings --auto --apply-suggested`
     : 'No allow rules to suggest: the prompts left are not for read-only commands.');
+  return lines.join('\n');
+}
+
+// ---- Where the time went waiting (`aieos report timing --waits`, 2.1.0) ----------------------
+// The workflow's wall time, split into buckets. Each moment falls in exactly one bucket, checked in this order:
+//   dead_agent            from an agent's last sign of life (tool event) until its lock was removed as stale or orphaned, or
+//                         handed out again by a `relaunch` dispatch
+//   agents                a lock is held by a running agent (a `zombie` lock counts until the agent stopped or reported)
+//   waiting_for_developer AWAITING_APPROVAL or BLOCKED, a parked verify clock, or an inbox item that blocks work, from
+//                         inbox_open to inbox_answer
+//   orchestrator          no lock and no wait, and the gap to the next event is shorter than IDLE_GAP_MS
+//   idle                  the same gap is IDLE_GAP_MS or longer, or it follows a `stall` event (Stop hook)
+// The window runs from the first history entry to COMPLETED (or to now).
+
+export const WAIT_BUCKETS = ['agents', 'orchestrator', 'waiting_for_developer', 'idle', 'dead_agent'];
+export const IDLE_GAP_MS = 5 * 60 * 1000;
+const WAITING_RUN_BUCKETS = new Set(['waiting_for_developer', 'idle', 'dead_agent']);
+const WAIT_STATES = new Set(['AWAITING_APPROVAL', 'BLOCKED']);
+const BLOCKING_KINDS = new Set(['plan', 'unblock', 'budget', 'recovery']);
+const LONGEST = 5;
+
+const safely = (fn, fallback) => { try { return fn(); } catch { return fallback; } };
+const round1 = (v) => Math.round(v * 10) / 10;
+const minutesOf = (ms) => round1(ms / 60000);
+
+/** Epoch ms of the last sign of life of an agent before `ms`: a tool event of its agent_id or task, else the lock start. */
+function lastActivity(events, o, ms) {
+  let last = o.start;
+  for (const e of events) {
+    if (e._ms > ms) break;
+    if (e._ms <= last) continue;
+    const mine = (e.type === 'tool' || e.type === 'agent') && ((o.agent_id && e.agent_id === o.agent_id) || (e.type === 'tool' && e.task_id && e.task_id === o.task_id));
+    if (mine) last = e._ms;
+  }
+  return last;
+}
+
+/**
+ * Busy lock intervals from the lock events: { bucket: 'agents'|'dead_agent', task_id, start, end } (epoch ms).
+ * A lock removed as `stale` or `orphaned` (or handed out again by a `relaunch` dispatch) means its agent was gone:
+ * the time from the agent's last sign of life to that moment is dead_agent time. A `zombie` lock (its task already
+ * ended) counts only until the agent stopped or the task reported.
+ */
+function lockIntervals(events, endMs) {
+  const out = [];
+  const open = new Map();
+  const push = (bucket, o, start, end) => out.push({ bucket, task_id: o.task_id, start, end: Math.max(start, end) });
+  const closeDead = (o, end) => {
+    const dead = Math.min(end, lastActivity(events, o, end));
+    push('agents', o, o.start, dead);
+    push('dead_agent', o, dead, end);
+  };
+  const doneAt = (o, end) => {
+    const hit = events.find((e) => e._ms >= o.start && e._ms <= end && ((e.type === 'agent' && e.action === 'stop' && o.agent_id && e.agent_id === o.agent_id) || (e.type === 'report' && e.task_id === o.task_id)));
+    return hit ? hit._ms : end;
+  };
+  for (const e of events) {
+    const key = e.task_id || e.agent_id || '?';
+    if (e.type === 'dispatch' && e.relaunch) {
+      const o = open.get(key);
+      if (o) { open.delete(key); closeDead(o, e._ms); }
+      open.set(key, { task_id: key, agent_id: null, start: e._ms });
+      continue;
+    }
+    if (e.type !== 'lock') continue;
+    if (e.action === 'acquired' || e.action === 'bound') {
+      const o = open.get(key);
+      if (!o) open.set(key, { task_id: key, agent_id: e.agent_id ?? null, start: e._ms });
+      else if (!o.agent_id && e.agent_id) o.agent_id = e.agent_id;
+    } else if (e.action === 'released' || e.action === 'speculative' || e.action === 'zombie' || e.action === 'stale' || e.action === 'orphaned') {
+      const o = open.get(key);
+      if (!o) continue;
+      open.delete(key);
+      if (e.action === 'stale' || e.action === 'orphaned') closeDead(o, e._ms);
+      else push('agents', o, o.start, e.action === 'zombie' ? doneAt(o, e._ms) : e._ms);
+    }
+  }
+  for (const o of open.values()) push('agents', o, o.start, endMs);
+  return out;
+}
+
+/** Index of the last event at or before `ms` in the time-sorted list, or -1. */
+function lastEventAtOrBefore(events, ms) {
+  let lo = 0;
+  let hi = events.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (events[mid]._ms <= ms) { found = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return found;
+}
+
+/**
+ * Attribute the workflow's wall time to the wait buckets (see the notes above). Returns
+ * { window: { start, end, ms, completed }, workflow_state, buckets: { <bucket>: { ms, minutes, percent } },
+ *   longest_waits: [{ bucket, start, end, minutes, waited_for }] (up to five, longest first) }.
+ * Reads the event log (rotated logs too), state.json and inbox.json. Pure apart from those reads.
+ */
+export function waitsTiming(root, { now = new Date().toISOString() } = {}) {
+  const nowMs = Date.parse(now);
+  const state = safely(() => loadState(root), null);
+  const history = (state?.history || []).map((h) => ({ at: Date.parse(h.at), to: h.to })).filter((h) => Number.isFinite(h.at)).sort((a, b) => a.at - b.at);
+  const events = safely(() => readEvents(root, { all: true }), []).map((e) => ({ ...e, _ms: Date.parse(e.ts) })).filter((e) => Number.isFinite(e._ms)).sort((a, b) => a._ms - b._ms || (a.seq ?? 0) - (b.seq ?? 0));
+  const startMs = history[0]?.at ?? events[0]?._ms ?? null;
+  const zero = Object.fromEntries(WAIT_BUCKETS.map((b) => [b, { ms: 0, minutes: 0, percent: 0 }]));
+  if (startMs === null) return { window: null, workflow_state: state?.state ?? null, buckets: zero, longest_waits: [] };
+  const completedAt = history.find((h) => h.to === 'COMPLETED' && h.at >= startMs)?.at ?? null;
+  const endMs = completedAt ?? Math.max(nowMs, events.at(-1)?._ms ?? nowMs, startMs);
+  const clip = (iv) => ({ ...iv, start: Math.max(startMs, iv.start), end: Math.min(endMs, iv.end) });
+  const intervals = [];
+
+  for (const iv of lockIntervals(events, endMs)) intervals.push({ ...clip(iv), label: iv.bucket === 'dead_agent' ? `dead agent on ${iv.task_id}` : `agent on ${iv.task_id}` });
+  for (let i = 0; i < history.length; i++) {
+    if (WAIT_STATES.has(history[i].to)) intervals.push({ ...clip({ bucket: 'waiting_for_developer', start: history[i].at, end: history[i + 1]?.at ?? endMs }), label: `state ${history[i].to}` });
+  }
+  let parkAt = null;
+  for (const e of events) {
+    if (e.type !== 'clock') continue;
+    if (e.action === 'parked') parkAt = e._ms;
+    else if (e.action === 'started' && parkAt !== null) {
+      intervals.push({ ...clip({ bucket: 'waiting_for_developer', start: parkAt, end: e._ms }), label: 'verify clock parked' });
+      parkAt = null;
+    }
+  }
+  if (parkAt !== null) intervals.push({ ...clip({ bucket: 'waiting_for_developer', start: parkAt, end: endMs }), label: 'verify clock parked' });
+  // The developer's wait: an item opened until it is answered (inbox_open to inbox_answer; inbox.json fills in what the
+  // events no longer hold). Only items that block work count, so a note the developer can answer later is not a wait.
+  const asked = new Map();
+  for (const e of events) {
+    if (e.type === 'inbox_open') asked.set(e.id, { id: e.id, kind: e.kind, blocks: e.blocks, start: e._ms, end: null });
+    else if (e.type === 'inbox_answer' && asked.has(e.id) && asked.get(e.id).end === null) asked.get(e.id).end = e._ms;
+  }
+  for (const it of safely(() => loadInbox(root).items, [])) {
+    const start = Date.parse(it.created_at);
+    if (!Number.isFinite(start)) continue;
+    const answered = it.status === 'answered' && Number.isFinite(Date.parse(it.answer?.at)) ? Date.parse(it.answer.at) : null;
+    const prev = asked.get(it.id);
+    asked.set(it.id, { id: it.id, kind: it.kind, blocks: it.blocks, start, end: answered ?? (it.status === 'answered' ? prev?.end ?? null : null) });
+  }
+  for (const it of asked.values()) {
+    const blocking = (Array.isArray(it.blocks) && it.blocks.length > 0) || BLOCKING_KINDS.has(it.kind);
+    if (blocking) intervals.push({ ...clip({ bucket: 'waiting_for_developer', start: it.start, end: it.end ?? endMs }), label: `${it.id} (${it.kind})` });
+  }
+
+  // Every boundary of every interval and event splits the window into slices that share one classification.
+  const bounds = new Set([startMs, endMs]);
+  for (const iv of intervals) { bounds.add(iv.start); bounds.add(iv.end); }
+  for (const e of events) if (e._ms > startMs && e._ms < endMs) bounds.add(e._ms);
+  for (const h of history) if (h.at > startMs && h.at < endMs) bounds.add(h.at);
+  const points = [...bounds].filter((t) => Number.isFinite(t) && t >= startMs && t <= endMs).sort((a, b) => a - b);
+
+  const slices = [];
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (b <= a) continue;
+    const mid = a + (b - a) / 2;
+    const covering = intervals.filter((iv) => iv.start <= mid && mid < iv.end);
+    const dead = covering.filter((iv) => iv.bucket === 'dead_agent');
+    const busy = covering.filter((iv) => iv.bucket === 'agents');
+    const waiting = covering.filter((iv) => iv.bucket === 'waiting_for_developer');
+    if (dead.length) slices.push({ a, b, bucket: 'dead_agent', labels: dead.map((x) => x.label) });
+    else if (busy.length) slices.push({ a, b, bucket: 'agents', labels: busy.map((x) => x.label) });
+    else if (waiting.length) slices.push({ a, b, bucket: 'waiting_for_developer', labels: waiting.map((x) => x.label) });
+    else {
+      // The gap between two events: idle when long or when it follows a stall, else orchestrator activity.
+      const at = lastEventAtOrBefore(events, mid);
+      const prev = at >= 0 ? events[at] : null;
+      const next = events[at + 1] ?? null;
+      const gapStart = prev?._ms ?? startMs;
+      const gapEnd = next?._ms ?? endMs;
+      if (prev?.type === 'stall') slices.push({ a, b, bucket: 'idle', labels: ['idle after a stall (Stop hook)'] });
+      else if (gapEnd - gapStart >= IDLE_GAP_MS) slices.push({ a, b, bucket: 'idle', labels: [`no activity for ${minutesOf(gapEnd - gapStart)} min after ${prev ? prev.type : 'workflow start'}`] });
+      else slices.push({ a, b, bucket: 'orchestrator', labels: [] });
+    }
+  }
+
+  // Contiguous slices of one bucket make a run; the waiting runs are the candidates for the five longest.
+  const runs = [];
+  for (const s of slices) {
+    const last = runs.at(-1);
+    if (last && last.bucket === s.bucket && last.end === s.a) {
+      last.end = s.b;
+      for (const l of s.labels) if (!last.labels.includes(l)) last.labels.push(l);
+    } else runs.push({ bucket: s.bucket, start: s.a, end: s.b, labels: [...s.labels] });
+  }
+  const total = endMs - startMs;
+  const buckets = {};
+  for (const b of WAIT_BUCKETS) {
+    const ms = slices.filter((s) => s.bucket === b).reduce((n, s) => n + (s.b - s.a), 0);
+    buckets[b] = { ms, minutes: minutesOf(ms), percent: total ? round1((ms / total) * 100) : 0 };
+  }
+  const longest = runs.filter((r) => WAITING_RUN_BUCKETS.has(r.bucket))
+    .sort((x, y) => (y.end - y.start) - (x.end - x.start) || x.start - y.start).slice(0, LONGEST)
+    .map((r) => ({ bucket: r.bucket, start: new Date(r.start).toISOString(), end: new Date(r.end).toISOString(), minutes: minutesOf(r.end - r.start), waited_for: r.labels.join('; ') || r.bucket }));
+  return {
+    window: { start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString(), ms: total, completed: Boolean(completedAt) },
+    workflow_state: state?.state ?? null,
+    buckets,
+    longest_waits: longest,
+  };
+}
+
+/** Text of the `--waits` section: the buckets in minutes and percent, then the five longest waits. */
+export function renderWaits(w) {
+  if (!w?.window) return 'Where the time went waiting: no workflow history yet.';
+  const head = `Where the time went (${fmt(w.window.ms)} from ${w.window.start}${w.window.completed ? ' to COMPLETED' : ' to now'}):`;
+  const lines = [head];
+  for (const b of WAIT_BUCKETS) {
+    const v = w.buckets[b];
+    lines.push(`  ${b.padEnd(21)} ${fmt(v.ms).padStart(8)}  ${v.minutes.toFixed(1).padStart(7)} min  ${v.percent.toFixed(1).padStart(5)}%`);
+  }
+  if (w.longest_waits.length) {
+    lines.push('', 'Five longest waits:');
+    for (const r of w.longest_waits) lines.push(`  ${fmt(r.minutes * 60000).padStart(8)}  ${r.bucket.padEnd(21)} ${r.start}  ${r.waited_for}`);
+  } else lines.push('', 'No waits longer than a moment.');
   return lines.join('\n');
 }

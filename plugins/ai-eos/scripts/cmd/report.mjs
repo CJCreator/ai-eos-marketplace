@@ -1,12 +1,18 @@
 import fs from 'node:fs';
 import { UsageError } from '../lib/errors.mjs';
 import { extractReport, validateReport } from '../lib/reports.mjs';
-import { buildPromptsReport, buildTiming, renderPromptsReport, renderTiming } from '../lib/timing.mjs';
+import { buildPromptsReport, buildTiming, renderPromptsReport, renderTiming, renderWaits, waitsTiming } from '../lib/timing.mjs';
 
 export async function run({ root, args, flags, out }) {
   const [sub, file] = args;
   if (sub === 'timing') {
     const t = buildTiming(root, undefined, { tokens: Boolean(flags.tokens) });
+    if (flags.waits) {
+      // `--waits` adds the wait buckets and the five longest waits after the usual report.
+      const waits = waitsTiming(root);
+      out.print(`${renderTiming(t)}\n\n${renderWaits(waits)}`, { ...t, waits });
+      return 0;
+    }
     out.print(renderTiming(t), t);
     return 0;
   }
@@ -15,7 +21,7 @@ export async function run({ root, args, flags, out }) {
     out.print(renderPromptsReport(r), r);
     return 0;
   }
-  if (sub !== 'validate' || !file) throw new UsageError('Usage: aieos report validate <file.json|file.md|-> [--agent-type ai-eos:<agent>] · aieos report timing [--tokens] · aieos report prompts');
+  if (sub !== 'validate' || !file) throw new UsageError('Usage: aieos report validate <file.json|file.md|-> [--agent-type ai-eos:<agent>] · aieos report timing [--tokens] [--waits] · aieos report prompts');
   const text = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
   let report;
   try {

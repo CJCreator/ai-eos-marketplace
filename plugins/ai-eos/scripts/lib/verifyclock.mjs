@@ -29,9 +29,18 @@ export function verifyBudgetMinutes(config) {
   return Number.isFinite(v) && v >= 1 ? Math.floor(v) : DEFAULT_VERIFY_BUDGET_MINUTES;
 }
 
-/** ISO time the tail began: the first INTEGRATING or VERIFYING entry of the workflow's history, or null. */
+/**
+ * ISO time the current tail began (per tail): the first INTEGRATING or VERIFYING entry after the last IN_PROGRESS or
+ * RECOVERING entry of the history (a rework sends the work back, so the next tail starts afresh). Null when the
+ * history has no such entry. Pure.
+ */
 export function tailStart(state) {
-  const hit = (state?.history || []).find((h) => h && (h.to === 'INTEGRATING' || h.to === 'VERIFYING'));
+  const history = Array.isArray(state?.history) ? state.history : [];
+  let lastRework = -1;
+  history.forEach((h, i) => {
+    if (h && (h.to === 'IN_PROGRESS' || h.to === 'RECOVERING')) lastRework = i;
+  });
+  const hit = history.find((h, i) => i > lastRework && h && (h.to === 'INTEGRATING' || h.to === 'VERIFYING'));
   return hit?.at ?? null;
 }
 
@@ -77,14 +86,16 @@ export function loadClock(root) {
 /**
  * Start the clock, or return the running one (idempotent: calling it again changes nothing). A parked clock is
  * replaced by a fresh window that starts now (attempt + 1). The first clock starts at the tail start recorded in the
- * workflow history (or now when the tail has not begun). Returns { record, created }.
+ * workflow history (or now when the tail has not begun). A running clock that started before the current tail
+ * (tailStart: a rework began a new tail) restarts at that tail's start (attempt + 1). Returns { record, created }.
  */
 export function startClock(root, { state, budgetMinutes, now = Date.now() }) {
   const existing = loadClock(root);
-  if (existing && !existing.parked_at) return { record: existing, created: false };
   const first = tailStart(state);
+  const newTail = Boolean(existing && !existing.parked_at && first && Date.parse(existing.started_at) < Date.parse(first));
+  if (existing && !existing.parked_at && !newTail) return { record: existing, created: false };
   const record = {
-    started_at: existing ? new Date(now).toISOString() : (first || new Date(now).toISOString()),
+    started_at: existing && !existing.parked_at ? first : existing ? new Date(now).toISOString() : (first || new Date(now).toISOString()),
     budget_minutes: budgetMinutes,
     attempt: existing ? (existing.attempt || 1) + 1 : 1,
   };

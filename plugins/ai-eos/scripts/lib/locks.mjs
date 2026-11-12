@@ -7,6 +7,7 @@ import { anyOverlap, matchAny } from './glob.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan, PLUGIN_PREFIX } from './plan.mjs';
+import { endTaskSnapshot } from './snapshot.mjs';
 
 const EMPTY = { locks: [] };
 const ANCHORED = { anchored: true };
@@ -58,7 +59,8 @@ export function addLock(root, task, { speculative = null, model = null, spilledF
 
 /**
  * Remove a task's lock. `action` names the event written ('released', 'stale' for a timed-out agent, 'orphaned' for
- * one of a dead session: lib/resume.mjs, 'speculative' for a speculative start cancelled: lib/speculative.mjs).
+ * one of a dead session: lib/resume.mjs, 'speculative' for a speculative start cancelled: lib/speculative.mjs, 'zombie'
+ * for the lock of a task that already left IN_PROGRESS: cmd/lock.mjs sweepZombieLocks). The task's running snapshot gets its end hashes.
  */
 export function removeLock(root, taskId, { action = 'released' } = {}) {
   let agentId = null;
@@ -68,7 +70,11 @@ export function removeLock(root, taskId, { action = 'released' } = {}) {
     data.locks = data.locks.filter((l) => l.task_id !== taskId);
     return before !== data.locks.length;
   });
-  if (removed) appendEvent(root, 'lock', { task_id: taskId, action, agent_id: agentId });
+  if (removed) {
+    // How the task left its owned files (lib/snapshot.mjs): what `aieos task revert` checks before it changes anything.
+    try { endTaskSnapshot(root, taskId); } catch { /* the snapshot is an aid; a lock release never fails on it */ }
+    appendEvent(root, 'lock', { task_id: taskId, action, agent_id: agentId });
+  }
   return removed;
 }
 

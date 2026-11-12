@@ -2,13 +2,14 @@
 // not yet VERIFIED may be dispatched (lib/schedule.mjs speculativeDeps). This module records each such dispatch
 // and undoes it when a dependency fails:
 //
-// - recordSpeculative, at dispatch (cmd/lock.mjs acquireLock): the base commit (`git rev-parse HEAD`) and every
-//   file inside the task's ownership with its SHA-256. A file that matches the base is restored from git later; a
-//   file that does not (dirty or untracked before the task started) is copied to engineering/.ai-eos/speculative/.
+// - recordSpeculative, at dispatch (cmd/lock.mjs acquireLock): the speculative record of the start. The file snapshot
+//   itself (base commit, every owned file with its SHA-256, copies of dirty or untracked ones) is the task snapshot of
+//   lib/snapshot.mjs, taken at every lock acquire; the record names it (`snapshot_id`) and keeps a copy of its `files`.
 //   No git stash is ever used: the stash is shared with every worktree and other sessions.
-// - cancelSpeculativeTask: release the lock (event action 'speculative'), put every owned file back exactly as it
-//   was at dispatch (files the task created are deleted), and move the task back to READY so it is re-queued.
-//   Only paths inside the task's ownership are touched; a path another running task owns is refused, not reverted.
+// - cancelSpeculativeTask: put every owned file back exactly as it was at dispatch (files the task created are deleted;
+//   lib/snapshot.mjs restoreTaskSnapshot, with all its never-revert rules), then release the lock (event action
+//   'speculative': the lock is held during the restore so no other task can claim the files meanwhile), and move the
+//   task back to READY so it is re-queued.
 // - cancelSpeculative(root, depTaskId): cancel every running speculative start that relied on depTaskId.
 // - reconcileSpeculative: confirm the starts whose dependencies are all VERIFIED (time saved), and cancel the ones
 //   with a dependency that failed: BLOCKED, FAILED, back in rework, or named by an unresolved recovery item.
@@ -16,30 +17,21 @@
 // Records live in engineering/.ai-eos/speculative.json: { entries: [{ id, task_id, deps, files_owned,
 // dispatched_at, base, git, files: [{ path, sha256, source: 'base'|'snapshot' }], status: 'running'|'confirmed'|
 // 'cancelled'|'superseded', confirmed_at, saved_ms, cancelled_at, lost_ms, reason, dep, restore }] }.
-import fs from 'node:fs';
-import path from 'node:path';
-import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { appendEvent } from './events.mjs';
-import { matchAny } from './glob.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { loadLocks, removeLock } from './locks.mjs';
 import { workspace } from './paths.mjs';
 import { loadRecovery } from './recovery.mjs';
+import { dropSnapshot, endTaskSnapshot, getSnapshot, recordTaskSnapshot, restoreTaskSnapshot } from './snapshot.mjs';
 import { loadState, setTaskState, taskState } from './state.mjs';
+import { loadTouched } from './touched.mjs';
 
-const ANCHORED = { anchored: true };
 const EMPTY = { entries: [] };
-const WALK_SKIP = new Set(['.git', 'node_modules', 'engineering']);
 // Dependency states that mean "this guess is wrong": the dependency failed, or went back to be redone.
 const FAILED_DEP = ['BLOCKED', 'FAILED', 'IN_PROGRESS', 'READY', 'PENDING'];
 
 export function speculativePath(root) {
   return `${workspace(root).dot}/speculative.json`;
-}
-
-function snapshotDir(root, id) {
-  return `${workspace(root).dot}/speculative/${id}`;
 }
 
 export function loadSpeculative(root) {
@@ -51,208 +43,40 @@ export function runningSpeculative(root, taskId) {
   return loadSpeculative(root).entries.find((e) => e.task_id === taskId && e.status === 'running') || null;
 }
 
-function git(root, args, opts = {}) {
-  return spawnSync('git', args, {
-    cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024, windowsHide: true,
-    env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' }, ...opts,
-  });
-}
-
-function gitBase(root) {
-  if (git(root, ['rev-parse', '--is-inside-work-tree']).stdout?.trim() !== 'true') return { git: false, base: null };
-  const head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']);
-  return { git: true, base: head.status === 0 ? head.stdout.trim() : null };
-}
-
-function walk(root, dir = '', out = []) {
-  let entries = [];
-  try {
-    entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const e of entries) {
-    const rel = dir ? `${dir}/${e.name}` : e.name;
-    if (e.isDirectory()) {
-      if (!WALK_SKIP.has(e.name)) walk(root, rel, out);
-    } else if (e.isFile()) out.push(rel);
-  }
-  return out;
-}
-
-/**
- * Files that exist now inside `globs` (POSIX paths relative to root; engineering/ excluded). In git: tracked and
- * untracked-not-ignored files; ignored files (node_modules, build output) are never recorded or reverted.
- */
-export function ownedFiles(root, globs, { isGit = gitBase(root).git } = {}) {
-  let files;
-  if (isGit) {
-    const r = git(root, ['ls-files', '-z', '-c', '-o', '--exclude-standard']);
-    files = [...new Set(String(r.stdout || '').split('\0').filter(Boolean))];
-  } else {
-    files = walk(root);
-  }
-  return files
-    .filter((f) => !f.startsWith('engineering/') && matchAny(f, globs, ANCHORED))
-    .filter((f) => {
-      try { return fs.statSync(path.join(root, f)).isFile(); } catch { return false; }
-    })
-    .sort();
-}
-
-function sha256(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-}
-
-/** Paths among `files` whose working-tree content equals their blob in `base` (git filters applied). */
-function cleanAtBase(root, base, files) {
-  if (!base || !files.length) return new Set();
-  const wanted = new Set(files);
-  const tree = git(root, ['ls-tree', '-r', '-z', base]);
-  const blobs = new Map();
-  for (const rec of String(tree.stdout || '').split('\0').filter(Boolean)) {
-    const m = /^\d+ blob ([0-9a-f]+)\t(.*)$/s.exec(rec);
-    if (m && wanted.has(m[2])) blobs.set(m[2], m[1]);
-  }
-  const tracked = files.filter((f) => blobs.has(f));
-  if (!tracked.length) return new Set();
-  const hashed = git(root, ['hash-object', '--stdin-paths'], { input: `${tracked.join('\n')}\n` });
-  const shas = String(hashed.stdout || '').trim().split('\n');
-  return new Set(tracked.filter((f, i) => shas[i] === blobs.get(f)));
-}
-
 /**
  * Record a speculative dispatch of `task` relying on the REPORTED dependencies `deps`. Must run before the agent
- * starts writing. A running record of the same task is superseded. Returns the record.
+ * starts writing. A running record of the same task is superseded. `snapshot`: the task snapshot taken for this
+ * dispatch (taken here, as kind 'speculative', when not given). Returns the record.
  */
-export function recordSpeculative(root, task, deps, { now = nowIso() } = {}) {
-  const { git: isGit, base } = gitBase(root);
-  const files = ownedFiles(root, task.files_owned || [], { isGit });
-  const clean = isGit ? cleanAtBase(root, base, files) : new Set();
-  const id = `${task.task_id}-${Date.parse(now) || Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  const dir = snapshotDir(root, id);
-  const recorded = files.map((f) => {
-    const abs = path.join(root, f);
-    const source = clean.has(f) ? 'base' : 'snapshot';
-    if (source === 'snapshot') {
-      fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
-      fs.copyFileSync(abs, path.join(dir, f));
-    }
-    return { path: f, sha256: sha256(abs), source };
-  });
+export function recordSpeculative(root, task, deps, { now = nowIso(), snapshot = null } = {}) {
+  const snap = snapshot || recordTaskSnapshot(root, task, { kind: 'speculative', now });
   const entry = {
-    id, task_id: task.task_id, deps: [...deps], files_owned: [...(task.files_owned || [])], dispatched_at: now,
-    base, git: isGit, files: recorded, status: 'running',
+    id: snap.id, task_id: task.task_id, deps: [...deps], files_owned: [...(task.files_owned || [])], dispatched_at: now,
+    base: snap.base, git: snap.git, snapshot_id: snap.id, files: snap.files, status: 'running',
   };
-  const superseded = [];
   updateJson(speculativePath(root), EMPTY, (data) => {
     data.entries = data.entries || [];
-    for (const e of data.entries) {
-      if (e.task_id === task.task_id && e.status === 'running') {
-        e.status = 'superseded';
-        superseded.push(e.id);
-      }
-    }
+    for (const e of data.entries) if (e.task_id === task.task_id && e.status === 'running') e.status = 'superseded';
     data.entries.push(entry);
   });
-  for (const old of superseded) fs.rmSync(snapshotDir(root, old), { recursive: true, force: true });
   return entry;
 }
 
-/** Mark a task's running record superseded (it was re-dispatched without speculation). Returns true when one was. */
+/**
+ * Mark a task's running record superseded (it was re-dispatched without speculation, or its lock was released by
+ * hand). Reverts nothing; the task snapshot stays for `aieos task revert`. Returns true when one was.
+ */
 export function supersedeSpeculative(root, taskId) {
-  const ids = [];
+  let any = false;
   updateJson(speculativePath(root), EMPTY, (data) => {
     for (const e of data.entries || []) {
       if (e.task_id === taskId && e.status === 'running') {
         e.status = 'superseded';
-        ids.push(e.id);
+        any = true;
       }
     }
   });
-  for (const id of ids) fs.rmSync(snapshotDir(root, id), { recursive: true, force: true });
-  return ids.length > 0;
-}
-
-/**
- * Put the task's owned files back to their content at dispatch. Pure file work, no state change.
- * Returns { restored: [path], deleted: [path], unchanged: n, refused: [{ path, reason }], mismatched: [path] }.
- * `otherLocks`: locks of other running tasks; a path any of them owns is refused (never reverted).
- */
-export function restoreOwned(root, entry, { otherLocks = [] } = {}) {
-  const recorded = new Map(entry.files.map((f) => [f.path, f]));
-  const now = ownedFiles(root, entry.files_owned, { isGit: entry.git });
-  const paths = [...new Set([...recorded.keys(), ...now])].sort();
-  const out = { restored: [], deleted: [], unchanged: 0, refused: [], mismatched: [] };
-  const fromBase = [];
-  for (const p of paths) {
-    if (!matchAny(p, entry.files_owned, ANCHORED) || p.startsWith('engineering/')) {
-      out.refused.push({ path: p, reason: `outside ${entry.task_id}'s ownership` });
-      continue;
-    }
-    const owner = otherLocks.find((l) => matchAny(p, l.files_owned || [], ANCHORED));
-    if (owner) {
-      out.refused.push({ path: p, reason: `owned by running task ${owner.task_id}` });
-      continue;
-    }
-    const abs = path.join(root, p);
-    const rec = recorded.get(p);
-    const present = fs.existsSync(abs);
-    if (!rec) {
-      if (present) {
-        fs.rmSync(abs, { force: true });
-        out.deleted.push(p);
-      }
-      continue;
-    }
-    if (present && sha256(abs) === rec.sha256) {
-      out.unchanged++;
-      continue;
-    }
-    if (rec.source === 'base' && entry.base) {
-      fromBase.push(p);
-    } else {
-      const saved = path.join(snapshotDir(root, entry.id), p);
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.copyFileSync(saved, abs);
-    }
-    out.restored.push(p);
-  }
-  if (fromBase.length) {
-    // In chunks, so a long list stays under the command-line limit (Windows: 32k characters).
-    const failed = [];
-    for (let i = 0; i < fromBase.length; i += 100) {
-      const chunk = fromBase.slice(i, i + 100);
-      if (git(root, ['checkout', entry.base, '--', ...chunk]).status !== 0) failed.push(...chunk);
-    }
-    if (failed.length) {
-      // Fall back to the blob itself (for example an index.lock held by another process).
-      for (const p of failed) {
-        const blob = git(root, ['show', `${entry.base}:${p}`], { encoding: 'buffer' });
-        if (blob.status === 0) {
-          fs.mkdirSync(path.dirname(path.join(root, p)), { recursive: true });
-          fs.writeFileSync(path.join(root, p), blob.stdout);
-        }
-      }
-    }
-  }
-  // `git checkout` applies the working-tree filters (core.autocrlf on Windows turns LF into CRLF), so the file
-  // can differ from what was there at dispatch. When it does, the raw blob is the exact bytes in most cases;
-  // keep whichever matches the recorded hash.
-  for (const p of fromBase) {
-    const abs = path.join(root, p);
-    if (fs.existsSync(abs) && sha256(abs) === recorded.get(p).sha256) continue;
-    const blob = git(root, ['cat-file', 'blob', `${entry.base}:${p}`], { encoding: 'buffer' });
-    if (blob.status === 0 && crypto.createHash('sha256').update(blob.stdout).digest('hex') === recorded.get(p).sha256) {
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, blob.stdout);
-    }
-  }
-  for (const p of out.restored) {
-    const abs = path.join(root, p);
-    if (!fs.existsSync(abs) || sha256(abs) !== recorded.get(p).sha256) out.mismatched.push(p);
-  }
-  return out;
+  return any;
 }
 
 /**
@@ -269,10 +93,14 @@ export function cancelSpeculativeTask(root, taskId, { dep = null, reason = 'spec
     return { task_id: taskId, cancelled: false, skipped: `${taskId} is already VERIFIED; re-plan it if ${dep || 'its dependency'} changes`, from, restore: null, lost_ms: 0 };
   }
   const why = dep ? `${reason}: dependency ${dep} failed verification` : reason;
+  // The lock stays until the files are back: a task that could claim them in between would be reverted on top of.
+  endTaskSnapshot(root, taskId);
+  const snap = getSnapshot(root, entry.snapshot_id || entry.id);
+  const otherLocks = loadLocks(root).locks.filter((l) => l.task_id !== taskId);
+  let restore = { restored: [], deleted: [], unchanged: 0, refused: [], mismatched: [] };
+  if (snap) restore = restoreTaskSnapshot(root, snap, { otherLocks, touched: loadTouched(root).entries, savePartial: false });
   const released = removeLock(root, taskId, { action: 'speculative' });
   if (!released) appendEvent(root, 'lock', { task_id: taskId, action: 'speculative', agent_id: null });
-  const otherLocks = loadLocks(root).locks.filter((l) => l.task_id !== taskId);
-  const restore = restoreOwned(root, entry, { otherLocks });
   if (['IN_PROGRESS', 'REPORTED', 'FAILED', 'BLOCKED'].includes(from)) {
     setTaskState(root, taskId, 'READY', { actor: 'orchestrator', reason: why });
   }
@@ -282,7 +110,7 @@ export function cancelSpeculativeTask(root, taskId, { dep = null, reason = 'spec
     if (!e) return;
     Object.assign(e, { status: 'cancelled', cancelled_at: new Date(now).toISOString(), lost_ms: lost, reason: why, dep, restore });
   });
-  if (!restore.mismatched.length) fs.rmSync(snapshotDir(root, entry.id), { recursive: true, force: true });
+  if (snap && !restore.mismatched.length) dropSnapshot(root, snap.id);
   appendEvent(root, 'speculative', { task_id: taskId, action: 'cancelled', dep, lost_ms: lost, restored: restore.restored.length, deleted: restore.deleted.length, refused: restore.refused.map((r) => r.path) });
   return { task_id: taskId, cancelled: true, skipped: null, from, restore, lost_ms: lost, lock_released: released };
 }
@@ -328,7 +156,6 @@ export function reconcileSpeculative(root, { now = Date.now() } = {}) {
         const x = (data.entries || []).find((y) => y.id === e.id);
         if (x) Object.assign(x, { status: 'confirmed', confirmed_at: new Date(at).toISOString(), saved_ms: saved });
       });
-      fs.rmSync(snapshotDir(root, e.id), { recursive: true, force: true });
       appendEvent(root, 'lock', { task_id: e.task_id, action: 'confirmed', agent_id: null });
       appendEvent(root, 'speculative', { task_id: e.task_id, action: 'confirmed', saved_ms: saved });
       result.confirmed.push(e.task_id);

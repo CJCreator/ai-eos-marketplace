@@ -7,7 +7,7 @@ import { appendEvent } from '../lib/events.mjs';
 import { taskEstimateMs, taskMinutes } from '../lib/estimate.mjs';
 import { annotateLocks, loadLocks } from '../lib/locks.mjs';
 import { dispatchPrompt } from '../lib/packet.mjs';
-import { acquireLock } from './lock.mjs';
+import { acquireLock, sweepZombieLocks, unclaimedLocks } from './lock.mjs';
 import { recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { taskById } from '../lib/plan.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
@@ -148,6 +148,9 @@ export async function run({ root, args, flags, out }) {
   if (sub === 'dispatch') {
     // One call per wave: lock every dispatchable task and return its packet and routed model, so the
     // orchestrator launches the Agent calls straight away (2N+1 engine calls become 1).
+    // A lock whose task is REPORTED, VERIFIED, FAILED or BLOCKED is a zombie (a crash between the state change and the
+    // lock release): drop it first, it would hold a slot and its files for nothing.
+    const zombies = sweepZombieLocks(root);
     const locks = loadLocks(root);
     if (locks.locks.length) {
       try { notifyOverdue(root, config, state, annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config, plan: check.plan })); } catch { /* notifications are best effort */ }
@@ -167,6 +170,19 @@ export async function run({ root, args, flags, out }) {
     const recovery = loadRecovery(root);
     const sel = schedule({ root, check, state, locks, config, max, parked: parkedTasks(root), recovery });
     const { ready, dispatchable, free_slots: freeSlots } = sel;
+    // Locks of this session that no agent has claimed (the orchestrator stopped between this command and launching its
+    // Agent calls): launch them again with the same prompt; they are not locked a second time.
+    const relaunch = unclaimedLocks(root).map((l) => {
+      const task = taskById(check.plan, l.task_id);
+      if (!task) return null;
+      const routed = resolveModel(config, { agent: task.agent, task, recoveryLevel: recoveryLevel(recovery, l.task_id, loadState(root)) });
+      return {
+        task_id: l.task_id, agent: task.agent, subagent_type: `ai-eos:${task.agent}`, model: l.model || routed.model, model_reason: l.model ? `recorded on the lock at dispatch (${l.model})` : routed.reason,
+        wave: waveOf(check, l.task_id), rank: sel.rank[l.task_id] ?? 0, critical: sel.critical_path.includes(l.task_id), estimate_ms: taskEstimateMs(task, sel.est),
+        speculative: Boolean(l.speculative), relaunch: true, acquired_at: l.acquired_at, description: `${l.task_id}: ${task.title}`, ...dispatchPrompt(root, task, { config }),
+      };
+    }).filter(Boolean);
+    for (const r of relaunch) appendEvent(root, 'dispatch', { task_id: r.task_id, agent: r.agent, subagent_type: r.subagent_type, model: r.model, wave: r.wave, rank: r.rank, critical: r.critical, scheduling: sel.scheduling, description: r.description, relaunch: true });
     const dispatches = [];
     const errors = [];
     for (const id of dispatchable) {
@@ -196,17 +212,22 @@ export async function run({ root, args, flags, out }) {
       dispatches.length && sel.blocked_by_overlap.length ? overlapText(sel.blocked_by_overlap).slice(2) : '',
       heldText(sel.held_by_model).slice(2), spilledText(spilled).slice(2),
     ].filter(Boolean).map((n) => `\n\n${n}.`).join('');
+    const launchLine = (d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.prompt}`;
+    const relaunchText = relaunch.length
+      ? `RELAUNCH (locked by an earlier \`tasks dispatch\` of this session, no agent has claimed ${relaunch.map((r) => r.task_id).join(', ')}; launch them now with these prompts, they are not locked again):\n\n${relaunch.map(launchLine).join('\n\n')}${dispatches.length ? '\n\n' : ''}`
+      : '';
+    const zombieNote = zombies.length ? `\n\n${zombies.map((z) => `Dropped the lock of ${z.task_id} (${z.state}: its agent is done)${z.partial_work ? `. ${z.partial_work}` : ''}`).join('\n')}` : '';
     const text = dispatches.length
       ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.prompt}`).join('\n\n')
-      : `Nothing to dispatch (ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${heldText(sel.held_by_model)}${parkedText(sel.parked)}.`;
+      : `${relaunch.length ? '' : 'Nothing to dispatch '}${relaunch.length ? '' : `(ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${heldText(sel.held_by_model)}${parkedText(sel.parked)}.`}`;
     const budgetNote = budget.text ? `\n\n${budget.text}` : '';
-    out.print(`${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${budgetNote}`, {
-      state: loadState(root).state, dispatches, errors, ready, free_slots: freeSlots,
+    out.print(`${relaunchText}${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${zombieNote}${budgetNote}`, {
+      state: loadState(root).state, dispatches, relaunch, zombies, errors, ready, free_slots: freeSlots,
       scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked,
       held_by_model: sel.held_by_model, spilled,
       ...(budget.status && budget.status.level !== 'off' ? { budget: budget.status } : {}),
     });
-    return errors.length && !dispatches.length ? 1 : 0;
+    return errors.length && !dispatches.length && !relaunch.length ? 1 : 0;
   }
   throw new UsageError('Usage: aieos tasks ready | aieos tasks waves | aieos tasks dispatch [--max N]');
 }

@@ -7,10 +7,12 @@ import { workspace } from '../lib/paths.mjs';
 import { planCheck, planHash, timeBudgetMinutes } from '../lib/plan.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
 import { autoApprovePlan, renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
-import { autopilotStatus, evaluatePlan, park } from '../lib/autopilot.mjs';
+import { autopilotStatus, evaluatePlan, park, taskRecommendation } from '../lib/autopilot.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { atomicWriteJson, readJson } from '../lib/io.mjs';
 import { loadDrafts, mergeDrafts } from '../lib/drafts.mjs';
+import { openItems, setItemBlocks } from '../lib/inbox.mjs';
+import { recordAssumption } from '../lib/requirements.mjs';
 import fs from 'node:fs';
 import { loadState, setWorkflowState, taskState } from '../lib/state.mjs';
 
@@ -164,6 +166,44 @@ function merge(root, config, out) {
   return check.ok ? 0 : 1;
 }
 
+/**
+ * Each open question with requirement_ids blocks the tasks that trace to those requirements (its blocks gain them; a
+ * question without requirement_ids blocks nothing). A question's detail.default is recorded as an assumption on each of
+ * its requirements. Returns the ids of the questions linked.
+ */
+function linkQuestions(root, tasks) {
+  const linked = [];
+  for (const q of openItems(root).filter((i) => i.kind === 'question' && (i.requirement_ids || []).length)) {
+    const blocks = tasks.filter((t) => (t.requirement_ids || []).some((r) => q.requirement_ids.includes(r))).map((t) => t.task_id);
+    setItemBlocks(root, q.id, [...(q.blocks || []), ...blocks]);
+    linked.push(q.id);
+    const assumed = q.detail?.default;
+    if (assumed) for (const r of q.requirement_ids) recordAssumption(root, r, `${q.id} ${q.summary} Assumed: ${assumed}`);
+  }
+  return linked;
+}
+
+/**
+ * One permission item per task with a task-level reason, blocking that task until the developer answers. Returns
+ * { [taskId]: itemId }. The key is per task, so re-submitting the same plan reuses the item.
+ */
+function parkTaskPermissions(root, taskReasons) {
+  const parked = {};
+  for (const [taskId, reasons] of Object.entries(taskReasons || {})) {
+    const item = park(root, {
+      kind: 'permission',
+      summary: `${taskId} is outside the autopilot envelope and waits for your permission: ${reasons.join('; ')}`,
+      detail: { task_id: taskId, reasons },
+      options: ['allow', 'deny'],
+      recommended: taskRecommendation(reasons),
+      blocks: [taskId],
+      key: `plan-task:${taskId}`,
+    });
+    parked[taskId] = item.id;
+  }
+  return parked;
+}
+
 export async function run({ root, args, flags, out }) {
   const [sub = 'check'] = args;
   const { config } = loadConfig(root);
@@ -224,18 +264,29 @@ export async function run({ root, args, flags, out }) {
     if (!['PLANNING', 'AWAITING_APPROVAL'].includes(state.state)) {
       throw new RuleError(`Workflow is ${state.state}; plans are submitted from PLANNING (run \`aieos state set PLANNING --reason ...\` first)`);
     }
+    // Open questions with requirement_ids block the tasks that trace to those requirements (all configs).
+    linkQuestions(root, check.plan?.tasks || []);
     if (config.require_plan_approval) {
       if (state.state === 'PLANNING') setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'plan submitted for approval' });
       const ap = autopilotStatus(root);
       if (ap.valid) {
-        // Autopilot: inside the approved envelope → approval with source "autopilot"; outside → parked.
+        // Autopilot: a plan with no plan-level reason is approved with source "autopilot", and its tasks with a
+        // task-level reason wait for the developer's permission. A plan-level reason (including an open waiver
+        // question) parks the whole plan.
         const verdict = evaluatePlan(root, config, data.estimate);
-        data.autopilot = { valid: true, inside: verdict.inside, reasons: verdict.reasons, policy_approval: ap.approval.id };
-        if (verdict.inside) {
-          const r = autoApprovePlan(root, ap.approval);
+        const planInside = verdict.plan_reasons.length === 0;
+        data.autopilot = {
+          valid: true, inside: planInside, reasons: verdict.reasons, plan_reasons: verdict.plan_reasons,
+          task_reasons: verdict.task_reasons, policy_approval: ap.approval.id,
+        };
+        if (planInside) {
+          const r = autoApprovePlan(root, ap.approval, { reasons: verdict.reasons });
           data.autopilot.approval = r.record || null;
+          const held = r.ok ? parkTaskPermissions(root, verdict.task_reasons) : {};
+          data.autopilot.task_items = held;
+          const waiting = Object.entries(held).map(([taskId, id]) => `${taskId} (${id})`);
           data.next = r.ok
-            ? `READY: auto-approved by autopilot (${r.record.id}, inside the envelope approved as ${ap.approval.id})`
+            ? `READY: auto-approved by autopilot (${r.record.id}, inside the envelope approved as ${ap.approval.id})${waiting.length ? `; waiting for your permission: ${waiting.join(', ')}. Answer each with /ai-eos:decide D-NNN allow|deny` : ''}`
             : `AWAITING_APPROVAL: auto-approval refused (${r.reason})`;
         } else {
           const item = park(root, {

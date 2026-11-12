@@ -10,7 +10,7 @@ import { UsageError } from '../lib/errors.mjs';
 import { featureInboxes } from '../lib/features.mjs';
 import { loadInbox, openItem, renderItem } from '../lib/inbox.mjs';
 
-const PARK_USAGE = 'aieos inbox park --kind question --category security|data_loss|scope_conflict|waiver --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2] [--json]';
+const PARK_USAGE = 'aieos inbox park --kind question --category security|data_loss|scope_conflict|waiver --summary <text> [--options a,b] [--recommended a] [--req REQ-001,REQ-002] [--default <text>] [--blocks T1,T2] [--json]';
 const USAGE = `Usage: aieos inbox [list] [--all] [--all-features] [--json] · ${PARK_USAGE}  (answers: only the typed /ai-eos:decide D-NNN <option>)`;
 
 const csv = (v) => (typeof v === 'string' ? v.split(',').map((x) => x.trim()).filter(Boolean) : []);
@@ -26,12 +26,17 @@ function park({ root, flags, out }) {
   const recommended = typeof flags.recommended === 'string' ? flags.recommended.trim() : null;
   if (recommended && options.length && !options.includes(recommended)) throw new UsageError(`--recommended must be one of --options (${options.join(', ')})`);
   const blocks = csv(flags.blocks);
+  const reqs = csv(flags.req);
+  const badReq = reqs.find((r) => !/^REQ-\d{3,}$/.test(r));
+  if (badReq) throw new UsageError(`--req takes requirement IDs (REQ-NNN), got "${badReq}".\nUsage: ${PARK_USAGE}`);
+  const assumed = typeof flags.default === 'string' ? flags.default.trim() : '';
+  if (assumed && !reqs.length) throw new UsageError(`--default is recorded as an assumption on the requirements named by --req.\nUsage: ${PARK_USAGE}`);
   const item = openItem(root, {
     kind: 'question', category, summary, options, recommended,
-    detail: { question: summary, category }, blocks, key: `question:${category}:${summary}`,
+    detail: { question: summary, category, ...(assumed ? { default: assumed } : {}) }, blocks, key: `question:${category}:${summary}`, requirement_ids: reqs,
   });
   out.print(
-    `${item.reused ? 'Already parked' : 'Parked'} ${item.id} (question, ${category})${blocks.length ? `, blocks ${blocks.join(', ')}` : ''}. The developer answers with /ai-eos:decide ${item.id} ${recommended || '<answer>'}.`,
+    `${item.reused ? 'Already parked' : 'Parked'} ${item.id} (question, ${category})${reqs.length ? `, requirements ${reqs.join(', ')}` : ''}${blocks.length ? `, blocks ${blocks.join(', ')}` : ''}. The developer answers with /ai-eos:decide ${item.id} ${recommended || '<answer>'}.`,
     { ok: true, item },
   );
   return 0;

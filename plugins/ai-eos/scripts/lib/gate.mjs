@@ -3,6 +3,7 @@ import { approvalStatus } from './approvals.mjs';
 import { buildCatalog, evidenceProblem, freshness, isHumanWaiver, latestForIntegration, listEvidence } from './checks.mjs';
 import { loadConfig } from './config.mjs';
 import { openBlockers, loadFindings } from './findings.mjs';
+import { evaluateIntegration, integrationUnmet, orchestratorEditsMode } from './integration.mjs';
 import { readText } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { planCheck } from './plan.mjs';
@@ -57,6 +58,13 @@ export function evaluateGate(root, { forRelease = false } = {}) {
       unmet.push(`Mandatory category "${category}" has no fresh valid PASS and no developer waiver (\`/ai-eos:decide waive ${category} <reason>\`)`);
     }
   }
+
+  // Integration: every file changed since the workflow began is accounted for (report, hook/check record, generated
+  // file or the developer's acceptance), with no ownership violation or conflicting edit.
+  const integration = evaluateIntegration(root);
+  unmet.push(...integrationUnmet(integration, { orchestratorEdits: orchestratorEditsMode(root) }));
+  if (!integration.applicable) notes.push(`Integration not checked: ${integration.reason}`);
+  else if (integration.orchestrator_edits.length) notes.push(`${integration.orchestrator_edits.length} file(s) edited only by the orchestrator (review): ${integration.orchestrator_edits.slice(0, 5).join(', ')}`);
 
   for (const item of unresolved(root)) {
     unmet.push(`${item.id} (${item.check_id}) is ${item.status}`);

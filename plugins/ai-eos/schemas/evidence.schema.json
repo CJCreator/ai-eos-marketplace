@@ -46,6 +46,10 @@
     "recovery_id": { "type": ["string", "null"], "pattern": "^REC-[0-9]{3,}$" },
     "attempt": { "type": ["integer", "null"], "minimum": 1 },
     "tree_fingerprint": { "type": ["string", "null"] },
+    "tree_mutated": {
+      "description": "Files the check's own command created, changed or deleted in the working tree (git projects; the run's before/after content identities differ). Capped list.",
+      "type": "array", "items": { "type": "string" }
+    },
     "concurrent_tasks": {
       "description": "Tasks holding a lock when the run started (their agents were still editing).",
       "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,}$" }

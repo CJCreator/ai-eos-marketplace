@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { loadConfig } from './config.mjs';
 import { appendEvent } from './events.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
+import { diffSnapshots, treeSnapshot } from './integration.mjs';
+import { recordCheckTouches } from './touched.mjs';
 import { loadLocks } from './locks.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, listFiles, nowIso, readJson, sha256File, withLock } from './io.mjs';
 import { table, writeSection } from './markers.mjs';
@@ -331,6 +333,7 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   const testedFingerprint = fingerprint ?? treeFingerprint(root);
   const scopedFingerprint = concurrency.tasks.length ? treeFingerprint(root, { exclude: concurrency.owned }) : null;
   const pathsFingerprint = check.paths?.length ? treeFingerprint(root, { include: check.paths }) : null;
+  const treeBefore = treeSnapshot(root);
   const evidenceId = reserveEvidenceId(root);
   const startedAt = nowIso();
   const t0 = Date.now();
@@ -345,6 +348,8 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     env: checkEnv(),
   });
   const durationMs = Date.now() - t0;
+  // Files the command itself changed (formatter, codegen, lockfile): attributed to the check, not left unreported.
+  const mutated = diffSnapshots(treeBefore, treeSnapshot(root)).filter((f) => !f.startsWith('engineering/'));
   const finishedAt = nowIso();
   const timedOut = Boolean(result.error && result.error.code === 'ETIMEDOUT') || result.signal === 'SIGTERM';
   const spawnFailed = Boolean(result.error) && !timedOut;
@@ -408,6 +413,12 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   if (pathsFingerprint) {
     record.paths = check.paths;
     record.paths_fingerprint = pathsFingerprint;
+  }
+  if (mutated.length) {
+    record.tree_mutated = mutated.slice(0, 200);
+    // Tasks still running own their files: their own hook records explain those, so only the rest is the check's.
+    const own = concurrency.owned || [];
+    try { recordCheckTouches(root, mutated.filter((f) => !(own.length && matchAny(f, own, { anchored: true }))), { checkId: check.check_id }); } catch { /* attribution is best effort */ }
   }
   if (scopeFiles) record.scope = { files: scopeFiles };
   if (scopedFingerprint) {

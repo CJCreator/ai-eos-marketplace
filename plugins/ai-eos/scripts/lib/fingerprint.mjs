@@ -49,7 +49,7 @@ function git(root, args, input) {
  * and untracked files are hashed with `git hash-object` in one batch. Because the id depends only on content, an
  * identical tree gives the same entries before and after a commit (HEAD is deliberately not part of it).
  */
-function gitEntries(root) {
+export function gitEntries(root) {
   const staged = git(root, ['ls-files', '-s', '-z', ...GIT_SCOPE]);
   if (staged.status !== 0) return null;
   const entries = new Map();

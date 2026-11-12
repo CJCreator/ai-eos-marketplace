@@ -1,78 +1,48 @@
-import { spawnSync } from 'node:child_process';
 import { UsageError } from '../lib/errors.mjs';
-import { matchAny } from '../lib/glob.mjs';
+import { acceptFiles, evaluateIntegration, orchestratorEditsMode } from '../lib/integration.mjs';
 import { table, writeSection } from '../lib/markers.mjs';
 import { workspace } from '../lib/paths.mjs';
-import { loadPlan, PLUGIN_PREFIX } from '../lib/plan.mjs';
-import { loadTouched } from '../lib/touched.mjs';
-import { loadReport } from '../lib/trace.mjs';
 
-function gitChangedFiles(root) {
-  const r = spawnSync('git', ['status', '--porcelain=v1', '-uall', '-z', '--', '.', ':(exclude)engineering'], {
-    cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 32 * 1024 * 1024,
-  });
-  if (r.status !== 0) return null;
-  return r.stdout.split('\0').filter(Boolean).map((e) => e.slice(3).replace(/\\/g, '/')).filter((p) => p && !p.endsWith('/'));
-}
+const USAGE = 'Usage: aieos integrate check | aieos integrate accept <file>... --reason <text>';
 
-export async function run({ root, args, out }) {
-  const [sub = 'check'] = args;
-  if (sub !== 'check') throw new UsageError('Usage: aieos integrate check');
-  const { plan } = loadPlan(root);
-  const tasks = plan?.tasks || [];
-  const touched = loadTouched(root).entries.filter((e) => !e.path.startsWith('engineering/'));
-  const violations = [];
-  const conflicts = [];
-  const orchestratorEdits = new Set();
-  const byFile = new Map();
-
-  for (const e of touched) {
-    if (!byFile.has(e.path)) byFile.set(e.path, new Set());
-    byFile.get(e.path).add(e.task_id || e.agent_type);
-    if (e.agent_type === 'main') {
-      orchestratorEdits.add(e.path);
-      continue;
-    }
-    if (!e.agent_type.startsWith(PLUGIN_PREFIX)) {
-      violations.push(`${e.path} modified by non-AI-EOS agent ${e.agent_type}`);
-      continue;
-    }
-    const task = tasks.find((t) => t.task_id === e.task_id);
-    if (task && !matchAny(e.path, task.files_owned, { anchored: true })) {
-      violations.push(`${e.path} modified by ${e.task_id} outside its ownership`);
-    }
-  }
-  for (const [file, owners] of byFile) {
-    const agents = [...owners].filter((o) => o !== 'main');
-    if (agents.length > 1) conflicts.push(`${file} modified by ${agents.join(', ')}`);
-  }
-
-  const reported = new Set();
-  for (const t of tasks) {
-    const r = loadReport(root, t.task_id);
-    for (const f of [...(r?.files_created || []), ...(r?.files_modified || [])]) reported.add(f);
-  }
-  const changed = gitChangedFiles(root);
-  const unreported = changed ? changed.filter((f) => !reported.has(f) && !orchestratorEdits.has(f)) : [];
-  const phantom = changed ? [...reported].filter((f) => !changed.includes(f) && !f.startsWith('engineering/')) : [];
-
-  const ok = violations.length === 0 && conflicts.length === 0;
+export async function run({ root, args, flags, out }) {
+  const [sub = 'check', ...rest] = args;
+  if (sub === 'accept') return accept({ root, files: rest, flags, out });
+  if (sub !== 'check') throw new UsageError(USAGE);
+  const result = evaluateIntegration(root);
+  const { violations, conflicts, unreported, generated, orchestrator_edits: orchestratorEdits, phantom, accepted } = result;
+  const failOnMain = orchestratorEditsMode(root) === 'fail';
+  const ok = result.ok;
   const rows = [
     ...violations.map((v) => ['ownership violation', v]),
     ...conflicts.map((c) => ['concurrent edit', c]),
-    ...[...orchestratorEdits].map((f) => ['orchestrator edit (review)', f]),
-    ...unreported.map((f) => ['changed but not in any report', f]),
+    ...unreported.map((f) => ['changed but in no report or hook record', f]),
+    ...orchestratorEdits.map((f) => [failOnMain ? 'orchestrator edit (not in any report)' : 'orchestrator edit (review)', f]),
+    ...generated.map((f) => ['generated file (attributed to its manifest)', f]),
+    ...accepted.map((f) => ['accepted by the developer', f]),
     ...phantom.map((f) => ['reported but unchanged (or committed)', f]),
   ];
+  const verdict = !result.applicable ? 'not checked' : ok ? 'no ownership violations, conflicts or unaccounted changes' : 'ISSUES FOUND';
   writeSection(
     workspace(root).md('review-report.md'),
     'integration',
-    `Checked ${new Date().toISOString()}: **${ok ? 'no ownership violations or conflicts' : 'ISSUES FOUND'}**\n\n${rows.length ? table(['Kind', 'Detail'], rows) : '_Nothing to report._'}${changed === null ? '\n\n_Not a git repository: diff-based checks skipped._' : ''}`,
+    `Checked ${new Date().toISOString()}: **${verdict}**\n\n${rows.length ? table(['Kind', 'Detail'], rows) : '_Nothing to report._'}${result.applicable ? '' : `\n\n_${result.reason}._`}`,
   );
-  const data = { ok, violations, conflicts, orchestrator_edits: [...orchestratorEdits], unreported, phantom };
   out.print(
-    [`Integration check: ${ok ? 'OK' : 'ISSUES FOUND'}`, ...rows.map(([k, d]) => `  ${k}: ${d}`)].join('\n'),
-    data,
+    [`Integration check: ${result.applicable ? (ok ? 'OK' : 'ISSUES FOUND') : `not checked (${result.reason})`}`, ...rows.map(([k, d]) => `  ${k}: ${d}`),
+      ...(unreported.length ? ['  The completion gate stays blocked until these are reported, or the developer accepts each: aieos integrate accept <file> --reason <text>'] : [])].join('\n'),
+    { ok, applicable: result.applicable, violations, conflicts, orchestrator_edits: orchestratorEdits, unreported, generated, accepted, phantom },
   );
   return ok ? 0 : 1;
+}
+
+function accept({ root, files, flags, out }) {
+  const reason = flags.reason === true ? '' : String(flags.reason ?? '').trim();
+  if (!files.length || !reason) throw new UsageError('Usage: aieos integrate accept <file>... --reason <text> (a developer decision: say why these changes need no report)');
+  const accepted = acceptFiles(root, files, { reason });
+  out.print(
+    `Accepted ${accepted.length} changed file(s) for the integration gate: ${accepted.join(', ')}\nThe acceptance is void if a file's content changes again.`,
+    { ok: true, accepted, reason },
+  );
+  return 0;
 }

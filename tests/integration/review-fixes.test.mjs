@@ -180,7 +180,9 @@ describe('engine fixes from the review (node-web, approval not required)', () =>
     assert.equal(state().state, 'DRAFT');
     const archives = fs.readdirSync(abs('engineering/archive'));
     assert.equal(archives.length, 1);
-    assert.ok(!fs.existsSync(abs(`engineering/archive/${archives[0]}/.ai-eos/.gitignore`)), 'archived records are not git-ignored');
+    // The copied ignore file stays: runtime churn (evidence logs, prompts, touch records) must not become committable.
+    assert.ok(fs.existsSync(abs(`engineering/archive/${archives[0]}/.ai-eos/.gitignore`)), 'the archive keeps the ignore file');
+    assert.ok(!fs.existsSync(abs(`engineering/archive/${archives[0]}/.ai-eos/speculative`)), 'and no snapshot directory');
     assert.ok(fs.existsSync(abs(`engineering/archive/${archives[0]}/.ai-eos/recovery.json`)));
   });
 });

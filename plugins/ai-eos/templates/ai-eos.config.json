@@ -15,7 +15,7 @@
   "verify_budget_minutes": 20,
   "overdue_factor": 2,
   "commit_on_ship": false,
-  "auto_allow": true,
+  "auto_allow": "listed",
   "models": {
     "enabled": true,
     "agents": {},

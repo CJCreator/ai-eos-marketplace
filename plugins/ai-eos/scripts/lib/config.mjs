@@ -47,9 +47,12 @@ export const DEFAULTS = Object.freeze({
   overdue_factor: 2,
   // /ai-eos:go commits the result when true.
   commit_on_ship: false,
-  // Hooks auto-allow tool calls the guards have no objection to; deletions and changes outside
-  // the approved plan still ask, and deny rules always apply. Set false for prompts as usual.
-  auto_allow: true,
+  // What the guard hooks may allow without a prompt. The guard's asks and denies apply in every mode.
+  // "listed" (default; true means the same): only the engine's own commands, registered check commands, read-only git,
+  // read-only listing, and Write/Edit inside the approved plan; every other call gets no opinion from the hook, so
+  // Claude Code's own permission rules decide. "all": also every call the guards have no objection to (1.10 behaviour).
+  // "off" (or false): only the engine's own commands.
+  auto_allow: 'listed',
   regulated: false,
   mandatory_categories: ['build', 'lint', 'typecheck', 'unit'],
   checks: [],
@@ -62,11 +65,16 @@ export const DEFAULTS = Object.freeze({
     extra_sensitive_commands: [],
     extra_deploy_commands: [],
     allow_commands: [],
+    // MCP tool names (globs, e.g. "mcp__github__get_*") the MCP guard never asks about.
+    mcp_allow_tools: [],
     protected_branches: ['main', 'master', 'production', 'prod', 'release/*'],
     // "ask": deletions, unplanned P2 and off-plan concerns prompt you. "classifier": in auto mode, leave
     // them to Claude Code's classifier (governance/outward-facing/modified-script concerns still ask).
     concerns: 'ask',
   },
+  // Integration gate (lib/integration.mjs): globs of generated files that need no task owner, and what an edit made only by the
+  // orchestrator (in no task report) does: "note" lists it for review, "fail" makes the gate unmet.
+  integration: { generated_globs: [], orchestrator_edits: 'note' },
   format: { enabled: false, commands: {}, timeout_s: 15 },
   syntax_checks: true,
   deploy: { commands: [], post_deploy_checks: [] },
@@ -121,6 +129,35 @@ export function rawAutopilot(root) {
 }
 
 /**
+ * Config for the security guards. Same as loadConfig, but an invalid file does not drop the project's own guard
+ * rules: when the JSON parses, the guard lists that are arrays of strings are kept on top of the defaults (a custom
+ * extra_secret_paths still protects reads). Returns { config, errors, invalid, salvaged }.
+ */
+export function loadGuardConfig(root) {
+  const loaded = loadConfig(root);
+  if (!loaded.errors.length) return { ...loaded, invalid: false, salvaged: false };
+  let raw = null;
+  try {
+    raw = readJson(workspace(root).config, null);
+  } catch { /* unparseable: defaults only */ }
+  const config = structuredClone(DEFAULTS);
+  let salvaged = false;
+  const strings = (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : null);
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw.guards && typeof raw.guards === 'object' ? raw.guards : {})) {
+      const list = strings(v);
+      if (list && Array.isArray(DEFAULTS.guards[k])) {
+        config.guards[k] = k === 'protected_branches' ? [...new Set([...DEFAULTS.guards.protected_branches, ...list])] : list;
+        salvaged = true;
+      }
+    }
+    const dc = strings(raw.deploy?.commands);
+    if (dc) { config.deploy = { ...config.deploy, commands: dc }; salvaged = true; }
+  }
+  return { config, errors: loaded.errors, invalid: true, salvaged, present: true };
+}
+
+/**
  * Load config for a project root. Returns { config, errors }. Invalid config never
  * throws inside hooks: callers fall back to defaults and surface the errors.
  */
@@ -138,7 +175,7 @@ export function loadConfig(root) {
   const config = structuredClone(DEFAULTS);
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') continue;
-    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates', 'impact', 'notify'].includes(key)) {
+    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates', 'impact', 'notify', 'integration'].includes(key)) {
       config[key] = { ...config[key], ...value };
     } else {
       config[key] = value;

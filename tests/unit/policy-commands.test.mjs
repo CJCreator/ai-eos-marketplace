@@ -87,7 +87,7 @@ const CORPUS = [
   ['cat .env.example', null], ['cat README.md', null], ['git log --oneline -5', null], ['python -m unittest discover', null],
   ['git push --dry-run origin main', null], ['docker build -t app .', null], ['kubectl get pods', null], ['terraform plan', null],
   ['vercel --version', null], ['aws s3 ls', null], ['cat <<EOF > notes.md\nrm -rf / is bad\nEOF', null], ['ssh-keygen -y -f key.pub', null],
-  ['source .env && npm start', null], ['find . -name "*.log" -delete', null], ['git commit -m "fix: escape titles"', null],
+  ['source .env && npm start', null], ['find . -name "*.log" -delete', 'ask'], ['git commit -m "fix: escape titles"', null],
   ['python -m http.server 8000', null], ['git diff --stat HEAD~3', null], ['node -e "console.log(1+1)"', null],
   ['git config --get credential.helper', null], ['ls -la .env', null], ['docker run --env-file .env app', null],
   // inline-script forgery of engine records
@@ -240,12 +240,12 @@ test('engine commands keep their auto-allow behind read-only pipe filters and 2>
 
 test('config install-settings always asks the developer; subagents are denied', () => {
   assert.equal(decide(`node "${AIEOS}" config install-settings`), 'ask');
-  assert.equal(decide(`node "${AIEOS}" config install-settings`, { autoAllow: true }), 'ask');
+  assert.equal(decide(`node "${AIEOS}" config install-settings`, { autoAllow: true, allowMode: 'all' }), 'ask');
   assert.equal(decide(`node "${AIEOS}" config install-settings`, { actor: engineer }), 'deny');
 });
 
 test('auto_allow: clean commands are allowed; deletions and off-plan P2 changes still ask', () => {
-  const auto = { autoAllow: true };
+  const auto = { autoAllow: true, allowMode: 'all' };
   for (const cmd of ['npm test', 'npx tsc --noEmit', 'pytest -q', 'git status', 'git diff HEAD~1', 'ls -la src', 'npm run build 2>&1 | tail -30',
     'git add -A && git commit -m "x"', 'mkdir -p lib/util', 'rm -rf node_modules dist', 'rm /tmp/scratch.txt', 'git rm --cached x.log']) {
     assert.equal(decide(cmd, auto), 'allow', cmd);
@@ -263,7 +263,7 @@ test('auto_allow: clean commands are allowed; deletions and off-plan P2 changes 
 
 test('planned P2 command changes (dependency/migration owned by the approved plan) need no second confirmation', () => {
   const plannedChange = (kind) => kind === 'dependency manifest/lockfile' || kind === 'database schema/migration';
-  const auto = { autoAllow: true, plannedChange };
+  const auto = { autoAllow: true, allowMode: 'all', plannedChange };
   assert.equal(decide('npm install zod', auto), 'allow');
   assert.equal(decide('pip install requests', auto), 'allow');
   assert.equal(decide('prisma migrate dev', auto), 'allow');
@@ -271,7 +271,7 @@ test('planned P2 command changes (dependency/migration owned by the approved pla
   assert.equal(decide('npm uninstall lodash', auto), 'ask', 'removing a dependency always asks');
   assert.equal(decide('prisma migrate reset', auto), 'ask', 'destructive database changes always ask');
   assert.equal(decide('apt-get install jq', auto), 'ask', 'system packages are outside any plan');
-  assert.equal(decide('npm install zod', { autoAllow: true, plannedChange: () => false }), 'ask', 'unplanned dependency change asks');
+  assert.equal(decide('npm install zod', { autoAllow: true, allowMode: 'all', plannedChange: () => false }), 'ask', 'unplanned dependency change asks');
 });
 
 test('claim is detected for binding; subagents cannot run orchestrator-only engine commands', () => {
@@ -374,7 +374,7 @@ test('recursive search is flagged only when secret files are present', () => {
 
 test('deletions listed in the approved plan (files_deleted) need no confirmation; others still ask', () => {
   const plannedDeletion = (rel) => ['lib/old.js', 'test/old.test.js'].includes(rel);
-  const auto = { autoAllow: true, plannedDeletion };
+  const auto = { autoAllow: true, allowMode: 'all', plannedDeletion };
   assert.equal(decide('rm lib/old.js', auto), 'allow');
   assert.equal(decide('rm lib/old.js test/old.test.js', auto), 'allow');
   assert.equal(decide('git rm lib/old.js', auto), 'allow');
@@ -397,7 +397,7 @@ test('check run-many: every check is evaluated; auto-allowed only when all are k
 test('a script modified during the workflow asks unless it is a validation command or a test run', () => {
   const touched = () => new Set(['tools/gen.js', 'scripts/setup.sh', 'src/x.py']);
   const validationCommands = new Set(['node tools/gen.js --check']);
-  const base = { autoAllow: true, touched, validationCommands };
+  const base = { autoAllow: true, allowMode: 'all', touched, validationCommands };
   assert.equal(decide('node tools/gen.js', base), 'ask');
   assert.equal(decide('python src/x.py', base), 'ask');
   assert.equal(decide('bash scripts/setup.sh', base), 'ask');
@@ -413,13 +413,13 @@ test('a script modified during the workflow asks unless it is a validation comma
 
 test('ask results carry tags so a caller can route them; archive --force and install-settings are governance', () => {
   const tags = (cmd, extra) => evaluateCommand(cmd, ctx(extra)).tags;
-  assert.deepEqual(tags('rm lib/old.js', { autoAllow: true }), ['removal']);
-  assert.deepEqual(tags('npm install zod', { autoAllow: true }), ['p2']);
-  assert.deepEqual(tags('apt-get install jq', { autoAllow: true }), ['other'], 'system packages are not classifier-safe');
-  assert.deepEqual(tags('git push origin x', { autoAllow: true }), ['other']);
+  assert.deepEqual(tags('rm lib/old.js', { autoAllow: true, allowMode: 'all' }), ['removal']);
+  assert.deepEqual(tags('npm install zod', { autoAllow: true, allowMode: 'all' }), ['p2']);
+  assert.deepEqual(tags('apt-get install jq', { autoAllow: true, allowMode: 'all' }), ['other'], 'system packages are not classifier-safe');
+  assert.deepEqual(tags('git push origin x', { autoAllow: true, allowMode: 'all' }), ['other']);
   assert.deepEqual(tags(`node "${AIEOS}" archive --force --reason "abandon"`), ['governance']);
   assert.equal(decide(`node "${AIEOS}" archive`), 'allow', 'archiving a COMPLETED workflow is an engine command');
   assert.equal(decide(`node "${AIEOS}" archive`, { actor: engineer }), 'deny');
   assert.equal(decide(`node "${AIEOS}" guard explain rm x`, { actor: reviewer }), 'allow');
-  assert.deepEqual(evaluateCommand('npm test', ctx({ autoAllow: true })).tags, []);
+  assert.deepEqual(evaluateCommand('npm test', ctx({ autoAllow: true, allowMode: 'all' })).tags, []);
 });

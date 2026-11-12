@@ -36,12 +36,12 @@ function ctx(extra = {}) {
   // A running task's lock makes its files off limits to the main session, so only the agent holds it.
   const locks = actor === engineer ? [{ task_id: 'BE-001', files_owned: ['src/server/**'], agent_id: 'b1' }] : [];
   return {
-    actor, config, releaseApproved: false, root: ROOT, toolName: 'Bash', autoAllow: true,
+    actor, config, releaseApproved: false, root: ROOT, toolName: 'Bash', autoAllow: true, allowMode: 'all',
     relToRoot: (abs) => {
       const a = toPosix(abs);
       return a === ROOT ? '' : a.startsWith(`${ROOT}/`) ? a.slice(ROOT.length + 1) : null;
     },
-    writeCheck: (rel) => writeDecision({ rel, abs: `${ROOT}/${rel}`, actor, hasWorkspace: true, config, workflowState: 'IN_PROGRESS', planApprovalValid: true, locks, planFiles: ['src/server/**', 'src/**'], autoAllow: true }),
+    writeCheck: (rel) => writeDecision({ rel, abs: `${ROOT}/${rel}`, actor, hasWorkspace: true, config, workflowState: 'IN_PROGRESS', planApprovalValid: true, locks, planFiles: ['src/server/**', 'src/**'], autoAllow: true, allowMode: 'all' }),
     currentBranch: () => 'feature/x',
     touched: () => new Set(['src/server/index.js', 'src/server/writes.js', 'src/server/net.js', 'scripts/other.js', 'src/server/tool.test.js']),
     validationCommands: new Set(),

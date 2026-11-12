@@ -3,7 +3,7 @@
 // implementation agents, or an ad-hoc reservation in adhoc.json for analysts, planners and reviewers).
 // The evaluation itself lives in scripts/lib/guardctx.mjs, shared with `aieos guard explain`.
 import { adhocAgentFor, bindReservation, loadReservations } from '../../scripts/lib/adhoc.mjs';
-import { applyAutopilot, applyConcernPolicy, explainCommand, logGuardPrompt } from '../../scripts/lib/guardctx.mjs';
+import { applyAutopilot, applyConcernPolicy, applyConfigGate, explainCommand, logGuardPrompt } from '../../scripts/lib/guardctx.mjs';
 import { emit, hookRoot, preToolDecision, runHook } from '../../scripts/lib/hookio.mjs';
 import { bindAgent } from '../../scripts/lib/locks.mjs';
 import { actorOf } from '../../scripts/lib/policy.mjs';
@@ -31,7 +31,9 @@ runHook('guard-bash', async (input) => {
   // Autopilot (valid approved policy only): asks inside the envelope are allowed, never-list asks stay,
   // any other ask is parked in the inbox and denied. Without a policy this returns `evaluated` unchanged.
   const routed = applyAutopilot(root, evaluated, { context, actor, toolName: input.tool_name || 'Bash', key: `command:${command.trim()}`, subject: `\`${command.trim().slice(0, 160)}\`` });
-  const result = applyConcernPolicy(routed, { config: context.config, permissionMode: input.permission_mode });
+  // An invalid ai-eos.config.json: nothing but the engine's own commands passes without asking.
+  const gated = applyConfigGate(routed, context);
+  const result = applyConcernPolicy(gated, { config: context.config, permissionMode: input.permission_mode });
   if (result.deferredToClassifier) {
     // guards.concerns = "classifier" in auto mode: no decision, so Claude Code's classifier reviews
     // the call; the guard's reason reaches the model as context.
@@ -43,5 +45,5 @@ runHook('guard-bash', async (input) => {
     return preToolDecision(result.decision, `AI-EOS guard: ${result.reasons.join(' ')}`);
   }
   if (result.decision === 'allow') return preToolDecision('allow', `AI-EOS guard: ${result.reasons.join(' ')}`);
-  return undefined;
+  return undefined; // no opinion: Claude Code's own permission rules decide
 });

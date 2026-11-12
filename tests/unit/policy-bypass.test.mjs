@@ -18,14 +18,14 @@ function ctx(extra = {}) {
   const actor = extra.actor || main;
   const config = extra.config || structuredClone(DEFAULTS);
   return {
-    actor, config, releaseApproved: false, aieosPath: AIEOS, root: extra.root || ROOT, toolName: 'Bash', autoAllow: true,
+    actor, config, releaseApproved: false, aieosPath: AIEOS, root: extra.root || ROOT, toolName: 'Bash', autoAllow: true, allowMode: 'all',
     relToRoot: (abs) => {
       const root = toPosix(extra.root || ROOT);
       const a = toPosix(abs).toLowerCase();
       const r = root.toLowerCase();
       return a === r ? '' : a.startsWith(`${r}/`) ? toPosix(abs).slice(root.length + 1) : null;
     },
-    writeCheck: (rel) => writeDecision({ rel, abs: `${extra.root || ROOT}/${rel}`, actor, hasWorkspace: true, config, workflowState: 'IN_PROGRESS', planApprovalValid: true, locks, planFiles: ['src/server/**'], autoAllow: true }),
+    writeCheck: (rel) => writeDecision({ rel, abs: `${extra.root || ROOT}/${rel}`, actor, hasWorkspace: true, config, workflowState: 'IN_PROGRESS', planApprovalValid: true, locks, planFiles: ['src/server/**'], autoAllow: true, allowMode: 'all' }),
     currentBranch: () => 'feature/x',
     touched: () => new Set(['tools/gen.js', 'tools/index.js']),
     validationCommands: new Set(['npm test']),

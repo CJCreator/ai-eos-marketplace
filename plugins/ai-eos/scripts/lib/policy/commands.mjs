@@ -25,6 +25,7 @@ export const ASK_CATEGORIES = [
   'git_push', 'git_discard', 'git_branch_delete', 'git_branch_delete_merged', 'git_history', 'git_config', 'git_no_verify', 'git_tag_delete', 'git_remote',
   'pr_merge', 'migration_destructive', 'system_package', 'container_remove', 'process_kill', 'system_service',
   'crontab', 'network_upload', 'remote_exec', 'sensitive_command',
+  'runner_exec', 'container_run', 'tree_wide_write', 'script_exec', 'config_invalid', 'mcp_mutation',
 ];
 const SCRIPT_CATEGORIES = new Set(['temp_script', 'modified_script', 'stdin_script', 'inline_script']);
 /** The coarse 1.7.0 tag of a category. */
@@ -92,7 +93,7 @@ const PROD = /(^|[^a-z])(prod|production|prd|live)([^a-z]|$)/i;
 const NON_PROD = /(^|[^a-z])(staging|stage|preview|dev|development|test|qa|sandbox|local|kind|minikube|docker-desktop|k3d|rancher-desktop)([^a-z]|$)/i;
 const ENGINE_RECORD_TEXT = /approvals\.json|\.ai-eos[\\/](state|locks|recovery|findings|touched|adhoc|inbox|session|autopilot-intent)\.json|\.ai-eos[\\/](evidence|reports)|checks\.md|recovery-log\.md|ai-eos\.config\.json/i;
 const ENV_ACCESS_TEXT = /process\.env|os\.environ|getenv\s*\(|ENV\[|\$env:|\[environment\]::getenvironmentvariable/i;
-const WRITE_API_TEXT = /writeFile|appendFile|createWriteStream|\.write\(|open\([^)]*,\s*['"][wax+]|unlink|rmSync|rmdirSync|renameSync|copyFile|remove\(|rmtree|write_text|write_bytes|shutil\.|os\.rename|os\.replace|fs\.rm\b|mkdirSync|Set-Content|Out-File|Add-Content|Remove-Item|\[(system\.)?io\.file\]::/i;
+const WRITE_API_TEXT = /writeFile|appendFile|createWriteStream|\.write\(|open\([^)]*,\s*['"][wax+]|unlink|rmSync|rmdirSync|renameSync|copyFile|remove\(|rmtree|write_text|write_bytes|shutil\.|os\.rename|os\.replace|fs\.rm\b|mkdirSync|Set-Content|Out-File|Add-Content|Remove-Item|\[(system\.)?io\.file\]::|os\.system|subprocess|child_process|\bsystem\s*\(|\bpopen\b|\bexecSync\b|\bspawnSync\b/i;
 // Tools that write files the guard cannot enumerate (bulk writers): only Write/Edit keep agents inside ownership.
 const BULK_WRITERS = new Set(['tar', 'unzip', '7z', '7za', 'gunzip', 'bunzip2', 'unxz', 'sponge', 'shx']);
 // Files that are tests: running them directly is normal agent work, not a bypass of the modified-script rule.
@@ -637,6 +638,221 @@ function literalInProject(t, cwd, ctx) {
 }
 const tempTarget = (r, t = '') => Boolean(r.abs) && isTempPath(r.abs, t);
 
+
+// ---------------------------------------------------------------- positive allowlist (allowMode "listed")
+
+const LIST_HEADS = new Set(['ls', 'dir', 'pwd', 'tree', 'wc', 'head', 'tail', 'stat', 'file', 'which', 'echo', 'diff', 'sort', 'uniq', 'du', 'realpath', 'basename', 'dirname', 'date', 'whoami', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'cut', 'tr']);
+const GIT_READ_SUBS = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'describe', 'shortlog', 'ls-tree', 'cat-file', 'merge-base', 'rev-list']);
+const FIND_WRITE = /^-(exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/;
+
+/** Is a git invocation one of the read-only inspection forms? */
+function gitReadOnly(args) {
+  const { args: g, config, cwdShift } = gitParse(args);
+  if (config.length || cwdShift) return false;
+  const sub = g[0] || '';
+  const rest = g.slice(1);
+  if (rest.some((x) => /^--(output|ext-diff|textconv|open-files-in-pager|exec-path)/.test(x))) return false;
+  if (GIT_READ_SUBS.has(sub)) return true;
+  if (sub === 'branch') return rest.every((x) => /^(--show-current|--list|-l|-a|-r|-v|-vv|--all|--remotes)$/.test(x));
+  if (sub === 'tag') return rest.length === 0 || rest.every((x) => /^(-l|--list|-n\d*)$/.test(x));
+  if (sub === 'stash') return rest[0] === 'list' || rest[0] === 'show';
+  if (sub === 'remote') return rest.length === 0 || rest.every((x) => /^-v$/.test(x));
+  return false;
+}
+
+/** Is one simple command a read-only listing/inspection? */
+function readOnlyCommand(head, args) {
+  if (head === 'git') return gitReadOnly(args);
+  if (head === 'find') return !args.some((x) => FIND_WRITE.test(x));
+  if (!LIST_HEADS.has(head)) return false;
+  if (args.some((x) => /^(-o|--output(=.*)?|-i|--in-place|--pre(=.*)?|--pre-glob|-s|--set(=.*)?|-f)$/.test(x) && !(['grep', 'egrep', 'fgrep', 'rg'].includes(head) && x === '-f') && !(head === 'tail' && x === '-f'))) return false;
+  return true;
+}
+
+/** Redirections that cannot write a file (`2>&1`, `>/dev/null`). */
+const harmlessRedirects = (seg) => (seg.redirects || []).every((r) => /^(\/dev\/null|&?\d+|-)$/.test(String(r.target ?? '')) && !/<$/.test(r.op));
+
+// ---------------------------------------------------------------- package runners, formatters, containers
+
+const KNOWN_RUNNER_TOOLS = new Set(['tsc', 'eslint', 'prettier', 'jest', 'vitest', 'playwright', 'mocha', 'ruff', 'black', 'mypy', 'pytest', 'flake8', 'isort', 'pyright']);
+
+/** The package a one-shot runner (npx, bunx, pnpm dlx, npm exec, uvx, pipx run, uv tool run) would fetch and run, or null. */
+function runnerPackage(head, args) {
+  let rest = null;
+  let eco = 'npm';
+  if (['npx', 'bunx', 'pnpx'].includes(head)) rest = args;
+  else if (['pnpm', 'yarn', 'npm'].includes(head) && ['dlx', 'exec', 'x'].includes(args[0])) rest = args.slice(1);
+  else if (head === 'uvx') { rest = args; eco = 'pypi'; }
+  else if (head === 'pipx' && args[0] === 'run') { rest = args.slice(1); eco = 'pypi'; }
+  else if (head === 'uv' && args[0] === 'tool' && args[1] === 'run') { rest = args.slice(2); eco = 'pypi'; }
+  if (!rest) return null;
+  if (rest.some((x) => /^(--no-install|--no|--offline)$/.test(x))) return null;
+  const pi = rest.findIndex((x) => x === '-p' || x === '--package' || /^--package=/.test(x));
+  let name;
+  if (pi !== -1) name = rest[pi].includes('=') ? rest[pi].split('=')[1] : rest[pi + 1];
+  else {
+    const valueFlags = new Set(['-c', '--call', '--from', '--with', '-w', '--workspace', '--python', '-p']);
+    let i = 0;
+    while (i < rest.length && (rest[i].startsWith('-'))) i += valueFlags.has(rest[i]) ? 2 : 1;
+    name = rest[i];
+  }
+  if (!name) return null;
+  return { pkg: String(name).replace(/(?!^)@[^/]*$/, '').replace(/==.*$/, ''), eco };
+}
+
+/** Is a runner package a tool the project already has (a dependency, a local bin) or a well-known checker/formatter? */
+function runnerKnown(pkg, ctx) {
+  const base = pkg.replace(/^@[^/]+\//, '').toLowerCase();
+  if (KNOWN_RUNNER_TOOLS.has(base)) return true;
+  if (!ctx.root) return false;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(ctx.root, 'package.json'), 'utf8'));
+    for (const k of ['dependencies', 'devDependencies', 'optionalDependencies']) if (manifest?.[k] && Object.hasOwn(manifest[k], pkg)) return true;
+  } catch { /* no manifest */ }
+  try {
+    return fs.existsSync(path.join(ctx.root, 'node_modules', '.bin', base));
+  } catch {
+    return false;
+  }
+}
+
+const FMT_VALUE_FLAGS = new Set(['--config', '--ignore-path', '--parser', '--plugin', '--cache-location', '--stdin-filepath', '--line-length', '--target-version', '--profile', '--config-path', '--ext', '--resolve-plugins-relative-to', '--rulesdir', '-c']);
+const FMT_SCRIPT = /(^|[:_-])(format|fmt|fix|prettify|prettier|lint:fix)($|[:_-])/i;
+
+/**
+ * A command that rewrites files in place (formatter / autofix): { targets } (positional operands, empty when it
+ * works on the whole tree), or null when it only reports.
+ */
+function formatterWrite(head, args) {
+  const has = (re) => args.some((x) => re.test(x));
+  const operands = (list) => {
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (a === '--') { out.push(...list.slice(i + 1)); break; }
+      if (FMT_VALUE_FLAGS.has(a)) { i++; continue; }
+      if (a.startsWith('-')) continue;
+      out.push(a);
+    }
+    return out;
+  };
+  if (head === 'prettier') return has(/^(--write|-w)$/) && !has(/^(--check|-c|--list-different|-l)$/) ? { targets: operands(args) } : null;
+  if (head === 'eslint') return has(/^--fix(-type)?(=.*)?$/) && !has(/^--fix-dry-run$/) ? { targets: operands(args) } : null;
+  if (['black', 'isort', 'autopep8'].includes(head)) {
+    if (head === 'autopep8') return has(/^(-i|--in-place)$/) ? { targets: operands(args) } : null;
+    return has(/^(--check|--diff|-c|--check-only)$/) ? null : { targets: operands(args) };
+  }
+  if (head === 'ruff') {
+    if (args[0] === 'format') return has(/^(--check|--diff)$/) ? null : { targets: operands(args.slice(1)) };
+    if (args[0] === 'check') return has(/^--fix$/) ? { targets: operands(args.slice(1)) } : null;
+    return null;
+  }
+  if (['gofmt', 'goimports'].includes(head)) return has(/^-w$/) ? { targets: operands(args) } : null;
+  if (head === 'cargo' && ['fmt', 'fix'].includes(args[0])) return has(/^(--check)$/) ? null : { targets: operands(args.slice(1)) };
+  if (head === 'dotnet' && args[0] === 'format') return has(/^--verify-no-changes$/) ? null : { targets: operands(args.slice(1)) };
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(head) && (args[0] === 'run' || args[0] === 'run-script') && args[1]) {
+    const dd = args.indexOf('--');
+    const tail = dd === -1 ? [] : args.slice(dd + 1);
+    if (tail.some((x) => /^(--fix|--write)$/.test(x))) return { targets: operands(tail) };
+    return FMT_SCRIPT.test(args[1]) ? { targets: [] } : null;
+  }
+  if (head === 'make' && args[0] && FMT_SCRIPT.test(args[0])) return { targets: [] };
+  return null;
+}
+
+const DESTRUCTIVE_INNER = /\brm\s+(-[a-zA-Z]*[rf]|--recursive|--force)|\bshred\b|\bmkfs\b|\bdd\s+if=|\bchmod\s+-R\b|\bchown\s+-R\b/;
+const HOST_PATH_SOURCE = /^(\/|~|\$\{?HOME|\$\{?USERPROFILE|[A-Za-z]:[\\/])/;
+
+/** Is a bind-mount source a host path outside the project? */
+function mountOutsideProject(src, ctx) {
+  const t = String(src).replace(/^["']|["']$/g, '');
+  if (!t) return false;
+  if (/^(\$\{?PWD\}?|\$\(pwd\)|\.)(\/|$)/.test(t) || /^\.\/|^[A-Za-z0-9_][^/:]*(\/|$)/.test(t) && !HOST_PATH_SOURCE.test(t) && !t.startsWith('..')) return false; // relative or a named volume
+  if (t.startsWith('..') || HOST_PATH_SOURCE.test(t)) {
+    if (ctx.root && /^\//.test(t)) {
+      const root = toPosix(ctx.root).replace(/\/+$/, '');
+      const a = NOCASE ? toPosix(t).toLowerCase() : toPosix(t);
+      const b = NOCASE ? root.toLowerCase() : root;
+      if (a === b || a.startsWith(`${b}/`)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+const COMPOSE_FILES = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'];
+
+/** What a docker/podman command does that reaches beyond the project, or null. */
+function containerConcern(head, args, ctx) {
+  if (!['docker', 'podman', 'docker-compose', 'podman-compose', 'nerdctl'].includes(head)) return null;
+  const words = [];
+  let seenSub = false;
+  for (let i = 0; i < args.length; i++) {
+    if (!seenSub && /^(-H|--host|--context|-c|--config|--log-level|-l|-f|--file|-p|--project-name)$/.test(args[i])) { if (/^(-f|--file)$/.test(args[i])) words.push(args[i], args[i + 1] ?? ''); i++; continue; }
+    if (!args[i].startsWith('-')) seenSub = true;
+    words.push(args[i]);
+  }
+  const isCompose = head.endsWith('-compose') || words.find((x) => !x.startsWith('-')) === 'compose';
+  const nonFlag = words.filter((x) => !x.startsWith('-'));
+  const sub = isCompose ? (head.endsWith('-compose') ? nonFlag[0] : nonFlag[1]) : nonFlag[0];
+  const text = words.join(' ');
+  const danger = [];
+  if (['run', 'create', 'exec'].includes(sub) || (isCompose && ['run', 'exec', 'up'].includes(sub))) {
+    if (/(^|\s)--privileged(\s|=|$)/.test(text)) danger.push('--privileged');
+    if (/--cap-add(=|\s)(ALL|SYS_ADMIN)/i.test(text) || /--(pid|userns|ipc|uts)(=|\s)host/.test(text) || /--security-opt(=|\s)\S*unconfined/.test(text) || /--device(=|\s)/.test(text)) danger.push('elevated container privileges');
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      let src = null;
+      if (w === '-v' || w === '--volume') src = String(words[i + 1] ?? '').split(':')[0];
+      else if (/^(-v|--volume)=./.test(w)) src = w.replace(/^(-v|--volume)=/, '').split(':')[0];
+      else if (/^-v./.test(w) && !w.startsWith('--')) src = w.slice(2).split(':')[0];
+      else if (w === '--mount' || w.startsWith('--mount=')) {
+        const spec = w === '--mount' ? String(words[i + 1] ?? '') : w.slice(8);
+        if (/(^|,)type=bind(,|$)/.test(spec) || /(^|,)(source|src)=/.test(spec)) src = /(?:^|,)(?:source|src)=([^,]+)/.exec(spec)?.[1] ?? null;
+      }
+      if (src !== null && (/docker\.sock/.test(src) || mountOutsideProject(src, ctx))) danger.push(`a host mount outside the project (${src})`);
+    }
+  }
+  if (['run', 'exec'].includes(sub) && DESTRUCTIVE_INNER.test(text)) danger.push('a destructive command inside the container');
+  if (isCompose && ['up', 'run', 'create', 'start'].includes(sub) && ctx.root) {
+    const files = [];
+    for (let i = 0; i < words.length; i++) if ((words[i] === '-f' || words[i] === '--file') && words[i + 1]) files.push(words[i + 1]);
+    for (const f of files.length ? files : COMPOSE_FILES) {
+      try {
+        const body = fs.readFileSync(path.resolve(ctx.root, f), 'utf8').slice(0, 256 * 1024);
+        if (/privileged:\s*true|docker\.sock/.test(body) || /^\s*-\s*["']?(\/|~\/|\.\.\/|\$\{?HOME)[^\s"']*:/m.test(body)) { danger.push(`${f} mounts the host or runs privileged`); break; }
+      } catch { /* no such compose file */ }
+    }
+  }
+  if (sub === 'build' || (isCompose && sub === 'build')) {
+    const ctxArg = nonFlag.at(-1);
+    if (ctxArg && ctxArg !== sub && (/^[a-z][a-z0-9+.-]*:\/\//i.test(ctxArg) || /^git@/.test(ctxArg) || mountOutsideProject(ctxArg, ctx))) danger.push(`a build context outside the project (${ctxArg})`);
+  }
+  return danger.length ? [...new Set(danger)].join(', ') : null;
+}
+
+/** Content risks of a project script a shell or interpreter would run (writes, network, destructive or privileged commands). */
+const SPAWN_TEXT = /os\.system|subprocess|child_process|\bsystem\s*\(|\bpopen\b|\bexecSync\b|\bspawnSync\b|\bexecFile\b|\bspawn\s*\(/i;
+const OUTBOUND_TEXT = /\bfetch\s*\(|XMLHttpRequest|\baxios\b|\burllib\b|\brequests\.|\bcurl\b|\bwget\b|\bssh\b|Invoke-WebRequest|Invoke-RestMethod|net\.WebClient/i;
+const SCRIPT_RISK_TEXT = /\brm\s+(-[a-zA-Z]*[rf]|--recursive|--force)|\bsudo\b|\bdd\s+if=|\bmkfs\b|\bchmod\s+-R\b|\bdocker\s+(run|exec)\b|\bkill\s+-9\b|\bgit\s+(push|reset\s+--hard|clean\s+-[a-z]*f)\b/i;
+function scriptRisk(rel, ctx) {
+  if (!ctx.root || typeof rel !== 'string' || !rel) return null;
+  try {
+    const abs = path.join(ctx.root, rel);
+    const st = fs.statSync(abs);
+    if (!st.isFile() || st.size > 256 * 1024) return null;
+    const text = fs.readFileSync(abs, 'utf8');
+    const hits = [];
+    if (DESTRUCTIVE_API_TEXT.test(text) || SPAWN_TEXT.test(text)) hits.push('deletes files or starts other programs');
+    if (OUTBOUND_TEXT.test(text)) hits.push('makes outbound network calls');
+    if (SCRIPT_RISK_TEXT.test(text)) hits.push('contains destructive or privileged commands');
+    if (SECRET_FILE_TEXT.test(text) || ENGINE_RECORD_TEXT.test(text)) hits.push('touches secret or engine files');
+    return hits.length ? hits.join(', ') : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Evaluate one command line.
  * ctx: { actor, config, releaseApproved, toolName, aieosPath, root, relToRoot(abs), checkCommand(id, recId),
@@ -655,6 +871,13 @@ export function evaluateCommand(command, ctx = {}) {
   const results = [];
   let claim = null;
   let aieosOnly = segments.length > 0;
+  // allowMode "listed": every command segment must be a read-only listing/git inspection (or the whole command a registered check).
+  const segListed = [];
+  // A command the approved plan covers (a planned dependency or migration change, a planned deletion) needs no prompt either.
+  const markPlanned = () => { if (segListed.length) segListed[segListed.length - 1] = true; };
+  let listedCount = 0;
+  const registeredAll = Boolean(ctx.validationCommands?.has(String(command).trim()));
+  const allowMode = ctx.allowMode || (ctx.autoAllow ? 'listed' : 'engine');
   let cwd = '';
   let pipelineDownload = false;
   const rawAll = String(command);
@@ -674,7 +897,7 @@ export function evaluateCommand(command, ctx = {}) {
   // Deletions of files the approved plan lists in a task's files_deleted (ctx.plannedDeletion) are
   // part of the plan; any other deletion asks.
   const removal = (reason, rels = null) => {
-    if (rels?.length && ctx.plannedDeletion && rels.every((r) => r !== null && r !== undefined && ctx.plannedDeletion(r))) return;
+    if (rels?.length && ctx.plannedDeletion && rels.every((r) => r !== null && r !== undefined && ctx.plannedDeletion(r))) { markPlanned(); return; }
     removals.push(reason);
     removalPaths.push(...(rels?.length ? rels : [null]));
   };
@@ -749,6 +972,14 @@ export function evaluateCommand(command, ctx = {}) {
       continue;
     }
 
+    // Positive allowlist bookkeeping (see allowMode): a segment is "listed" when it only inspects.
+    listedCount++;
+    {
+      const filterOk = seg.piped && PIPE_FILTERS.has(head) && !args.some((x) => /^(-o|--output(=.*)?|-i|--in-place)$/.test(x));
+      const ok = !body.trim() && harmlessRedirects(seg) && (readOnlyCommand(head, args) || filterOk) && !/\$\(|`|<\(|>\(/.test(raw);
+      segListed.push(ok);
+    }
+
     // AI-EOS engine.
     const loose = looseAieosArgs(words);
     if (loose) {
@@ -775,6 +1006,14 @@ export function evaluateCommand(command, ctx = {}) {
       if (p[0] === 'worktree' && p[1] === 'remove' && !sub) {
         // The engine refuses an unfinished workflow; removing a working directory still asks.
         removal('Removing an AI-EOS worktree deletes its working directory; confirm it.');
+        aieosOnly = false;
+        continue;
+      }
+      // `integrate accept` waives a file the integration gate would block and `task revert` restores or deletes a task's files:
+      // both are the developer's decision. Never auto-allowed (not on ORCHESTRATOR_AIEOS), a governance ask for the main session
+      // (never inside an autopilot envelope), denied for subagents below.
+      if (!sub && ((p[0] === 'integrate' && p[1] === 'accept') || (p[0] === 'task' && p[1] === 'revert'))) {
+        push('ask', `\`aieos ${p[0]} ${p[1]}\` ${p[0] === 'integrate' ? 'waives a file the integration gate would block' : 'restores or deletes files a task changed'}; it is the developer's decision. Confirm it.`, 'governance');
         aieosOnly = false;
         continue;
       }
@@ -830,10 +1069,20 @@ export function evaluateCommand(command, ctx = {}) {
     const filterWrites = args.some((x) => /^(-o|--output(-file)?(=.*)?|--in-place|-i)$/.test(x) || /^--output=/.test(x));
     if (!(seg.piped && !loose && PIPE_FILTERS.has(head) && !seg.redirects.length && !body && !filterWrites)) aieosOnly = false;
 
+    const head0 = head;
+    const args0 = args;
     // python -m <module> / npx-style runners: evaluate the tool they run.
     if (['python', 'python3', 'py'].includes(head) && args[0] === '-m' && args[1]) {
       head = baseName(args[1]);
       args = args.slice(2);
+    }
+    {
+      const pyRunner = runnerPackage(head, args);
+      if (pyRunner && pyRunner.eco === 'pypi') {
+        const rest = head === 'uvx' ? args : head === 'pipx' ? args.slice(1) : args.slice(2);
+        const idx = rest.findIndex((x) => x === pyRunner.pkg || x.startsWith(`${pyRunner.pkg}==`) || x.startsWith(`${pyRunner.pkg}@`));
+        if (idx !== -1) { head = baseName(pyRunner.pkg); args = rest.slice(idx + 1); }
+      }
     }
     if (['npx', 'bunx', 'pnpx'].includes(head) || (['pnpm', 'yarn', 'npm'].includes(head) && ['dlx', 'exec', 'x'].includes(args[0]))) {
       const rest = ['npx', 'bunx', 'pnpx'].includes(head) ? args : args.slice(1);
@@ -841,6 +1090,69 @@ export function evaluateCommand(command, ctx = {}) {
       if (idx !== -1) {
         head = baseName(rest[idx].replace(/(?!^)@[^/]*$/, '').replace(/^@[^/]+\//, ''));
         args = rest.slice(idx + 1);
+      }
+    }
+
+    // One-shot package runners fetch and execute code that is not in the project.
+    {
+      const runner = runnerPackage(head0, args0);
+      if (runner && !runnerKnown(runner.pkg, ctx)) {
+        push('ask', `${head0}${args0[0] && !args0[0].startsWith('-') && head0 !== 'npx' ? ` ${args0[0]}` : ''} downloads and runs ${runner.pkg}, which is not a dependency of this project; confirm it (or add it to the project and run it from there).`, 'runner_exec', { packages: [runner.pkg], ecosystem: runner.eco });
+      }
+    }
+    // Formatters and autofixers rewrite files in place: explicit files go through the ownership gate; a tree-wide run
+    // while task locks are held would touch files other agents own.
+    {
+      const fmt = formatterWrite(head, args);
+      if (fmt) {
+        if (actor.kind === 'aieos-readonly') push('deny', `${actor.agentType} is read-only: ${head} rewrites files in place.`);
+        else {
+          const resolved = fmt.targets.map((t) => ({ t, r: resolveTarget(t, cwd, ctx) }));
+          const isFile = ({ t, r }) => {
+            if (/[*?[{]/.test(t) || r.unknown || r.devnull || typeof r.rel !== 'string' || !r.rel || r.rel === '..' || r.rel.startsWith('../')) return false;
+            try { return fs.statSync(path.join(ctx.root, r.rel)).isFile(); } catch { return /\.[A-Za-z0-9]+$/.test(r.rel); }
+          };
+          const tree = resolved.length === 0 || resolved.some((x) => !isFile(x));
+          if (tree) {
+            if (actor.kind === 'aieos-impl') push('deny', `${head} rewrites files across the tree; an implementation agent may change only its task's files. Run it on the files your task owns, or use the Write/Edit tools.`, 'tree_wide_write');
+            else if (ctx.locksHeld) push('ask', `${head} rewrites files across the tree while task locks are held; it would change files that running agents own. Run it on explicit files, or after the tasks report.`, 'tree_wide_write');
+          } else if (ctx.writeCheck) {
+            for (const { r } of resolved) {
+              if (protectedRel(r.rel, ctx)) { push('ask', `${head} would rewrite ${r.rel}, a protected file; confirm it.`, 'governance', { paths: [r.rel] }); continue; }
+              const d = ctx.writeCheck(r.rel);
+              if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, `${head} rewrites ${r.rel}: ${d.reason}`, d.category || d.tag || 'off_plan', { paths: [r.rel], ...(d.plan_first ? { plan_first: true } : {}) });
+            }
+          }
+        }
+      }
+    }
+    // Containers: privileged runs, host mounts outside the project, destructive commands inside, risky compose files.
+    {
+      const cc = containerConcern(head, args, ctx);
+      if (cc) {
+        if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `${head}: ${cc}. Agents do not run containers that reach beyond the project.`, 'container_run');
+        else push('ask', `${head}: ${cc}; confirm it.`, 'container_run');
+      }
+    }
+    if (!seg.piped && (head === 'xargs' || /(^|[|;&]\s*)xargs\s/.test(raw))) {
+      if (/\bxargs\b[^|;&]*\b(rm|rmdir|shred|unlink|mv|chmod|chown|truncate)\b|\bxargs\b[^|;&]*\bsed\s+-[a-zA-Z]*i/.test(raw)) {
+        if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', 'xargs feeds files the guard cannot enumerate to a command that changes them; agents change files with the Write/Edit tools only.');
+        else push('ask', 'xargs feeds files the guard cannot enumerate to a command that changes or deletes them; confirm it.', 'bulk_delete');
+      }
+    }
+    // eval of computed text, find that writes, awk programs that run commands.
+    if (head === 'eval' && /\$|`/.test(args.join(' '))) push('ask', 'eval runs text the guard cannot see (a variable or command substitution); confirm it.', 'script_exec');
+    if (['awk', 'gawk', 'mawk', 'nawk'].includes(head) && /\bsystem\s*\(|\|\s*getline|print[^;}]*[|>]\s*["']?[A-Za-z/]/.test(raw)) {
+      if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', 'This awk program runs commands or writes files; agents change files with the Write/Edit tools.');
+      else push('ask', 'This awk program runs commands or writes files the guard cannot see; confirm it.', 'inline_script');
+    }
+    if (head === 'find' && args.some((x) => FIND_WRITE.test(x))) {
+      const execIdx = args.findIndex((x) => /^-(exec|execdir|ok|okdir)$/.test(x));
+      const inner = execIdx === -1 ? null : baseName(args[execIdx + 1] || '');
+      const harmlessExec = inner !== null && ['grep', 'egrep', 'fgrep', 'rg', 'cat', 'wc', 'head', 'tail', 'file', 'stat', 'ls', 'md5sum', 'sha1sum', 'sha256sum', 'echo', 'test', 'basename', 'dirname'].includes(inner) && !args.some((x) => /^-(delete|fprint0?|fprintf|fls)$/.test(x));
+      if (!harmlessExec) {
+        if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', 'find -exec/-delete changes files the guard cannot enumerate; agents change files with the Write/Edit tools only.');
+        else push('ask', 'find -exec/-delete changes files the guard cannot enumerate; confirm it.', args.includes('-delete') ? 'bulk_delete' : 'bulk_write');
       }
     }
 
@@ -892,6 +1204,13 @@ export function evaluateCommand(command, ctx = {}) {
           if (ownedCleanScript(relScript, ctx)) continue;
           push('ask', `${script} was modified during this workflow; running it executes code the guard cannot inspect. Confirm it (the plan's validation commands and test files run without asking).`, 'modified_script', { paths: [relScript] });
           break;
+        } else {
+          // Not changed in this workflow, but still code the guard cannot see: scan it for writes, network and destructive commands.
+          const risk = scriptRisk(relScript, ctx);
+          if (risk && !(ctx.validationCommands?.has(raw.trim()))) {
+            push('ask', `${script} ${risk}; running it executes code the guard cannot inspect. Confirm it (registered checks and test files run without asking).`, 'script_exec', { paths: [relScript] });
+            break;
+          }
         }
       }
     }
@@ -1245,6 +1564,7 @@ export function evaluateCommand(command, ctx = {}) {
       if (PROD.test(target) || PROD.test(raw.replace(/["'][^"']*["']/g, ''))) push('deny', `P3 ${migration} against what looks like production. Not performed.`);
       else if (/\b(reset|drop|flush|clean|truncate|delete|revert|rollback|down|downgrade|undo)\b/i.test(migration)) push('ask', `P2 destructive database change (${migration}): confirm it.`, 'migration_destructive');
       else if (!planned('database schema/migration')) push('ask', `P2 database change (${migration}): confirm it.`, 'p2:migration');
+      else markPlanned();
     }
 
     const allowed = allowList.some((re) => re.test(raw));
@@ -1258,7 +1578,7 @@ export function evaluateCommand(command, ctx = {}) {
           const info = dependencyInfo(head, args, dep);
           push('ask', `P2 dependency change (${dep}): confirm it.`, info.category, { packages: info.packages, ecosystem: info.ecosystem, manager: info.manager });
         }
-      }
+      } else if (dep) markPlanned();
       if (['docker', 'podman'].includes(head) && ((/^(system|volume|image|container|network|builder)$/.test(args[0] || '') && /^(prune|rm)$/.test(args[1] || '')) || (/^(rm|rmi)$/.test(args[0] || '') && (args.includes('-f') || args.includes('--force'))))) {
         push('ask', `Removing ${head} resources.`, 'container_remove');
       }
@@ -1296,12 +1616,18 @@ export function evaluateCommand(command, ctx = {}) {
   const concerns = atWorst.map((r) => ({ category: r.tag || 'other', reason: r.reason, paths: r.paths ?? null, ...(r.branches ? { branches: r.branches } : {}), ...(r.plan_first ? { plan_first: true } : {}), packages: r.packages ?? null, ecosystem: r.ecosystem ?? null, manager: r.manager ?? null }));
   const categories = [...new Set(concerns.map((c) => c.category))];
   if (!worst && aieosOnly) return { decision: 'allow', reasons: ['AI-EOS engine command'], claim, aieosOnly, tags: [], categories: [], concerns: [] };
-  if (!worst && ctx.autoAllow) {
-    if (removals.length) {
+  if (!worst) {
+    if (ctx.autoAllow && removals.length) {
       const removalConcern = { category: 'removal', reason: [...new Set(removals)].join(' '), paths: removalPaths.includes(null) ? null : [...new Set(removalPaths)], packages: null, ecosystem: null, manager: null };
       return { decision: 'ask', reasons: [...new Set(removals)], claim, aieosOnly, removal: true, tags: ['removal'], categories: ['removal'], concerns: [removalConcern] };
     }
-    return { decision: 'allow', reasons: ['no guard concerns (auto_allow)'], claim, aieosOnly, tags: [], categories: [], concerns: [] };
+    // The hook allows only what a positive rule covers (allowMode): "listed" = registered check commands and read-only
+    // inspection; "all" = every command without a concern; "engine" = the engine's own commands (handled above).
+    let why = null;
+    if (allowMode === 'all') why = 'no guard concerns (auto_allow)';
+    else if (allowMode === 'listed' && registeredAll) why = 'registered check command (auto_allow: listed)';
+    else if (allowMode === 'listed' && segListed.every(Boolean) && listedCount > 0) why = 'read-only inspection command (auto_allow: listed)';
+    if (why) return { decision: 'allow', reasons: [why], claim, aieosOnly, tags: [], categories: [], concerns: [] };
   }
   return { decision: worst, reasons, claim, aieosOnly, tags: worst ? tags : [], categories: worst ? categories : [], concerns: worst ? concerns : [] };
 }

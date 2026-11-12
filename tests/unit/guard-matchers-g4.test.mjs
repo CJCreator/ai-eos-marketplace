@@ -21,7 +21,7 @@ fs.writeFileSync(path.join(ROOT, 'config/.env.production'), 'A=1\n');
 const main = actorOf(null, null);
 function ctx(extra = {}) {
   return {
-    actor: main, config: structuredClone(DEFAULTS), releaseApproved: false, root: ROOT, toolName: 'Bash', autoAllow: true,
+    actor: main, config: structuredClone(DEFAULTS), releaseApproved: false, root: ROOT, toolName: 'Bash', autoAllow: true, allowMode: 'all',
     relToRoot: (abs) => {
       const a = toPosix(abs);
       return a === ROOT ? '' : a.startsWith(`${ROOT}/`) ? a.slice(ROOT.length + 1) : null;
@@ -61,7 +61,8 @@ test('G4-5: OS temp targets count as artifact targets', () => {
 
 test('G4-5: rimraf, del-cli and trash-cli take the rm removal path', () => {
   assert.equal(decide('rimraf dist'), 'allow');
-  assert.equal(decide('npx rimraf node_modules'), 'allow');
+  // A one-shot runner of a package the project does not have asks (runner_exec); with rimraf as a dependency it takes the rm path.
+  assert.equal(decide('npx rimraf node_modules'), 'ask');
   const c = concern('rimraf src/server/routes');
   assert.equal(c.category, 'removal');
   assert.deepEqual(c.paths, ['src/server/routes']);
@@ -100,7 +101,7 @@ test('G4-5: git branch -d is its own category; force, protected, current and pat
   }
   assert.equal(concern('git branch -d x', { currentBranch: () => undefined }).category, 'git_branch_delete');
   // legacy: without a workspace a plain -d was never asked about
-  assert.equal(decide('git branch -d x', { autoAllow: false }), null);
+  assert.equal(decide('git branch -d x', { autoAllow: false, allowMode: 'engine' }), null);
 });
 
 test('G4-6: recursive search with an explicit non-secret subdirectory is allowed when .env exists', () => {

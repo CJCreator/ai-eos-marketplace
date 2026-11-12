@@ -9,7 +9,7 @@ import { cleanup, decisionOf, FIXTURES, hook, HOOKS, PLUGIN, read, readJson, tem
 const dirs = [];
 after(() => dirs.forEach(cleanup));
 
-const HOOK_NAMES = ['session-start', 'prompt-expansion', 'guard-bash', 'guard-write', 'guard-read', 'post-write', 'post-bash', 'subagent-start', 'subagent-stop', 'stop', 'pre-compact', 'notification'];
+const HOOK_NAMES = ['session-start', 'prompt-expansion', 'guard-bash', 'guard-write', 'guard-read', 'guard-mcp', 'post-write', 'post-bash', 'subagent-start', 'subagent-stop', 'stop', 'pre-compact', 'notification'];
 const DOCUMENTED_EVENTS = new Set([
   'SessionStart', 'Setup', 'UserPromptSubmit', 'UserPromptExpansion', 'PreToolUse', 'PermissionRequest', 'PermissionDenied',
   'PostToolUse', 'PostToolUseFailure', 'PostToolBatch', 'Notification', 'MessageDisplay', 'SubagentStart', 'SubagentStop',
@@ -73,11 +73,14 @@ test('PreToolUse decision output shape matches the documented contract', () => {
   assert.equal(typeof r.json.hookSpecificOutput.permissionDecisionReason, 'string');
 });
 
-test('auto_allow (default): guards allow clean calls and still ask for deletions', () => {
+test('auto_allow (default "listed"): the hook allows read-only commands and engineering records, gives no opinion on other calls, and still asks for deletions', () => {
   const dir = tempProject('node-web');
   dirs.push(dir);
-  assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' } })), 'allow');
-  assert.equal(decisionOf(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'README.md') } })), 'allow');
+  assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'git status' } })), 'allow');
+  assert.equal(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'npx some-unknown-pkg' } }).json.hookSpecificOutput.permissionDecision, 'ask', 'a runner of an unknown package asks');
+  assert.equal(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'python3 tools/x.py' } }).stdout, '', 'an unlisted command gets no opinion (Claude Code permissions decide)');
+  assert.equal(decisionOf(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'engineering', 'notes', 'x.md') } })), 'allow');
+  assert.equal(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'README.md') } }).stdout, '', 'a write outside any plan gets no opinion');
   assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'rm src/server/app.js' } })), 'ask');
   assert.equal(hook('guard-read', { cwd: dir, tool_name: 'Read', tool_input: { file_path: path.join(dir, 'src', 'server', 'app.js') } }).stdout, '');
 });
@@ -87,8 +90,8 @@ test('guards never emit allow for ordinary tool calls when auto_allow is off or 
   dirs.push(dir);
   const cfgFile = path.join(dir, 'engineering', 'ai-eos.config.json');
   fs.writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfgFile, 'utf8')), auto_allow: false }, null, 2));
-  assert.equal(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' } }).stdout, '');
-  assert.equal(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'README.md') } }).stdout, '');
+  assert.equal(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'git status' } }).stdout, '');
+  assert.equal(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'engineering', 'notes', 'x.md') } }).stdout, '');
   const bare = tempProject('node-web', { init: false });
   dirs.push(bare);
   assert.equal(hook('guard-bash', { cwd: bare, tool_name: 'Bash', tool_input: { command: 'npm test' } }).stdout, '');
@@ -161,6 +164,30 @@ test('prompt-expansion handles only human actions on the four commands', () => {
   assert.match(accept.json.systemMessage, /refused: Unknown finding F-001/);
 });
 
+test('hooks.json wires guard-mcp on mcp__.* as a fail-closed PreToolUse guard', () => {
+  const config = readJson(PLUGIN, 'hooks/hooks.json');
+  const entry = config.hooks.PreToolUse.find((g) => g.matcher === 'mcp__.*');
+  assert.ok(entry, 'PreToolUse has an mcp__.* entry');
+  assert.equal(entry.hooks.length, 1);
+  assert.match(entry.hooks[0].command, /hooks\/scripts\/guard-mcp\.mjs/);
+  assert.equal(entry.hooks[0].onFailure, 'block');
+  assert.ok(new RegExp(`^(?:${entry.matcher})$`).test('mcp__github__create_issue'));
+  assert.ok(!new RegExp(`^(?:${entry.matcher})$`).test('Bash'));
+});
+
+test('guard-mcp: engine records deny, mutating tools ask, read-only tools and non-workspace projects get no opinion', () => {
+  const dir = tempProject('node-web');
+  dirs.push(dir);
+  const call = (cwd, tool_name, tool_input, extra = {}) => hook('guard-mcp', { cwd, hook_event_name: 'PreToolUse', tool_name, tool_input, ...extra });
+  assert.equal(decisionOf(call(dir, 'mcp__files__read_file', { path: path.join(dir, 'engineering', '.ai-eos', 'approvals.json') })), 'deny');
+  assert.equal(decisionOf(call(dir, 'mcp__github__create_issue', { title: 'x' })), 'ask');
+  assert.equal(call(dir, 'mcp__github__get_file_contents', { path: 'README.md' }).stdout, '');
+  const bare = tempDir();
+  dirs.push(bare);
+  assert.equal(call(bare, 'mcp__github__create_issue', { title: 'x' }).stdout, '');
+  assert.equal(call(bare, 'mcp__files__read_file', { path: 'engineering/.ai-eos/approvals.json' }).stdout, '');
+});
+
 test('post-write records touched files and feeds syntax errors back with exit 2', () => {
   const dir = tempProject('node-web');
   dirs.push(dir);
@@ -191,6 +218,23 @@ EOF` }, ...actor });
   assert.match(bad.stderr, /syntax check failed after a shell edit/);
   const touched = readJson(dir, 'engineering/.ai-eos/touched.json').entries.map((e) => `${e.agent_type} ${e.path}`);
   assert.deepEqual(touched, ['ai-eos:frontend-engineer src/frontend/badge.js', 'ai-eos:frontend-engineer src/frontend/broken.js']);
+});
+
+test('post-bash records a shell deletion too (the target no longer exists), and syntax-checks only files that remain', () => {
+  const dir = tempProject('node-web');
+  dirs.push(dir);
+  const actor = { agent_type: 'ai-eos:frontend-engineer', agent_id: 'fe-9' };
+  const gone = hook('post-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'rm src/frontend/old.js' }, ...actor });
+  assert.equal(gone.code, 0, gone.stderr);
+  write(dir, 'src/frontend/kept.js', 'export const ok = 1;\n');
+  assert.equal(hook('post-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'rm src/frontend/kept.js src/frontend/*.tmp' }, ...actor }).code, 0);
+  fs.mkdirSync(path.join(dir, 'src', 'frontend', 'sub'), { recursive: true });
+  hook('post-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'echo x > src/frontend/sub' }, ...actor });
+  const touched = readJson(dir, 'engineering/.ai-eos/touched.json').entries.map((e) => `${e.agent_type} ${e.path}`);
+  assert.ok(touched.includes('ai-eos:frontend-engineer src/frontend/old.js'), 'a deleted file is attributed');
+  assert.ok(touched.includes('ai-eos:frontend-engineer src/frontend/kept.js'));
+  assert.ok(!touched.some((t) => t.includes('*.tmp')), 'globs are not recorded');
+  assert.ok(!touched.some((t) => t.endsWith('src/frontend/sub')), 'an existing directory is not recorded');
 });
 
 test('a project reached through a symlink or junction keeps every protection', () => {

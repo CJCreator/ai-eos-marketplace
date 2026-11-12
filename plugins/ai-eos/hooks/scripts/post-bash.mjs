@@ -48,14 +48,22 @@ runHook('post-bash', async (input) => {
   const locks = safeJson(workspace(root).locks, { locks: [] }).value?.locks || [];
   const lock = actor.agentId ? locks.find((l) => l.agent_id === actor.agentId) : null;
   logCommand(root, input, command, actor, lock);
+  // Written files and deleted ones: a shell `rm` leaves no file behind, but the integration gate must still see who removed it.
   const targets = shellWriteTargets(command, { toolName: input.tool_name, root, relToRoot: (abs) => relToRoot(abs, root) })
-    .filter((rel) => !rel.startsWith('engineering/.ai-eos/') && fs.existsSync(`${root}/${rel}`) && fs.statSync(`${root}/${rel}`).isFile());
+    .filter((rel) => !rel.startsWith('engineering/.ai-eos/') && !/[*?[\]{}$`]/.test(rel))
+    .map((rel) => {
+      let st = null;
+      try { st = fs.statSync(`${root}/${rel}`); } catch { /* deleted (or never created) */ }
+      return { rel, exists: Boolean(st), isFile: Boolean(st?.isFile()), isDir: Boolean(st?.isDirectory()) };
+    })
+    .filter((t) => !t.isDir);
   if (!targets.length) return;
   const { config } = loadConfig(root);
   const problems = [];
-  for (const rel of targets) {
+  for (const { rel, isFile } of targets) {
     recordTouch(root, { path: rel, agentType: actor.agentType, agentId: actor.agentId, tool: input.tool_name, taskId: lock?.task_id });
-    if (config.syntax_checks) {
+    // The syntax check only makes sense for a file that still exists.
+    if (config.syntax_checks && isFile) {
       const err = syntaxError(`${root}/${rel}`, rel);
       if (err) problems.push(`${rel}: ${err}`);
     }

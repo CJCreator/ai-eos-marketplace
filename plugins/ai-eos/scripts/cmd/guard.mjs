@@ -4,7 +4,7 @@
 import { UsageError } from '../lib/errors.mjs';
 import { autopilotStatus, NEVER_TAGS } from '../lib/autopilot.mjs';
 import { matchAny } from '../lib/glob.mjs';
-import { addedPackages, explainCommand, guardContext, insideEnvelope, NEVER_CATEGORIES } from '../lib/guardctx.mjs';
+import { addedPackages, applyConfigGate, explainCommand, guardContext, insideEnvelope, NEVER_CATEGORIES } from '../lib/guardctx.mjs';
 import { grantMatches, loadInbox, SIMILAR_OPTION, similarOf } from '../lib/inbox.mjs';
 import { loadReservations } from '../lib/adhoc.mjs';
 import { loadLocks } from '../lib/locks.mjs';
@@ -37,8 +37,9 @@ function resolveActor(root, flags) {
 function describe(context) {
   return [
     `workspace: ${context.ws ? 'yes' : 'no (universal protections only)'}`,
-    `workflow: ${context.workflowState || '—'} · plan active: ${context.planActive} · auto_allow: ${context.autoAllow} · plan covered: ${context.planCovered}`,
+    `workflow: ${context.workflowState || '—'} · plan active: ${context.planActive} · allow mode: ${context.allowMode} (auto_allow: ${JSON.stringify(context.config.auto_allow)}) · plan covered: ${context.planCovered}`,
     `guards.concerns: ${context.config.guards?.concerns || 'ask'}`,
+    ...(context.configInvalid ? [`CONFIG INVALID: ${context.configErrors.slice(0, 3).join('; ')} (guards run on defaults plus the readable guard lists; only engine commands pass without asking)`] : []),
   ];
 }
 
@@ -149,7 +150,7 @@ export async function run({ root, args, flags, out }) {
     const abs = canonicalPath(target.startsWith('/') || /^[A-Za-z]:/.test(target) ? target : `${root}/${target}`);
     const rel = relToRoot(abs, root);
     const context = guardContext(root, { actor, toolName: 'Write' });
-    const d = context.writeCheck(rel, abs, false);
+    const d = applyConfigGate({ ...(context.writeCheck(rel, abs, false) || { decision: null }), reason: context.writeCheck(rel, abs, false)?.reason ?? '' }, context);
     const decision = d.decision || 'none';
     const key = rel ?? abs;
     const autopilot = autopilotStep(root, d, { context, actor, toolName: 'Write', key: `write:${key}`, subject: key, rel });
@@ -162,7 +163,8 @@ export async function run({ root, args, flags, out }) {
   const command = rest.join(' ').trim();
   if (!command) throw new UsageError(USAGE);
   const toolName = flags.tool ? String(flags.tool) : 'Bash';
-  const r = explainCommand(root, command, { actor, toolName });
+  const explained = explainCommand(root, command, { actor, toolName });
+  const r = { ...applyConfigGate(explained, explained.context), context: explained.context };
   const decision = r.decision || 'none';
   const autopilot = autopilotStep(root, r, { context: r.context, actor, toolName, key: `command:${command}`, subject: `\`${command.slice(0, 160)}\`` });
   out.print(

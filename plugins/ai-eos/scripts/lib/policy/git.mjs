@@ -57,6 +57,10 @@ export function gitRules(rawArgs, ctx, protectedBranches) {
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return { decision: 'deny', reason: 'Overriding core.hooksPath can bypass repository safeguards.' };
   const sub = args[0] || '';
   const rest = args.slice(1);
+  // `git -c key=value` can run programs (aliases starting with !, pagers, fsmonitor, credential helpers, filters, ssh command).
+  if (config.some((c) => /^(alias\.|core\.(fsmonitor|sshcommand|pager|editor|askpass|gitproxy)|credential\.|filter\.|diff\.[^=]*\.(command|textconv)|merge\.[^=]*\.driver|pager\.|sequence\.editor|gpg\.|include|protocol\.|url\.)/i.test(c))) {
+    return { decision: 'ask', tag: 'git_config', reason: `git -c ${config.find((c) => /^(alias\.|core\.|credential\.|filter\.|diff\.|merge\.|pager\.|sequence\.|gpg\.|include|protocol\.|url\.)/i.test(c))?.split('=')[0]} can make git run a program; confirm it.` };
+  }
   const isProtected = (name) => {
     const n = String(name).replace(/^\+/, '').replace(/^.*:/, '').replace(/^refs\/heads\//, '');
     if (n === 'HEAD' || n === '@') {
@@ -65,6 +69,26 @@ export function gitRules(rawArgs, ctx, protectedBranches) {
     }
     return protectedBranches.some((b) => (b.endsWith('/*') ? n.startsWith(b.slice(0, -1)) : n === b));
   };
+  // History and ref edits that the older rules missed: they rewrite or move what a branch points to.
+  const moveBranch = (names, how) => {
+    const protectedHit = names.find(isProtected);
+    if (protectedHit) return { decision: 'deny', reason: `${how} would move the protected branch ${protectedHit}; AI-EOS never rewrites protected branches.` };
+    return { decision: 'ask', tag: 'git_history', reason: `${how} rewrites or moves a branch; confirm it.` };
+  };
+  if (sub === 'commit' && (rest.includes('--amend'))) return { decision: 'ask', tag: 'git_history', reason: 'git commit --amend rewrites the last commit.' };
+  if (sub === 'reset' && !rest.includes('--hard') && (rest.some((x) => /^--(soft|mixed|keep|merge)$/.test(x)) || positional(rest).some((x) => /[~^]|@\{|^[0-9a-f]{7,40}$/i.test(x)))) {
+    return { decision: 'ask', tag: 'git_history', reason: 'git reset moves the current branch to another commit.' };
+  }
+  if (sub === 'branch' && (rest.includes('--force') || hasShortFlag(rest, 'f') || rest.includes('--move') || hasShortFlag(rest, 'm') || hasShortFlag(rest, 'M')) && !(rest.includes('--delete') || hasShortFlag(rest, 'd') || hasShortFlag(rest, 'D'))) {
+    const names = positional(rest.filter((x) => x !== '--')).slice(0, 1);
+    return moveBranch(names.length ? names : ['HEAD'], 'git branch -f/-m');
+  }
+  if ((sub === 'checkout' && rest.some((x) => x === '-B' || x === '--orphan')) || (sub === 'switch' && rest.some((x) => x === '-C' || x === '--force-create'))) {
+    const i = rest.findIndex((x) => x === '-B' || x === '-C' || x === '--force-create' || x === '--orphan');
+    return moveBranch([rest[i + 1] || 'HEAD'], `git ${sub} ${rest[i]}`);
+  }
+  if (sub === 'rm' && rest.includes('--cached') && (rest.includes('-r') || hasShortFlag(rest, 'r') || rest.some((x) => x === '.' || x === '*'))) return { decision: 'ask', tag: 'git_history', reason: 'git rm --cached on a whole tree removes it from the index.' };
+  if (sub === 'submodule' && /^(update|add|init|sync)$/.test(rest[0] || '')) return { decision: 'ask', tag: 'git_remote', reason: `git submodule ${rest[0]} fetches from remotes and can run hooks; confirm it.` };
   if (sub === 'push') {
     if (rest.includes('--dry-run') || hasShortFlag(rest, 'n')) return null;
     const force = rest.some((x) => x === '--force' || x === '--force-with-lease' || x.startsWith('--force-with-lease=') || x === '--mirror') || hasShortFlag(rest, 'f') || rest.some((x) => x.startsWith('+'));

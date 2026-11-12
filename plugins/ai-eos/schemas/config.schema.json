@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
-    "schema_version": { "const": 1 },
+    "schema_version": { "type": "integer", "minimum": 1 },
     "require_plan_approval": { "type": "boolean" },
     "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
     "max_parallel_agents": {
@@ -133,8 +133,17 @@
       "type": "boolean"
     },
     "auto_allow": {
-      "description": "Hooks allow tool calls the AI-EOS guards have no objection to without a permission prompt. Deletions and changes outside the approved plan still ask; deny rules always apply.",
-      "type": "boolean"
+      "description": "What the guard hooks allow without a permission prompt; asks and denies apply in every mode. \"listed\" (default; true means the same): the engine's own commands, registered check commands, read-only git and listing commands, and Write/Edit inside the approved plan; everything else gets no opinion and Claude Code's own permissions decide. \"all\": also every call the guards have no objection to. \"off\" or false: only the engine's own commands.",
+      "anyOf": [{ "type": "boolean" }, { "enum": ["off", "listed", "all"] }]
+    },
+    "integration": {
+      "description": "Integration gate settings (lib/integration.mjs).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "generated_globs": { "description": "Globs of generated files that need no task owner.", "$ref": "#/$defs/stringList" },
+        "orchestrator_edits": { "description": "What a file edited only by the orchestrator (in no task report) does: \"note\" lists it for review, \"fail\" leaves the gate unmet.", "enum": ["note", "fail"] }
+      }
     },
     "regulated": {
       "description": "Enable additional privacy, auditability and data-handling review (e.g. healthcare). Never implies compliance.",
@@ -157,6 +166,7 @@
         "extra_sensitive_commands": { "$ref": "#/$defs/stringList" },
         "extra_deploy_commands": { "$ref": "#/$defs/stringList" },
         "allow_commands": { "$ref": "#/$defs/stringList" },
+        "mcp_allow_tools": { "$ref": "#/$defs/stringList" },
         "protected_branches": { "$ref": "#/$defs/stringList" },
         "concerns": {
           "description": "What happens to the guards' ask-level concerns about deletions, unplanned P2 changes and off-plan edits: \"ask\" prompts you (every mode); \"classifier\" leaves them to Claude Code's auto-mode classifier when the session runs in auto mode. Governance, outward-facing and modified-script concerns always ask.",

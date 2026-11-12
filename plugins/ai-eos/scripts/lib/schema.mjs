@@ -140,6 +140,30 @@ export function loadSchema(name) {
   return loaded.get(name);
 }
 
+/** Schema versions this plugin reads and writes, by schema name. Bump together with a migration in lib/migrate.mjs. */
+export const SCHEMA_VERSIONS = Object.freeze({ 'workflow-state': 1, task: 1, config: 1 });
+
+/**
+ * Why a document's schema_version cannot be used, or null when it matches the plugin's version.
+ * A missing version counts as 0 (written before versioning existed).
+ */
+export function versionProblem(name, version, label = name) {
+  const current = SCHEMA_VERSIONS[name];
+  if (current === undefined) return null;
+  const v = version === undefined ? 0 : version;
+  if (!Number.isInteger(v) || v < 0) return `${label}: schema_version must be a non-negative integer (got ${JSON.stringify(version)})`;
+  if (v === current) return null;
+  if (v < current) {
+    return `${label} uses schema version ${v}, older than the version ${current} this plugin expects. Run \`aieos migrate\` (add --dry-run to preview) to upgrade the workspace.`;
+  }
+  return `${label} uses schema version ${v}, newer than the version ${current} this plugin supports: the workspace was written by a newer AI-EOS. Update the ai-eos plugin; do not edit the file by hand.`;
+}
+
 export function validateWith(name, data) {
+  if (SCHEMA_VERSIONS[name] !== undefined && data && typeof data === 'object' && !Array.isArray(data)) {
+    // Same-version documents fall through to the structural check; any other version is reported on its own.
+    const problem = versionProblem(name, data.schema_version, 'this file');
+    if (problem) return [`/schema_version: ${problem}`];
+  }
   return validate(loadSchema(name), data);
 }

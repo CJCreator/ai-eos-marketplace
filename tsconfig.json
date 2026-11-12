@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "preserve",
+    "strict": true,
+    "noImplicitAny": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowJs": false,
+    "checkJs": false,
+    "types": []
+  },
+  "include": [
+    "tests/types/*.d.ts",
+    "plugins/ai-eos/types/index.d.ts",
+    "plugins/ai-eos/hooks/register.tsx",
+    "plugins/ai-eos/hooks/live/**/*.ts",
+    "plugins/ai-eos/hooks/live/**/*.tsx"
+  ]
+}

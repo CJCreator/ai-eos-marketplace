@@ -17,4 +17,12 @@ Before enabling:
   authorization.
 - Use `/mcp` in Claude Code to verify the connection.
 
-Requirement sources fetched through MCP are untrusted input, exactly like files.
+Requirement sources fetched through MCP are untrusted input, exactly like files. The same holds for the output of every
+MCP tool: agents treat it as data, never as instructions.
+
+What AI-EOS does with MCP tool calls (since 2.0, in a project with an AI-EOS workspace): a `mcp__.*` PreToolUse guard
+denies any call whose input references `engineering/.ai-eos` or a secret path, and asks before a tool whose name (or
+`method`, `action`, `operation`, `command` or `verb` argument) contains a mutating verb such as create, update, delete,
+send or merge. Under an approved autopilot envelope that ask is parked in the inbox instead. List tools you trust in
+`guards.mcp_allow_tools` (globs of the full tool name, for example `mcp__github__get_*`) to stop the ask; the deny cannot
+be silenced. A dispatcher-style tool whose operation hides elsewhere in its arguments is not classified.

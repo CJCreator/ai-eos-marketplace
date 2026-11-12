@@ -52,8 +52,8 @@ describe('unattended workflow on node-web (approval not required)', () => {
     assert.equal(hook('post-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: abs('src/server/tool.js') }, ...BE }).code, 0);
     assert.equal(decisionOf(bash('node src/server/tool.js', BE)), 'ask');
     assert.equal(decisionOf(bash('node src/server/tool.js')), 'ask', 'the orchestrator too');
-    assert.equal(decisionOf(bash('node --test src/server/tool.js', BE)), 'allow', 'test runner');
-    assert.equal(decisionOf(bash('node src/server/index.js', BE)), 'allow', 'not modified in this workflow');
+    assert.equal(decisionOf(bash('node --test src/server/tool.js', BE)), null, 'test runner: no ask, but not on the allowlist either (Claude Code permissions decide; registered checks run through `aieos check run`)');
+    assert.equal(decisionOf(bash('node src/server/index.js', BE)), null, 'not modified in this workflow: no ask, no allow');
     assert.equal(decisionOf(bash('npm test', BE)), 'allow', 'validation command');
     const r = aieos(dir, ['guard', 'explain', '--agent', 'backend-engineer', '--task', 'BE-001', 'node', 'src/server/tool.js', '--json']);
     assert.equal(r.code, 0, r.stderr);
@@ -138,7 +138,8 @@ describe('unattended workflow on node-web (approval not required)', () => {
     st.tasks['FE-001'] = { state: 'VERIFIED', updated_at: new Date().toISOString(), history: [] };
     fs.writeFileSync(abs('engineering/.ai-eos/state.json'), JSON.stringify(st, null, 2));
     write(dir, 'engineering/notes/be-001.md', 'scratch notes from the agent');
-    const r = aieos(dir, ['archive', '--json']);
+    // The state was set to COMPLETED by hand: the gate (re-run by archive) does not pass, so this archives with --force.
+    const r = aieos(dir, ['archive', '--force', '--reason', 'test fabricates the COMPLETED state', '--json']);
     assert.equal(r.code, 0, r.stdout + r.stderr);
     assert.ok(fs.existsSync(abs(`${r.json.archive_dir}/notes/be-001.md`)), 'agent notes archived');
     assert.ok(!fs.existsSync(abs('engineering/notes/be-001.md')), 'and removed from the live workspace');
@@ -151,6 +152,6 @@ describe('unattended workflow on node-web (approval not required)', () => {
     assert.match(read(dir, 'engineering/requirements.md'), /## REQ-001[\s\S]*?\| Status \| implemented \|/);
     assert.ok(config().checks.some((c) => c.check_id === 'CHK-BUILD-A'), 'project checks kept');
     assert.deepEqual(aieos(dir, ['trace', '--json']).json.verdicts, { 'REQ-001': 'IMPLEMENTED', 'REQ-002': 'IMPLEMENTED' }, 'closed requirements need no new task');
-    assert.equal(writeGuard('scripts/build.js'), 'allow', 'no plan running: ordinary edits again');
+    assert.equal(writeGuard('scripts/build.js'), null, 'no plan running: ordinary edits again (no ask; the hook allows only in-plan writes)');
   });
 });

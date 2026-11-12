@@ -6,16 +6,17 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 
 | Event | Matcher | Script | Behavior | Blocks? |
 |---|---|---|---|---|
-| SessionStart | `startup\|resume\|clear\|compact\|fork` | session-start | Injects workflow status, approvals, ready/blocked tasks, last checkpoint, rules and the CLI path | no |
-| UserPromptExpansion | `^ai-eos:(decide\|plan\|release\|verify\|review)$` | prompt-expansion | Human-only decisions typed by the developer: `/ai-eos:decide D-NNN <option>`, `approve autopilot\|plan\|release`, `accept F-NNN <reason>`, `reopen REC-NNN <reason>`, `unblock <STATE> <reason>`; the retired 1.7 verbs (`plan approve`, `release approve`, `verify reopen`, `verify unblock`, `review accept`) record nothing and print the `/ai-eos:decide …` replacement (1.9); a trailing reply code from a notification binds an inbox answer to it | no |
+| SessionStart | `startup\|resume\|clear\|compact\|fork` | session-start | Injects workflow status, approvals, ready/blocked tasks, last checkpoint, rules and the CLI path; warns when Claude Code is older than 2.1.314 (`MIN_HOST_VERSION` in `scripts/lib/hostversion.mjs`) and records `host_version` in `session.json` | no |
+| UserPromptExpansion | `^ai-eos:(decide\|go\|setup\|plan\|release\|verify\|review)$` | prompt-expansion | Human-only decisions typed by the developer: `/ai-eos:decide D-NNN <option>`, `approve autopilot\|plan\|release`, `accept F-NNN <reason>`, `reopen REC-NNN <reason>`, `unblock <STATE> <reason>`, `waive <category> <reason>` (a human waiver of a mandatory check category, evidence `CHK-WAIVER-<CATEGORY>`); `/ai-eos:setup --approve-envelope` records an approval intent, and a typed `/ai-eos:go` approves the envelope that `aieos autopilot propose` printed (see below); the retired 1.7 verbs (`plan approve`, `release approve`, `verify reopen`, `verify unblock`, `review accept`) record nothing and print the `/ai-eos:decide …` replacement (1.9); a trailing reply code from a notification binds an inbox answer to it | no |
 | PreToolUse | `Bash\|PowerShell` | guard-bash | Command policy: catastrophic deny, secret exposure deny, engine-record tampering deny, deploy gating, P2 ask, read-only agents, `claim` binding (task locks and, since 1.7, ad-hoc reservations) | deny/ask |
 | PreToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | guard-write | Secrets/.git/engine records deny; approval gate; claim + ownership; read-only confinement; P2 ask | deny/ask |
 | PreToolUse | `Read\|Grep` | guard-read | Secret files (`.env`, keys, credentials, tfstate…) deny | deny |
+| PreToolUse | `mcp__.*` | guard-mcp | MCP tools (inside a workspace only): an input that references `engineering/.ai-eos` or a secret path is denied; a tool whose name (or `method`/`action`/`operation`/`command`/`verb` argument) has a mutating verb asks (category `mcp_mutation`, parked under a valid autopilot policy, never allowed by the envelope); `guards.mcp_allow_tools` globs silence that ask only. A tool whose operation hides elsewhere in its arguments is not classified | deny/ask |
 | PostToolUse | `Write\|Edit\|NotebookEdit\|MultiEdit` | post-write | Records touched files per agent; optional formatter on that file; JSON/JS/Python syntax check (exit 2 feedback) | feedback |
 | PostToolUse | `Bash\|PowerShell` | post-bash | Records files written through the shell (redirects, heredocs, `sed -i`, `cp`, `tee`) as touched by the acting agent and syntax-checks them | feedback |
 | SubagentStart | all (filters `ai-eos:*`) | subagent-start | Appends an `agent` event `{ action: "start", agent_type, agent_id }` for the concurrency report (since 1.6.0) | never |
-| SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture; releases the agent's ad-hoc reservation (1.7); appends an `agent` event `{ action: "stop", agent_type, agent_id, task_id }` | once |
-| Stop | all | stop | Blocks once if COMPLETED fails the gate or a mandatory FAIL has no recovery record | once |
+| SubagentStop | all (filters `ai-eos:*`) | subagent-stop | Report contract enforcement and capture (a second invalid report FAILs the task, releases its lock and saves the message under `reports/rejected/`); releases the agent's ad-hoc reservation (1.7); appends an `agent` event `{ action: "stop", agent_type, agent_id, task_id }` | once |
+| Stop | all | stop | Blocks once if COMPLETED fails the gate or a mandatory FAIL has no recovery record. On the pass-through stop, a COMPLETED workflow whose gate fails goes back to `VERIFYING` | once |
 | PreCompact | `manual\|auto` | pre-compact | Writes a checkpoint and refreshes progress.md | never |
 | Notification | `permission_prompt` | notification | Logs each permission prompt to `engineering/.ai-eos/prompts.jsonl` for `aieos report timing` (Claude Code fires it only after a prompt has waited a few seconds, so quickly answered prompts are not counted) | never |
 
@@ -24,15 +25,26 @@ engine in `scripts/lib/`. The input fields used here were captured from Claude C
 - Input is JSON on stdin. Common fields: `session_id`, `cwd`, `hook_event_name`. Inside subagents, `agent_id` and
   `agent_type` (`ai-eos:<agent>`) are present on tool events. Windows tool paths are backslash-absolute.
 - Output: PreToolUse uses `hookSpecificOutput.permissionDecision` (`deny`/`ask`/`allow`; see docs/security.md). Stop/SubagentStop use `decision: "block"` + `reason`, honoring `stop_hook_active`, so they never loop.
-- **`allow`** is emitted for the engine's own commands and, with `auto_allow` (default on, workspace only), for every
-  call the guard has no objection to. Deletions and off-plan changes still `ask`. With `auto_allow: false` the guards
-  never emit `allow` for ordinary calls and your permission settings stay in charge.
+- **`allow`** depends on `auto_allow` (workspace only). With the default `"listed"` the hook emits `allow` for the
+  engine's own commands, registered check commands, read-only git and listing commands and in-plan edits, and no
+  opinion for everything else, so Claude Code's own permissions decide. `"all"` also allows every call the guard has no
+  objection to (the 1.x behaviour); `"off"` allows only the engine's own commands. Deletions, off-plan changes and the
+  other asks apply whatever the value. While `ai-eos.config.json` is invalid the hook allows only the engine's own
+  commands, and a call that would have passed asks with the config error (`config_invalid`).
 - **Permission mode aware:** the input's `permission_mode` lets the guards apply `guards.concerns = "classifier"` only
   in auto mode; they emit `additionalContext` with their reason instead of a decision in that case.
 - **Fail closed:** PreToolUse guards are registered with `onFailure: "block"`. A crash or a missing Node blocks the
   tool call with the error instead of silently allowing it.
 - **Inert without a workspace:** only universal protections (secrets, catastrophic commands, deployments, `.git`)
   apply in repositories without `engineering/.ai-eos/`.
+
+## Autopilot approval by typed command
+
+The model never approves an envelope. `aieos autopilot propose` only writes and prints the envelope (and, after
+`/ai-eos:setup --approve-envelope`, stores its hash); it never approves. Only a typed `/ai-eos:go` or
+`/ai-eos:decide approve autopilot` approves exactly that envelope, within 30 minutes, in the same session, while the
+`autopilot` block is unchanged. `/ai-eos:go` is therefore a typed trigger of the prompt hook as well as a skill. The
+1.x `human-cli` approval source no longer exists.
 
 ## Hooks module (live view)
 

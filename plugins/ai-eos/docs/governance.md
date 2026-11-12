@@ -5,7 +5,7 @@
 | Level | Examples | Mechanism |
 |---|---|---|
 | **P0 Read** | Reading code and docs, analysis | Allowed. Secret files denied by `guard-read`/`guard-bash` |
-| **P1 Development** | Assigned source edits, safe tests, docs | Allowed (auto-approved by the guard with `auto_allow`) when the plan is approved **and** the edit is inside the claimed task's ownership |
+| **P1 Development** | Assigned source edits, safe tests, docs | Allowed (the guard pre-decides it under the default `auto_allow: "listed"`) when the plan is approved **and** the edit is inside the claimed task's ownership |
 | **P2 Sensitive** | Dependency manifests/lockfiles and installs, DB migrations, auth/security code, CI/infra files, `.claude/` and AI-EOS config | Covered by the plan approval when the task owns the file (listed in plan.md); otherwise `ask`, or under an approved autopilot policy allowed inside the envelope and parked outside it |
 | **P3 Critical** | Catastrophic operations (root/home/project deletion, raw devices), production deploys/infra/data, force-push to protected branches | `deny`. Deploys become `ask` only after `/ai-eos:decide approve release`. Ordinary deletions are `ask` (or allowed when the plan lists them in `files_deleted`) |
 
@@ -24,6 +24,10 @@ approval and ownership on every call.
 - The one exception is a plan approval with source `autopilot`: `plan check --submit` records it only under a valid,
   developer-approved autopilot policy and only for a plan inside the envelope. It is hash-bound to the plan exactly
   like yours. See [Autopilot](#autopilot).
+- The autopilot envelope is approved in two phases. `aieos autopilot propose` writes and prints the envelope and never
+  approves; after `/ai-eos:setup --approve-envelope` it stores the hash of what it printed. Only your typed `/ai-eos:go`
+  or `/ai-eos:decide approve autopilot` approves exactly that envelope: within 30 minutes, in the same session, while the
+  block is unchanged. There is no approval source other than the prompt hook (the unused `human-cli` source is gone).
 - Each approval stores the artifact's SHA-256 (`plan.md` narrative + canonical `tasks.json`; `release-notes.md`
   narrative; or the canonical JSON of the `autopilot` block without `proposed_from` and `summary`), approver (`git config user.name`), time and session.
 - Any change to the approved artifact invalidates the approval automatically. The workflow returns to
@@ -56,12 +60,50 @@ claim) is never `VERIFIED` (evidence).
 `COMPLETED` requires all of:
 - a valid plan (and approval, if configured);
 - every task `VERIFIED`;
-- every mandatory check's latest evidence `PASS` and **fresh** (the working tree has not changed since it ran);
-- each mandatory category satisfied by a fresh PASS or a justified `NOT APPLICABLE`;
+- every mandatory check's latest evidence `PASS` and **fresh for the whole tree** (the content of the working tree has
+  not changed since it ran). A PASS counts only when `aieos check run` recorded it, with a tree fingerprint and a
+  matching log hash. A check's `paths` freshness does not count here; it only serves `task done`, `--if-stale` reuse
+  and `check affected`;
+- each mandatory category satisfied by a fresh PASS or a **developer waiver** (`/ai-eos:decide waive <category>
+  <reason>`, evidence `CHK-WAIVER-<CATEGORY>`). The model cannot record `NOT APPLICABLE` for a mandatory category;
+- integration: every file changed since the workflow began is in an agent report or a hook or check record, or accepted
+  by the developer (`aieos integrate accept <file>… --reason <text>`), and there is no ownership violation or conflict;
 - no `OPEN`/`BLOCKED` recovery item;
 - no open `blocker` finding.
 
-The release gate additionally requires `COMPLETED` and release notes.
+The release gate additionally requires `COMPLETED` and release notes, with the same whole-tree freshness. The release
+status moves only along a transition table, for example `release prepare` is refused while the release is `DEPLOYED`
+and not yet validated. `aieos archive` refuses a COMPLETED workflow whose gate fails unless you pass `--force --reason`.
+
+## Trust model
+
+The threat model is an error-prone model, not an adversarial one. Evidence and approvals are validated and protected by
+hooks, not cryptographically signed (signing is not planned), so a deliberately adversarial process with write access to
+your files could forge them. Within that model the split of authority is fixed.
+
+**What you approve, and only you:**
+
+- The autopilot envelope, once, and again after any edit to it. Plans inside it are then auto-approved by the engine
+  (source `autopilot`, hash-bound); plans outside it wait for you.
+- Every release: `/ai-eos:decide approve release`, always. Deployments stay denied without it.
+- Waivers of a mandatory check category (`/ai-eos:decide waive <category> <reason>`), and the acceptance of changed
+  files the integration gate cannot attribute (`aieos integrate accept`). The engine and the model never do either.
+- Accepting a finding as a risk, unblocking a BLOCKED workflow, pushes, history rewrites, secrets, governance files and
+  anything else on the never-list.
+
+**What the engine or the model may decide alone, inside the envelope you approved:**
+
+- Reopen a recovery item and re-plan a failing task, within the `recovery.auto_reopen` and `recovery.auto_replan`
+  budgets (recorded as `autopilot`).
+- Answer a non-critical question with its recommended default (questions in `questions.ask` categories still park).
+- Use grants you created: answering a parked permission with `allow-similar` records a feature-scoped grant, and later
+  asks of the same kind in that workflow are allowed without asking again (each use is counted and logged). Also the
+  allows the envelope itself covers: an off-plan edit inside `allowed_paths`, a removal of an owned file, a dependency
+  on the allowlist.
+- Commit after a passing gate when `commit` is true. Never push, never amend.
+
+Everything a hook or the engine decides is logged (`events.jsonl`, `prompts.jsonl`, the inbox), and `aieos guard explain`
+shows why a call was decided the way it was.
 
 ## Recovery policy
 

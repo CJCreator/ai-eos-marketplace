@@ -142,7 +142,7 @@ test('WT-1: a COMPLETED workflow archived in its worktree is removable without -
   const wt = aieos(root, ['worktree', 'new', 'done', '--json']).json.path;
   fs.writeFileSync(path.join(wt, 'feature.js'), 'export const done = true;\n');
   complete(wt);
-  const a = aieos(wt, ['archive', '--json']);
+  const a = aieos(wt, ['archive', '--force', '--reason', 'test fabricates the COMPLETED state, the gate is not satisfied', '--json']);
   assert.equal(a.code, 0, a.stderr);
   assert.ok(a.json.worktree, 'the archive reports the base restore');
   git(wt, 'add', '-A');
@@ -183,7 +183,7 @@ test('WT-2: two worktree workflows get distinct ids; their archived branches mer
     git(wt, 'add', '-A');
     git(wt, 'commit', '-qm', `${name}: work in progress`);
     complete(wt);
-    r = aieos(wt, ['archive', '--json']);
+    r = aieos(wt, ['archive', '--force', '--reason', 'test fabricates the COMPLETED state, the gate is not satisfied', '--json']);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.json.archive_dir, `engineering/archive/${made[name].workflow_id}`);
     git(wt, 'add', '-A');
@@ -223,7 +223,7 @@ test('WT-2: a base without a committed workspace: the archived branch leaves no 
   git(wt, 'add', '-A');
   git(wt, 'commit', '-qm', 'workspace');
   complete(wt);
-  assert.equal(aieos(wt, ['archive', '--json']).code, 0);
+  assert.equal(aieos(wt, ['archive', '--force', '--reason', 'test fabricates the COMPLETED state, the gate is not satisfied', '--json']).code, 0);
   git(wt, 'add', '-A');
   git(wt, 'commit', '-qm', 'archived');
   const changed = git(wt, 'diff', '--name-only', r.json.base, 'HEAD').out.split('\n').filter(Boolean);
@@ -280,4 +280,31 @@ test('WT-1: a project root reached through a symlink resolves to the same checko
   assert.equal(r.code, 0, r.stderr);
   assert.equal(path.basename(r.json.path), `${path.basename(root)}-aieos-auth`);
   assert.equal(siblingWorktreeOf(viaLink, path.join(r.json.path, 'x.js'))?.name, 'auth');
+});
+
+test('WT-4: --base never reaches git as an option', () => {
+  const root = repo();
+  const r = aieos(root, ['worktree', 'new', 'dash', '--base=--help']);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /not an option/);
+  assert.deepEqual(aieos(root, ['worktree', 'list', '--json']).json.worktrees, []);
+  assert.ok(!git(root, 'show-ref', '--verify', '--quiet', 'refs/heads/ai-eos/dash').ok, 'no branch was created');
+});
+
+test('WT-4: worktree list warns when a branch carries live workspace changes (merge guard), and not after the archive restore', () => {
+  const root = repo();
+  const made = aieos(root, ['worktree', 'new', 'guard', '--json']).json;
+  const wt = made.path;
+  git(wt, 'add', '-A');
+  git(wt, 'commit', '-qm', 'committed the live workflow unarchived');
+  let list = aieos(root, ['worktree', 'list', '--json']);
+  assert.ok(list.json.worktrees[0].live_workspace_files.length > 0);
+  assert.match(aieos(root, ['worktree', 'list']).stdout, /WARNING: ai-eos\/guard changes \d+ live workspace file/);
+  complete(wt);
+  assert.equal(aieos(wt, ['archive', '--force', '--reason', 'test fabricates the COMPLETED state', '--json']).code, 0);
+  git(wt, 'add', '-A');
+  git(wt, 'commit', '-qm', 'archived');
+  list = aieos(root, ['worktree', 'list', '--json']);
+  assert.deepEqual(list.json.worktrees[0].live_workspace_files, [], 'the base restore leaves a net-zero live workspace');
+  assert.doesNotMatch(aieos(root, ['worktree', 'list']).stdout, /WARNING/);
 });

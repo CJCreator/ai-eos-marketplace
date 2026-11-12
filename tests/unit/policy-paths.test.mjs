@@ -51,7 +51,7 @@ test('implementation agents: approval, claim and ownership', () => {
 
 test('auto_allow: in-plan writes are allowed, off-plan and P2 outside the plan ask, denials unchanged', () => {
   const planFiles = ['src/frontend/**', 'public/**', 'src/server/**', 'package.json'];
-  const auto = { autoAllow: true, planFiles };
+  const auto = { autoAllow: true, allowMode: 'all', planFiles };
   assert.equal(decide('src/frontend/badge.js', fe, auto), 'allow');
   assert.equal(decide('src/server/app.js', fe, auto), 'deny', 'outside the task ownership');
   assert.equal(decide('engineering/repo-analysis.md', analyst, auto), 'allow');
@@ -170,23 +170,23 @@ test('read guard and helpers', () => {
 });
 
 test('plan-definition files ask while the plan runs; main-session source edits ask before a plan exists', () => {
-  const auto = { autoAllow: true, planFiles: ['src/**'] };
+  const auto = { autoAllow: true, allowMode: 'all', planFiles: ['src/**'] };
   for (const f of ['engineering/.ai-eos/tasks.json', 'engineering/plan.md']) {
     assert.equal(decide(f, main, auto), 'ask', `${f} during IN_PROGRESS`);
     assert.equal(decide(f, main, { ...auto, autoAllow: false }), 'ask', 'regardless of auto_allow (auto mode would otherwise auto-approve the edit)');
     assert.equal(decide(f, main, { ...auto, workflowState: 'PLANNING' }), 'allow', 'planning writes the plan');
     assert.equal(decide(f, main, { ...auto, workflowState: 'AWAITING_APPROVAL' }), 'allow', 'revising before approval');
   }
-  assert.equal(writeDecision({ rel: 'engineering/.ai-eos/tasks.json', abs: `${ROOT}/engineering/.ai-eos/tasks.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'VERIFYING', planApprovalValid: true, locks, planFiles: [], autoAllow: true }).tag, 'replan');
+  assert.equal(writeDecision({ rel: 'engineering/.ai-eos/tasks.json', abs: `${ROOT}/engineering/.ai-eos/tasks.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'VERIFYING', planApprovalValid: true, locks, planFiles: [], autoAllow: true, allowMode: 'all' }).tag, 'replan');
   assert.equal(decide('src/app.js', main, { ...auto, workflowState: 'ANALYZING' }), 'ask');
   assert.equal(decide('src/app.js', main, { ...auto, workflowState: 'PLANNING' }), 'ask');
   assert.equal(decide('engineering/risks.md', main, { ...auto, workflowState: 'ANALYZING' }), 'allow');
   assert.equal(decide('src/app.js', main, { ...auto, workflowState: 'DRAFT' }), 'allow');
   assert.equal(decide('src/app.js', main, { ...auto, workflowState: 'COMPLETED' }), 'allow');
-  const off = writeDecision({ rel: 'lib/x.js', abs: `${ROOT}/lib/x.js`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'IN_PROGRESS', planApprovalValid: true, locks, planFiles: ['src/**'], autoAllow: true });
+  const off = writeDecision({ rel: 'lib/x.js', abs: `${ROOT}/lib/x.js`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'IN_PROGRESS', planApprovalValid: true, locks, planFiles: ['src/**'], autoAllow: true, allowMode: 'all' });
   assert.equal(off.tag, 'off_plan');
-  const p2 = writeDecision({ rel: 'package.json', abs: `${ROOT}/package.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'DRAFT', planApprovalValid: false, locks, planFiles: [], autoAllow: true });
+  const p2 = writeDecision({ rel: 'package.json', abs: `${ROOT}/package.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'DRAFT', planApprovalValid: false, locks, planFiles: [], autoAllow: true, allowMode: 'all' });
   assert.equal(p2.tag, 'p2');
-  const gov = writeDecision({ rel: 'engineering/ai-eos.config.json', abs: `${ROOT}/engineering/ai-eos.config.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'DRAFT', planApprovalValid: false, locks, planFiles: [], autoAllow: true });
+  const gov = writeDecision({ rel: 'engineering/ai-eos.config.json', abs: `${ROOT}/engineering/ai-eos.config.json`, actor: main, hasWorkspace: true, config: structuredClone(DEFAULTS), workflowState: 'DRAFT', planApprovalValid: false, locks, planFiles: [], autoAllow: true, allowMode: 'all' });
   assert.equal(gov.tag, 'governance');
 });

@@ -152,6 +152,8 @@ export async function createWorktree(root, name, { base } = {}) {
     throw new RuleError(`Branch ${branch} already exists; pick another name, or delete the branch yourself (\`git branch -d ${branch}\`) if it is merged`);
   }
   const ref = typeof base === 'string' && base ? base : 'HEAD';
+  // A ref is never an option: `--base --foo` must not reach git as a flag.
+  if (ref.startsWith('-')) throw new UsageError(`--base must be a branch, tag or commit, not an option (got ${JSON.stringify(ref)})`);
   const baseSha = git(mainRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   if (!baseSha.ok) {
     throw new RuleError(ref === 'HEAD' ? 'The repository has no commit yet: commit something first (a worktree starts from a commit)' : `Unknown base ref "${ref}"`);
@@ -209,7 +211,7 @@ export function startCommand(p) {
 export function findArchive(wtRoot, workflowId) {
   if (!workflowId) return null;
   const dir = path.join(workspace(wtRoot).eng, 'archive');
-  let names = [];
+  let names;
   try { names = fs.readdirSync(dir); } catch { return null; }
   for (const n of names.filter((x) => x === workflowId || x.startsWith(`${workflowId}-`)).sort().reverse()) {
     try {
@@ -245,7 +247,7 @@ export function worktreeStatus(mainRoot, entry, { known = null, self = null } = 
     row.percent = archived.final_state === 'COMPLETED' ? 100 : null;
     row.eta_ms = archived.final_state === 'COMPLETED' ? 0 : null;
   } else {
-    let s = null;
+    let s;
     try { s = readJson(workspace(entry.path).state, null); } catch { s = null; }
     if (s && (!entry.workflow_id || s.workflow_id === entry.workflow_id)) {
       row.state = s.state ?? null;
@@ -254,6 +256,15 @@ export function worktreeStatus(mainRoot, entry, { known = null, self = null } = 
     } else row.status = s ? 'foreign' : 'no-workspace';
   }
   try { row.merged = isMerged(mainRoot, entry); } catch { row.merged = false; }
+  // Merge guard: a branch that carries changes to the live workspace (its workflow was committed unarchived, or the
+  // archive's base restore was not committed) collides with other branches on EV-0001, F-001, state.json, ...
+  row.live_workspace_files = [];
+  try {
+    if (entry.base) {
+      const d = git(mainRoot, ['diff', '--name-only', '-z', entry.base, `refs/heads/${entry.branch}`, '--', 'engineering/.ai-eos']);
+      if (d.ok) row.live_workspace_files = d.stdout.split('\0').filter(Boolean);
+    }
+  } catch { /* advisory */ }
   return row;
 }
 
@@ -297,7 +308,7 @@ export function removeWorktree(root, name, { force = false } = {}) {
 }
 
 function walk(dir, base, out) {
-  let entries = [];
+  let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
   for (const e of entries) {
     const rel = `${base}/${e.name}`;
@@ -353,7 +364,7 @@ export function restoreBaseWorkspace(root) {
   }
   // Drop directories the removals emptied (git does not track empty ones; this keeps the tree tidy).
   const prune = (dir) => {
-    let entries = [];
+    let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) if (e.isDirectory()) prune(path.join(dir, e.name));
     try { if (!fs.readdirSync(dir).length) fs.rmdirSync(dir); } catch { /* not empty */ }

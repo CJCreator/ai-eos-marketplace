@@ -34,7 +34,7 @@ export function buildStatus(root, { sync = true } = {}) {
   const latest = [...latestByCheck(listEvidence(root)).values()];
   const verdicts = {};
   for (const e of latest) verdicts[e.verdict] = (verdicts[e.verdict] || 0) + 1;
-  let autopilotValid = false;
+  let autopilotValid;
   try { autopilotValid = autopilotStatus(root).valid === true; } catch { autopilotValid = false; }
   const channels = Array.isArray(config.notify?.channels) ? config.notify.channels.length : 0;
   return {

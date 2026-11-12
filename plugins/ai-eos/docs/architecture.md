@@ -9,15 +9,15 @@
 
    | Concern | Decided by |
    |---|---|
-   | Check verdict | `aieos check run`: real exit code, redacted log, SHA-256 |
+   | Check verdict | `aieos check run`: real exit code, redacted log, SHA-256. The gate counts a PASS only with `recorded_by: "aieos check run"`, a tree fingerprint and a matching `log_sha256`; a waiver is a human record (`aieos human waiver`) |
    | Plan validity | `aieos plan check`: schema, DAG, requirement coverage, ownership overlap |
-   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:decide …` (with a notification's reply code when answered remotely, 1.9); `plan check --submit` for a plan inside an approved autopilot envelope |
+   | Approvals | `UserPromptExpansion` hook on a developer-typed `/ai-eos:decide …` (with a notification's reply code when answered remotely, 1.9); `plan check --submit` for a plan inside an approved autopilot envelope. An envelope is approved in two phases: `aieos autopilot propose` prints it and stores its hash, then your typed `/ai-eos:go` or `/ai-eos:decide approve autopilot` approves exactly that envelope |
    | Task verified | `aieos task done`: valid report + fresh PASS evidence for its validation checks |
    | Retry limit | `aieos` recovery engine (≤ 3 attempts, refuses unchanged retries) |
-   | Completion | `aieos gate --complete` (+ Stop hook) |
+   | Completion | `aieos gate --complete` (+ Stop hook): fresh whole-tree evidence for every mandatory check, and an integration check that accounts for every changed file |
    | Concurrent edits | locks + PreToolUse ownership check |
    | Which agent writes a fragment or draft | ad-hoc reservations (`lock reserve`) bound by `claim` + PreToolUse |
-   | Which checks a change re-runs | `paths` fingerprints (`check affected`, path-fresh reuse) |
+   | Which checks a change re-runs | `paths` fingerprints (`check affected`, path-fresh reuse for `task done` and `--if-stale`; the final gate does not use them) |
    | Destructive/secret operations | PreToolUse guards (+ your permissions/sandbox) |
 
 3. **Artifacts in the repository.** `engineering/*.md` for people, `engineering/.ai-eos/*.json` for the engine,
@@ -27,12 +27,13 @@
 
 | Component | Location | Role |
 |---|---|---|
-| Command skills (8) | `skills/{analyze,plan,run,verify,review,release,ship,status}` | Developer entry points; orchestration playbooks |
-| Procedure skills (12) | `skills/<procedure>` | Reusable stage procedures loaded on demand |
+| Command skills (5) | `skills/{setup,go,decide,status,release}` | Developer entry points; `go` is the orchestration playbook |
+| Stage procedures (6) | `skills/{analyze,plan,run,review,verify,ship}` | Internal since 1.8: loaded by `go` through the Skill tool |
+| Procedure skills (12) | `skills/<procedure>` | Reusable procedures loaded on demand |
 | Agents (10) | `agents/*.md` | Focused workers with least-privilege tools |
 | Engine | `scripts/aieos.mjs`, `scripts/cmd/*`, `scripts/lib/*` | State machine, plans, locks, checks, recovery, gates, trace |
 | Guard policy | `scripts/lib/policy.mjs` (re-exports) → `scripts/lib/policy/paths.mjs` (path classes, Write/Edit/Read decisions), `commands.mjs` (ask categories, `evaluateCommand`), `git.mjs`, `aieos.mjs` (engine invocations and the aieos subcommand tables), `args.mjs` | Pure decision functions the PreToolUse hooks and `guard explain` call |
-| Hooks | `hooks/hooks.json`, `hooks/scripts/*` | Guards, report capture, approvals, checkpoints, context |
+| Hooks | `hooks/hooks.json`, `hooks/scripts/*` | Guards for shell, file and MCP tool calls (`guard-bash`, `guard-write`, `guard-read`, `guard-mcp`), report capture, approvals, checkpoints, context |
 | Schemas | `schemas/*.schema.json` | task, agent-report, evidence, workflow-state, approval, config |
 | Templates | `templates/` | engineering artifacts, config, settings, task packet |
 
@@ -53,6 +54,10 @@ engineering/
     reports/<TASK>.json         captured agent reports (+ history/)
     evidence/EV-NNNN.json       evidence records (protected) and logs/EV-NNNN.log
     recovery.json findings.json touched.json review.json
+    integration.json            integration audit (git-ignored): files changed since the workflow began and who reported them
+    snapshots.json  snapshots/  per-task snapshots taken at every lock acquire, for `aieos task revert` (git-ignored)
+    state.json.bak              copy of state.json written before every state write (git-ignored)
+    migrations/<stamp>/         originals kept by `aieos migrate` (git-ignored)
     analysis/<TASK>.md          analyst fragments (one per shard or source), merged by `aieos analyze merge`
     drafts/<PLANDR>.json        task-planner drafts { tasks: [...] }, merged by `aieos plan merge`
     checkpoints/                PreCompact snapshots (git-ignored)
@@ -78,7 +83,10 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
    evidence, then dispatches again to refill the slot. Evidence taken while other tasks hold locks records them
    (`concurrent_tasks`) with a fingerprint that excludes their ownership: such a PASS verifies the task while only
    their files change, and such a FAIL opens no recovery item (re-run after they report). Integration then runs
-   every mandatory check on a quiet tree. `verification: "wave"` restores the 1.5 wave barrier.
+   every mandatory check on a quiet tree. `verification: "wave"` restores the 1.5 wave barrier. The tree
+   fingerprint is content-based (prefix `git2:` in a git checkout, `fs2:` otherwise): a commit with identical content
+   does not make evidence stale. In git mode only the root `engineering/` directory is excluded and git-ignore decides
+   the rest, so `src/build/...` counts as source and untracked files that are not ignored count too.
 6. Every few verified tasks background code and security reviewers review `aieos review pending --kind code` and
    `--kind security`; `aieos review mark --kind …` records the reviewed fingerprint per kind in `review.json`, so the
    final review covers only what changed since.
@@ -86,7 +94,9 @@ them is human-owned and never rewritten. `recovery-log.md` and `decisions.md` ar
    restricted to those globs). Its PASS stays valid while either fingerprint matches, so `check run-many --if-stale`
    re-runs only the checks a change reaches (`aieos check affected` lists them). A task can be verified with a
    scoped run of its own test files (`check run <CHK> --files …` through the check's `scoped_command`); the gate and
-   `--if-stale` never accept scoped evidence. `impact.enabled: false` restores strict full-tree freshness.
+   `--if-stale` never accept scoped evidence. `impact.enabled: false` restores strict full-tree freshness. Path
+   freshness counts for `task done`, `--if-stale` reuse and `check affected`; the final completion gate and the release
+   gate always need whole-tree freshness for every mandatory check.
 8. `plan check` estimates the run by simulating this scheduler (`scripts/lib/estimate.mjs`, minutes per complexity
    calibrated from past workflows); a lock past `overdue_factor` × its estimate is `OVERDUE`, and
    `progress.eta_ms` holds the time left.
@@ -134,5 +144,6 @@ without checks).
 - **More agents/skills:** add `agents/<name>.md` / `skills/<name>/SKILL.md`. New implementation agents must be added to
   `scripts/lib/agents.mjs` and `task.schema.json` so ownership enforcement applies.
 - **Stack-specific add-ons:** separate plugins in the same marketplace (for example `ai-eos-flutter`) contributing skills.
-- Deferred to later versions: per-agent git worktree isolation (1.7 isolates per feature, not per agent), signed
-  approvals, metrics dashboards.
+- Deferred to later versions: per-agent git worktree isolation (1.7 isolates per feature, not per agent), metrics
+  dashboards. Signed evidence and approvals are not planned: the threat model is an error-prone model, not an
+  adversarial process (see [security](security.md#known-limitations)).

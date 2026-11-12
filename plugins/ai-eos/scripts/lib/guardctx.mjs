@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { adhocPath } from './adhoc.mjs';
 import { approvalStatus } from './approvals.mjs';
 import { autopilotStatus, NEVER_TAGS } from './autopilot.mjs';
-import { DEFAULTS, loadConfig } from './config.mjs';
+import { DEFAULTS, loadGuardConfig } from './config.mjs';
 import { matchAny } from './glob.mjs';
 import { consumeGrant, openItem, SIMILAR_OPTION, similarOf, useFeatureGrants } from './inbox.mjs';
 import { nowIso, readJson } from './io.mjs';
@@ -37,7 +37,11 @@ export const CLASSIFIER_TAGS = new Set(['removal', 'p2', 'off_plan']);
 export function guardContext(root, { actor, toolName = 'Bash' }) {
   const ws = hasWorkspace(root);
   const paths = workspace(root);
-  const config = ws ? loadConfig(root).config : structuredClone(DEFAULTS);
+  // An invalid ai-eos.config.json never drops the project's guard lists (loadGuardConfig keeps the readable ones).
+  const loadedConfig = ws ? loadGuardConfig(root) : { config: structuredClone(DEFAULTS), errors: [], invalid: false };
+  const config = loadedConfig.config;
+  const configErrors = loadedConfig.errors || [];
+  const configInvalid = Boolean(loadedConfig.invalid);
   const state = ws ? safe(paths.state, {}) : {};
   const locks = ws ? safe(paths.locks, { locks: [] })?.locks || [] : [];
   const tasks = ws ? safe(paths.tasks, { tasks: [] })?.tasks || [] : [];
@@ -45,7 +49,14 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   const reservations = ws ? safe(adhocPath(root), { reservations: [] })?.reservations || [] : [];
   const workflowState = state?.state ?? null;
   const planActive = PLAN_ACTIVE.includes(workflowState);
-  const autoAllow = ws && config.auto_allow !== false;
+  // The guard's asks (deletions, off-plan changes, scripts the guard cannot see, ...) apply in every workspace and
+  // regardless of auto_allow. What auto_allow controls is only what the hook may ALLOW itself (allowMode):
+  // 'engine' (auto_allow false/"off", or an invalid config): the engine's own commands only; 'listed' (default,
+  // also `true`): plus registered checks, read-only git/listing and in-plan writes; 'all': also every call without a concern.
+  const autoAllow = ws;
+  const allowMode = !ws || configInvalid ? 'engine'
+    : (config.auto_allow === false || config.auto_allow === 'off') ? 'engine'
+      : config.auto_allow === 'all' ? 'all' : 'listed';
   const ownedFiles = tasks.flatMap((t) => t.files_owned || []);
   const planFiles = planActive ? ownedFiles : [];
 
@@ -133,16 +144,16 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
   };
 
   const writeCheck = (rel, abs = `${root}/${rel}`, unc = false) => writeDecision({
-    rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, reservations, planFiles, ownedFiles, autoAllow, unc,
+    rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, reservations, planFiles, ownedFiles, autoAllow, allowMode, unc,
     sibling: rel === null ? siblingWorktreeOf(root, abs) : null,
   });
 
   return {
-    ws, config, state, workflowState, locks, reservations, tasks, planActive, autoAllow, planCovered,
+    ws, config, configErrors, configInvalid, state, workflowState, locks, reservations, tasks, planActive, autoAllow, allowMode, planCovered,
     commandContext: {
       actor, config, releaseApproved, checkCommand, toolName, aieosPath: aieosScript(), root,
       relToRoot: (abs) => relToRoot(abs, root), writeCheck: (rel) => writeCheck(rel), secretFilesPresent, currentBranch,
-      autoAllow, plannedChange, plannedDeletion, touched, validationCommands,
+      autoAllow, allowMode, locksHeld: locks.length > 0, plannedChange, plannedDeletion, touched, validationCommands,
       siblingWorktree: (abs) => siblingWorktreeOf(root, abs),
     },
     writeCheck,
@@ -171,6 +182,23 @@ export function applyConcernPolicy(result, { config, permissionMode }) {
   return { ...result, decision: null, deferredToClassifier: true };
 }
 
+/**
+ * While ai-eos.config.json is invalid the guards run on defaults plus the guard lists that could be read, and the
+ * hook may allow nothing but the engine's own commands. A shell command, write or MCP call that would have passed
+ * (allow or no opinion) therefore asks, with the config error. Denies and asks stay as they are; an exact engine
+ * command (`aieos config validate`, the way to fix it) is never held back. Works on command results ({ reasons,
+ * aieosOnly }) and write/MCP results ({ reason }).
+ */
+export function applyConfigGate(result, context) {
+  if (!context?.configInvalid) return result;
+  const base = result || { decision: null };
+  if (base.decision === 'deny' || base.decision === 'ask' || base.aieosOnly) return base;
+  const reason = `engineering/ai-eos.config.json is invalid (${(context.configErrors || []).slice(0, 3).join('; ')}); the guards run on defaults plus the guard lists that could still be read. Fix it (\`aieos config validate\`), then retry.`;
+  return Array.isArray(base.reasons) || base.reasons === undefined && base.reason === undefined
+    ? { ...base, decision: 'ask', reasons: [reason], tags: ['config_invalid'], categories: ['config_invalid'], concerns: [{ category: 'config_invalid', reason, paths: null }] }
+    : { ...base, decision: 'ask', reason, tag: 'config_invalid', category: 'config_invalid' };
+}
+
 // ---------------------------------------------------------------- autopilot
 
 // Ask categories that always reach a person, even under a valid autopilot policy (unioned with the
@@ -179,7 +207,7 @@ export function applyConcernPolicy(result, { config, permissionMode }) {
 export const NEVER_CATEGORIES = new Set([
   'secret', 'secrets', 'engine_record', 'policy_file', 'governance', 'git_push', 'git_history', 'deploy',
   'release_approval', 'risk_acceptance', 'unblock', 'outside_project', 'sibling_worktree', 'unresolvable',
-  'pr_merge', 'network_upload', 'remote_exec', 'git_config', 'git_remote', 'replan',
+  'pr_merge', 'network_upload', 'remote_exec', 'git_config', 'git_remote', 'replan', 'config_invalid',
 ]);
 
 function neverSet() {

@@ -99,8 +99,8 @@ export function openItem(root, { kind = 'other', summary, detail = null, options
       recommended: recommended ?? (opts[0] || null), blocks: [...new Set(blocks || [])], key,
       created_at: nowIso(), status: 'open', answer: null, grant: null,
     };
-    // A question's category (security | data_loss | scope_conflict): autopilot's evaluatePlan treats an open
-    // question whose category is in autopilot.questions.ask as blocking plan auto-approval.
+    // A question's category (security | data_loss | scope_conflict | waiver): autopilot's evaluatePlan treats an open
+    // question whose category is in autopilot.questions.ask as blocking plan auto-approval; a `waiver` always blocks.
     if (category) item.category = String(category);
     // allow-similar: the descriptor a feature-scoped grant is built from, and the workflow it was parked in.
     if (similar) item.similar = structuredClone(similar);

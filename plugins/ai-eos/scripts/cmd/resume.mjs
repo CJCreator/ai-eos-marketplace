@@ -8,7 +8,7 @@ const USAGE = 'Usage: aieos resume [--apply] [--json]';
 
 export async function run({ root, args, flags, out }) {
   if (args.length) throw new UsageError(USAGE);
-  let config = null;
+  let config;
   try { config = loadConfig(root).config; } catch { config = null; }
   const opts = { staleMinutes: config?.stale_lock_minutes ?? 45, config };
   const apply = Boolean(flags.apply);
@@ -27,6 +27,10 @@ export async function run({ root, args, flags, out }) {
   if (!result.actions.length) lines.push('Nothing to recover.');
   else if (!apply) lines.push('Run `aieos resume --apply` to release them and set their tasks back to READY, then re-dispatch.');
   else lines.push('Tasks are READY again; re-dispatch them.');
+  if (apply) {
+    for (const d of result.done) if (d.partial_work) lines.push(d.partial_work);
+    if (result.reconciled?.length) lines.push(`Reconciled: ${result.reconciled.map((r) => [r.action, r.task_id ?? r.recovery_id].filter(Boolean).join(' ')).join(', ')}`);
+  }
   const { kept, ...data } = result;
   out.print(lines.join('\n'), { ok: true, ...data, kept });
   return 0;

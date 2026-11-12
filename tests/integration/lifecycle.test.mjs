@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { recordHumanWaiver } from '../../plugins/ai-eos/scripts/lib/checks.mjs';
+import { recordIntegrationBase } from '../../plugins/ai-eos/scripts/lib/integration.mjs';
 import { validate, loadSchema } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
 import { aieos, AIEOS, cleanup, decisionOf, hook, read, readJson, tempProject, write } from '../helpers/env.mjs';
 
@@ -84,6 +87,10 @@ before(() => {
       },
     ],
   });
+  // The integration baseline (`lock acquire` records it too, idempotently) needs a commit to diff against.
+  spawnSync('git', ['add', '-A'], { cwd: dir });
+  spawnSync('git', ['commit', '-q', '-m', 'baseline', '--no-gpg-sign'], { cwd: dir });
+  recordIntegrationBase(dir);
 });
 after(() => cleanup(dir));
 
@@ -229,6 +236,8 @@ test('GET /api/health reports ok', async () => {
     assert.equal(r.code, 0, r.stdout);
     assert.deepEqual(r.json.violations, []);
     assert.deepEqual(r.json.conflicts, []);
+    assert.equal(r.json.applicable, true, 'a git project with a commit is integration-checked');
+    assert.deepEqual(r.json.unreported, [], 'every changed file is in a report or hook record');
     assert.equal(aieos(dir, ['state', 'set', 'INTEGRATING', '--reason', 'all tasks reported']).code, 0);
     assert.equal(aieos(dir, ['state', 'set', 'VERIFYING', '--reason', 'integration ok']).code, 0);
   });
@@ -243,7 +252,14 @@ test('GET /api/health reports ok', async () => {
     assert.equal(hook('stop', { cwd: dir, stop_hook_active: false }).stdout, '', 'nothing hidden yet');
     assert.equal(aieos(dir, ['check', 'run', 'CHK-NODE-LINT']).code, 0);
     assert.equal(aieos(dir, ['check', 'run', 'CHK-NODE-BUILD']).code, 0);
-    assert.equal(aieos(dir, ['check', 'record', 'CHK-NODE-TYPECHECK', '--verdict', 'NOT APPLICABLE', '--category', 'typecheck', '--reason', 'Plain JavaScript; no type checker configured']).code, 0);
+    // The model cannot waive a mandatory category; only the developer's /ai-eos:decide waive can.
+    const refused = aieos(dir, ['check', 'record', 'CHK-NODE-TYPECHECK', '--verdict', 'NOT APPLICABLE', '--category', 'typecheck', '--reason', 'Plain JavaScript; no type checker configured']);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stdout + refused.stderr, /\/ai-eos:decide waive typecheck/);
+    recordHumanWaiver(dir, 'typecheck', 'Plain JavaScript; no type checker configured', { approver: 'developer' });
+    // commit_on_ship: the shipped work is committed before the final gate; integration still passes (content-based).
+    spawnSync('git', ['add', '-A'], { cwd: dir });
+    spawnSync('git', ['commit', '-q', '-m', 'ship', '--no-gpg-sign'], { cwd: dir });
     const done = aieos(dir, ['gate', '--complete', '--json']);
     assert.equal(done.code, 0, done.stdout);
     assert.equal(state().state, 'COMPLETED');

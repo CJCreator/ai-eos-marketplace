@@ -9,13 +9,57 @@ import { modelCaps, recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
 import { syncApprovalState } from '../lib/preconditions.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
+import { loadSession } from '../lib/resume.mjs';
 import { speculativeDeps } from '../lib/schedule.mjs';
+import { dropSnapshot, latestSnapshot, noteAndLogPartial, partialWorkNote, recordTaskSnapshot } from '../lib/snapshot.mjs';
 import { cancelSpeculativeTask, reconcileSpeculative, recordSpeculative, runningSpeculative, supersedeSpeculative } from '../lib/speculative.mjs';
 import { loadState, setTaskState, setWorkflowState, taskState } from '../lib/state.mjs';
 
+// recordIntegrationBase (lib/integration.mjs, the integration gate): the tree at the first dispatch. Imported defensively:
+// the module may not exist in an older install; a failure there never blocks a dispatch.
+const recordIntegrationBase = await import('../lib/integration.mjs').then((m) => (typeof m.recordIntegrationBase === 'function' ? m.recordIntegrationBase : null)).catch(() => null);
+
 const RUNNABLE_WORKFLOW = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
 const LOCKABLE_TASK = ['PENDING', 'READY', 'FAILED', 'REPORTED', 'VERIFIED'];
+// A lock whose task already left IN_PROGRESS holds nothing alive: the agent reported or failed and a crash (or an old
+// bug) kept the lock (lib/reports.mjs removes it after the state change). `lock sweep` and `tasks dispatch` drop it.
+export const ZOMBIE_STATES = ['REPORTED', 'VERIFIED', 'FAILED', 'BLOCKED'];
+// An unclaimed lock younger than this is an agent that is still starting; older ones are offered for relaunch.
+export const RELAUNCH_GRACE_MS = 60 * 1000;
 const USAGE = 'Usage: aieos lock acquire|release <TASK> · aieos lock release <TASK> --reason speculative · aieos lock reserve <ID> --agent <type> [--model <family>] [--scope small] · aieos lock reserve --ids A,B,C --agent <type> [--model <family>] [--scope small] · aieos lock release <ID> · aieos lock release --stale · aieos lock sweep · aieos lock list';
+
+/** Drop the locks of tasks that are REPORTED, VERIFIED, FAILED or BLOCKED. Returns [{ task_id, state, partial_work }]. */
+export function sweepZombieLocks(root) {
+  const state = loadState(root);
+  const dropped = [];
+  for (const l of loadLocks(root).locks) {
+    const st = taskState(state, l.task_id);
+    if (!ZOMBIE_STATES.includes(st)) continue;
+    if (removeLock(root, l.task_id, { action: 'zombie' })) dropped.push({ task_id: l.task_id, state: st, partial_work: ['FAILED', 'BLOCKED'].includes(st) ? partialWorkNote(root, l.task_id) : null });
+  }
+  return dropped;
+}
+
+/**
+ * Locks of this session that were acquired but never claimed by an agent (the orchestrator stopped between `tasks
+ * dispatch` and launching the Agent calls): unclaimed, IN_PROGRESS, past the grace period, and not from before the current
+ * session started (`aieos resume` frees those). Returns the locks.
+ */
+export function unclaimedLocks(root, { now = Date.now(), graceMs = RELAUNCH_GRACE_MS } = {}) {
+  const state = loadState(root);
+  const session = loadSession(root);
+  const startedAt = session ? Date.parse(session.process_started_at ?? session.started_at) : NaN;
+  return loadLocks(root).locks.filter((l) => {
+    if (l.agent_id || taskState(state, l.task_id) !== 'IN_PROGRESS') return false;
+    const at = Date.parse(l.acquired_at);
+    if (!Number.isFinite(at) || now - at < graceMs) return false;
+    return !(Number.isFinite(startedAt) && at < startedAt);
+  });
+}
+
+export { noteAndLogPartial };
+
+const zombieText = (dropped) => dropped.map((d) => `Dropped the lock of ${d.task_id} (${d.state}: its agent is done)${d.partial_work ? `. ${d.partial_work}` : ''}`).join('\n');
 
 const restoreText = (r) => {
   const parts = [`${r.restore.restored.length} file(s) restored`, `${r.restore.deleted.length} created file(s) deleted`];
@@ -84,24 +128,30 @@ export async function run({ root, args, flags, out }) {
   if (sub === 'release' && flags.stale && !taskId) {
     const stale = annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config }).filter((l) => l.stale);
     const released = [];
+    const partial = {};
     for (const l of stale) {
       if (removeLock(root, l.task_id, { action: 'stale' })) {
         released.push(l.task_id);
         if (taskState(loadState(root), l.task_id) === 'IN_PROGRESS') setTaskState(root, l.task_id, 'READY', { actor: 'orchestrator', reason: `stale lock released after ${l.idle_minutes} minutes without activity` });
+        const note = noteAndLogPartial(root, l.task_id, 'stale lock released');
+        if (note) partial[l.task_id] = note;
       }
     }
-    out.print(released.length ? `Released stale locks: ${released.join(', ')} (tasks back to READY; re-dispatch them)` : 'No stale locks', { ok: true, released });
+    out.print(released.length ? `Released stale locks: ${released.join(', ')} (tasks back to READY; re-dispatch them)${Object.values(partial).map((n) => `\n${n}`).join('')}` : 'No stale locks', { ok: true, released, partial_work: partial });
     return 0;
   }
   if (sub === 'sweep') {
     // Speculative starts (scheduling "speculative"): confirm the ones whose dependencies are VERIFIED, cancel the
     // ones whose dependency failed. Safe to run at any time; tasks dispatch runs it before each dispatch.
     const r = reconcileSpeculative(root);
+    // Zombie locks (REPORTED, VERIFIED, FAILED or BLOCKED task that still holds its lock: a crash between the state change and the release).
+    const zombies = sweepZombieLocks(root);
     const text = [
+      zombieText(zombies),
       r.confirmed.length ? `Confirmed speculative starts: ${r.confirmed.join(', ')}` : '',
       ...r.cancelled.map(cancelText),
-    ].filter(Boolean).join('\n') || 'No speculative start to confirm or cancel';
-    out.print(text, { ok: true, ...r });
+    ].filter(Boolean).join('\n') || 'No speculative start to confirm or cancel and no zombie lock';
+    out.print(text, { ok: true, ...r, zombies });
     return 0;
   }
   if (sub === 'reserve') {
@@ -111,7 +161,7 @@ export async function run({ root, args, flags, out }) {
     const batch = flags.ids !== undefined;
     const ids = reserveIds(taskId, flags);
     if (!ids.length) throw new UsageError(USAGE);
-    let plan = null;
+    let plan;
     try { plan = loadPlan(root).plan; } catch { plan = null; }
     const locked = new Set(loadLocks(root).locks.map((l) => l.task_id));
     for (const id of ids) {
@@ -164,7 +214,7 @@ export async function run({ root, args, flags, out }) {
     return 0;
   }
   if (sub === 'release' && adhocAgentFor(taskId) && !loadLocks(root).locks.some((l) => l.task_id === taskId)) {
-    let known = false;
+    let known;
     try { known = Boolean(taskById(loadPlan(root).plan, taskId)); } catch { known = false; }
     if (!known) {
       out.print(`${taskId} was not reserved`, { ok: true, removed: false, reservation: true });
@@ -189,12 +239,13 @@ export async function run({ root, args, flags, out }) {
     if (removed && taskState(state, taskId) === 'IN_PROGRESS') {
       setTaskState(root, taskId, 'READY', { actor: 'orchestrator', reason: 'lock released without a report' });
     }
-    out.print(removed ? `Released ${taskId}` : `${taskId} was not locked`, { ok: true, removed });
+    const note = removed ? noteAndLogPartial(root, taskId, 'lock released') : null;
+    out.print(removed ? `Released ${taskId}${note ? `\n${note}` : ''}` : `${taskId} was not locked`, { ok: true, removed, ...(note ? { partial_work: note } : {}) });
     return 0;
   }
 
   const lock = acquireLock(root, task, { config });
-  out.print(`Locked ${taskId} for ${lock.agent_type}: ${lock.files_owned.join(', ')}`, { ok: true, lock });
+  out.print(`${lock.resumed ? 'Already locked, acquisition completed' : 'Locked'} ${taskId} for ${lock.agent_type}: ${lock.files_owned.join(', ')}`, { ok: true, lock });
   return 0;
 }
 
@@ -214,6 +265,19 @@ export function acquireLock(root, task, { config = loadConfig(root).config, mode
   if (speculativeMode) reconcileSpeculative(root);
   const state = loadState(root);
   const taskId = task.task_id;
+  // Re-entrant (a crash between the lock and the state change leaves a lock with the task still READY): a second call
+  // finds the lock the first one wrote, finishes what it did not, and returns it. (A task already IN_PROGRESS with its lock
+  // is a plain "already locked": `tasks dispatch` offers it for relaunch.) A lock of a task that is REPORTED,
+  // VERIFIED, FAILED or BLOCKED is a zombie and is dropped first, so the acquisition below proceeds.
+  const held = loadLocks(root).locks.find((l) => l.task_id === taskId);
+  if (held && ZOMBIE_STATES.includes(taskState(state, taskId))) removeLock(root, taskId, { action: 'zombie' });
+  else if (held && !held.agent_id && ['PENDING', 'READY'].includes(taskState(state, taskId))) {
+    if (!latestSnapshot(root, taskId, ['running'])) recordTaskSnapshot(root, task, { kind: held.speculative ? 'speculative' : 'task' });
+    try { recordIntegrationBase?.(root, { taskId }); } catch { /* the integration base is best effort */ }
+    setTaskState(root, taskId, 'IN_PROGRESS', { actor: 'orchestrator', reason: 'lock acquisition completed (re-run after an interruption)' });
+    if (state.state === 'READY') setWorkflowState(root, 'IN_PROGRESS', { actor: 'orchestrator', reason: `${taskId} dispatched` });
+    return { ...held, resumed: true };
+  }
   const unmet = [];
   if (!RUNNABLE_WORKFLOW.includes(state.state)) unmet.push(`Workflow is ${state.state}; tasks run only in ${RUNNABLE_WORKFLOW.join(', ')}`);
   if (config.require_plan_approval) {
@@ -233,9 +297,12 @@ export function acquireLock(root, task, { config = loadConfig(root).config, mode
   }
   if (unmet.length) throw new RuleError(`Cannot start ${taskId}`, unmet);
   if (speculative && loadLocks(root).locks.some((l) => l.task_id === taskId)) throw new RuleError(`${taskId} is already locked`);
-  // Record before the lock exists, so the agent cannot write anything the record does not cover.
-  if (speculative) recordSpeculative(root, task, speculative);
+  // Record before the lock exists, so the agent cannot write anything the record does not cover: the task snapshot
+  // (every start, lib/snapshot.mjs) and, for a speculative start, its record.
+  const snapshot = recordTaskSnapshot(root, task, { kind: speculative ? 'speculative' : 'task' });
+  if (speculative) recordSpeculative(root, task, speculative, { snapshot });
   else if (runningSpeculative(root, taskId)) supersedeSpeculative(root, taskId);
+  try { recordIntegrationBase?.(root, { taskId }); } catch { /* the integration base is best effort */ }
   let family = model === undefined ? null : familyOf(model);
   if (model === undefined) {
     try {
@@ -247,6 +314,7 @@ export function acquireLock(root, task, { config = loadConfig(root).config, mode
     lock = addLock(root, task, { speculative, model: family, spilledFrom: family ? spilledFrom : null });
   } catch (err) {
     if (speculative) supersedeSpeculative(root, taskId);
+    dropSnapshot(root, snapshot.id);
     throw new RuleError(err.message);
   }
   setTaskState(root, taskId, 'IN_PROGRESS', { actor: 'orchestrator', reason: speculative ? `lock acquired speculatively (${speculative.join(', ')} REPORTED, not yet VERIFIED)` : 'lock acquired' });

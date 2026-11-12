@@ -1,14 +1,52 @@
 // Argument parsing and command dispatch for the aieos CLI.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { RuleError, UsageError } from './errors.mjs';
 import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
 
 const BOOLEAN_FLAGS = new Set([
-  'json', 'submit', 'complete', 'dry-run', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested', 'apply', 'all-features',
+  'json', 'submit', 'complete', 'dry-run', 'repair', 'undo', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested', 'apply', 'all-features',
 ]);
 
 // Flags that are boolean only for one command (elsewhere they take a value: `recovery open --check CHK`,
 // `guard explain --write <path>`).
 const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['write']), review: new Set(['start', 'park']) };
+
+// Every flag any command reads (grep `flags.` / `flags['...']` in scripts/cmd and scripts/lib), plus the global ones.
+// TO REGISTER A NEW FLAG: add it to BOOLEAN_FLAGS (takes no value) or VALUE_FLAGS (takes a value) right here, nowhere else.
+// An unknown flag is a usage error with a "did you mean" hint: a typo such as --verdit must not run silently without it.
+// When a command starts reading a new flag, add it here (tests/unit/cli-flags.test.mjs scans the code for gaps).
+export const VALUE_FLAGS = new Set([
+  'add-deleted', 'add-files', 'agent', 'agent-type', 'base', 'blocks', 'category', 'check', 'command', 'correction', 'evidence', 'file', 'files',
+  'for', 'ids', 'includes', 'kind', 'last', 'line', 'max', 'model', 'name', 'note', 'options', 'paths', 'reason', 'recommendation', 'recommended',
+  'req', 'reviewer', 'root', 'root-cause', 'scope', 'scoped-command', 'severity', 'since', 'slices', 'source', 'stage', 'summary', 'task', 'timeout',
+  'title', 'tool', 'type', 'verdict', 'version',
+]);
+export const KNOWN_FLAGS = new Set([...BOOLEAN_FLAGS, ...VALUE_FLAGS, ...Object.values(COMMAND_BOOLEAN_FLAGS).flatMap((s) => [...s])]);
+
+function editDistance(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return row[b.length];
+}
+
+export function suggestFlag(name) {
+  let best = null;
+  for (const known of KNOWN_FLAGS) {
+    const d = editDistance(name, known);
+    if (d <= Math.max(2, Math.floor(name.length / 3)) && (!best || d < best.d)) best = { known, d };
+  }
+  return best?.known ?? null;
+}
 
 export function parseArgs(argv) {
   const command = argv.find((a) => Object.hasOwn(COMMAND_BOOLEAN_FLAGS, a));
@@ -28,17 +66,34 @@ export function parseArgs(argv) {
     }
     const body = arg.slice(2);
     const eq = body.indexOf('=');
+    const name = eq === -1 ? body : body.slice(0, eq);
+    if (!KNOWN_FLAGS.has(name)) {
+      const hint = suggestFlag(name);
+      throw new UsageError(`Unknown flag --${name}.${hint ? ` Did you mean --${hint}?` : ''} (aieos --help lists the commands and flags; put -- before a command that has its own flags)`);
+    }
     if (eq !== -1) {
-      flags[body.slice(0, eq)] = body.slice(eq + 1);
-    } else if (BOOLEAN_FLAGS.has(body) || scoped.has(body)) {
-      flags[body] = true;
+      flags[name] = body.slice(eq + 1);
+    } else if (BOOLEAN_FLAGS.has(name) || scoped.has(name)) {
+      flags[name] = true;
     } else if (i + 1 < argv.length) {
-      flags[body] = argv[++i];
+      if (argv[i + 1].startsWith('--') && argv[i + 1] !== '--') {
+        throw new UsageError(`--${name} needs a value but is followed by ${argv[i + 1]}. Give it a value (use --${name}=<value> if the value itself starts with --).`);
+      }
+      flags[name] = argv[++i];
     } else {
-      flags[body] = true;
+      flags[name] = true;
     }
   }
   return { positional, flags };
+}
+
+export function pluginVersion() {
+  try {
+    const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.claude-plugin', 'plugin.json');
+    return JSON.parse(fs.readFileSync(file, 'utf8')).version ?? 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 // command -> module exporting run({ root, args, flags, out }) -> exit code
@@ -74,40 +129,43 @@ const COMMANDS = {
   autopilot: '../cmd/autopilot.mjs',
   resume: '../cmd/resume.mjs',
   notify: '../cmd/notify.mjs',
+  doctor: '../cmd/doctor.mjs',
+  migrate: '../cmd/migrate.mjs',
 };
 
-const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard', 'worktree', 'notify']);
+const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard', 'worktree', 'notify', 'doctor', 'migrate']);
 
 export const HELP = `aieos <command> [args] [--root <dir>] [--json]
 
-Workspace   init · state get | state set <STATE> --reason <text> · archive [--force --reason <text>]
-            config validate | config models [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto] | config install-settings --check [--json] (read-only: are the permissions installed?)
+Workspace   init · doctor [--repair] [--json] (diagnose a workspace that will not load; --repair restores state.json from state.json.bak and removes stale lock/tmp files) · migrate [--dry-run] [--json] (upgrade older schema versions) · version | --version
+            state get | state set <STATE> --reason <text> · archive [--force --reason <text>]
+            config validate | config models [--scope <s>] [--kind <k>] [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto] | config install-settings --check [--json] (read-only: are the permissions installed?)
 Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
             events list [--last N] [--type t1,t2] [--since SEQ] · events tail (last 20)
             analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers) · analyze needs [--kind architecture] [--json] (is the architecture analyst needed? false only when architecture.md is current)
 Planning    plan check [--submit] · plan merge (task-planner drafts → tasks.json, then plan check) · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
-Execution   task packet|show|done <TASK> · task set <TASK> <STATE> --reason <text>
+Execution   task packet|show|done <TASK> · task revert <TASK> [--dry-run] [--undo] · integrate accept <file> --reason <text> · task set <TASK> <STATE> --reason <text>
             tasks settle [--dry-run] [--json] (REPORTED tasks: low-risk ones are verified in one pass, the rest come back as needs_attention)
-            lock acquire|release <TASK> · lock release --stale · lock list · claim <TASK> · report validate <file> · report timing [--tokens] · report prompts [--json] · integrate check
+            lock acquire|release <TASK> · lock release <TASK> [--reason <text>] · lock release --stale · lock list · lock sweep · lock reserve <ID> --agent <a> [--model <m>] [--scope <s>] | lock reserve --ids a,b --agent <a> · claim <TASK> · report validate <file> · report timing [--tokens] · report prompts [--json] · integrate check
 Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
             check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}']
             check affected [--task T | --files a,b | --since-pass] · check run <CHK> --files a,b (scoped run over those files)
             gate [--for release] [--complete]
-            review pending [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] · review status · review clock [--start | --park --reason <text>] [--json] (the verify_budget_minutes window of the final review and checks)
+            review pending [--kind <k>] [--stage <s>] [--slices <n>] [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] [--kind <k>] [--reason <text>] · review status [--kind <k>] · review clock [--start | --park --reason <text>] [--json] (the verify_budget_minutes window of the final review and checks)
 Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>
             recovery attempt <REC> · recovery list · finding add|resolve|list
             resume [--apply] (locks, reservations and IN_PROGRESS tasks left by a previous session that died; --apply frees them)
 Release     release prepare --version <v> · release status · release mark-deployed · release mark-validated
             approval status [plan|release]
 Context     checkpoint · completion-report
-Autopilot   autopilot propose [--json] · autopilot status · inbox [list] [--all] [--json] (decisions waiting for the developer)
-            inbox park --kind question --category security|data_loss|scope_conflict --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2]
+Autopilot   autopilot propose [--json] · autopilot status · autopilot evaluate · autopilot replan --reason <text> · inbox [list] [--all] [--json] (decisions waiting for the developer)
+            inbox park --kind question --category security|data_loss|scope_conflict|waiver --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2]
 Notify      notify detect [--write] [--json] (find desktop/webhook channels; --write adds them to notify.channels) · notify test [--json] (send one test notification)
 Features    worktree new <name> [--base <ref>] (git worktree on ai-eos/<name> with its own workflow) · worktree list · worktree remove <name> [--force]
 Human-only  typed by the developer in Claude Code (never available to the model or this CLI):
             /ai-eos:decide D-NNN <option> [D-NNN <option> …] · /ai-eos:decide approve autopilot|plan|release
             /ai-eos:decide accept F-NNN <reason> · /ai-eos:decide reopen REC-NNN <reason>
-            /ai-eos:decide unblock RECOVERING|PLANNING|ANALYZING <reason>`;
+            /ai-eos:decide unblock RECOVERING|PLANNING|ANALYZING <reason> · /ai-eos:decide waive <category> <reason>`;
 
 export function makeOut(json) {
   return {
@@ -120,9 +178,26 @@ export function makeOut(json) {
 }
 
 export async function main(argv) {
-  const { positional, flags } = parseArgs(argv);
+  // `aieos --version` (a bare flag, even with --json) must not be read as the value-taking --version of `release prepare`.
+  if (argv.length && argv.every((a) => a === '--version' || a === '--json') && argv.includes('--version')) {
+    process.stdout.write(argv.includes('--json') ? JSON.stringify({ version: pluginVersion() }) + '\n' : `aieos ${pluginVersion()}\n`);
+    return 0;
+  }
+  let parsed;
+  try {
+    parsed = parseArgs(argv);
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    process.stderr.write(`${err.message}\n`);
+    return 2;
+  }
+  const { positional, flags } = parsed;
   const [command, ...args] = positional;
   const out = makeOut(Boolean(flags.json));
+  if (command === 'version') {
+    process.stdout.write(out.json ? JSON.stringify({ version: pluginVersion() }) + '\n' : `aieos ${pluginVersion()}\n`);
+    return 0;
+  }
   if (!command || command === 'help' || flags.help) {
     process.stdout.write(HELP + '\n');
     return 0;

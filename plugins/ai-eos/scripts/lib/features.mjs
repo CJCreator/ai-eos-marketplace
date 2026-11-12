@@ -18,7 +18,7 @@ const sameDir = (a, b) => {
 export function featureInboxes(root) {
   const selfName = readPointer(root)?.name ?? 'main';
   const out = [{ name: selfName, path: root, self: true, items: loadInbox(root).items }];
-  let mainRoot = null;
+  let mainRoot;
   try { mainRoot = mainRootOf(root); } catch { return out; }
   const others = [];
   if (!sameDir(mainRoot, root)) others.push({ name: 'main', path: mainRoot });

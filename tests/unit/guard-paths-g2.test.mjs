@@ -56,11 +56,11 @@ test('implementer: unowned, unlocked, inside the envelope becomes an off_plan as
 });
 
 test('plan first: ANALYZING/PLANNING source edits by main are tagged plan_first', () => {
-  const d = decide('src/a.js', main, { workflowState: 'PLANNING', autoAllow: true });
+  const d = decide('src/a.js', main, { workflowState: 'PLANNING', autoAllow: true, allowMode: 'all' });
   assert.equal(d.decision, 'ask');
   assert.equal(d.plan_first, true);
   assert.equal(d.category, 'off_plan');
-  assert.notEqual(decide('src/a.js', main, { workflowState: 'IN_PROGRESS', autoAllow: true, planFiles: [] }).plan_first, true);
+  assert.notEqual(decide('src/a.js', main, { workflowState: 'IN_PROGRESS', autoAllow: true, allowMode: 'all', planFiles: [] }).plan_first, true);
 });
 
 test('p2: package.json edits that leave dependency keys alone raise no p2 ask', () => {

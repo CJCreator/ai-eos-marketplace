@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { loadConfig } from './config.mjs';
 import { appendEvent } from './events.mjs';
 import { treeFingerprint } from './fingerprint.mjs';
+import { diffSnapshots, treeSnapshot } from './integration.mjs';
+import { recordCheckTouches } from './touched.mjs';
 import { loadLocks } from './locks.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, listFiles, nowIso, readJson, sha256File, withLock } from './io.mjs';
 import { table, writeSection } from './markers.mjs';
@@ -95,12 +97,14 @@ export function latestForIntegration(evidence) {
  * Freshness judge for PASS evidence, shared by `--if-stale`, `task done` and the gate. Returns how it is fresh:
  * 'full' (the full tree fingerprint matches), 'paths' (impact on, the check declares `paths`, the evidence recorded a
  * paths_fingerprint for the same path set and it still matches) or null (stale). `ctx` caches fingerprints:
- * { fingerprint, impact, cache: Map }.
+ * { fingerprint, impact, cache: Map, fullOnly }. With `fullOnly` only the full-tree match counts (the completion and
+ * release gates): a check's own `paths` can never vouch for the rest of the tree there.
  */
 export function freshness(root, check, e, ctx = {}) {
   if (!e?.tree_fingerprint) return null;
   ctx.fingerprint ??= treeFingerprint(root);
   if (e.tree_fingerprint === ctx.fingerprint) return 'full';
+  if (ctx.fullOnly) return null;
   ctx.impact ??= impactEnabled(root);
   if (!ctx.impact || !check?.paths?.length || !e.paths_fingerprint || !Array.isArray(e.paths)) return null;
   if (JSON.stringify([...e.paths].sort()) !== JSON.stringify(check.paths)) return null;
@@ -118,6 +122,7 @@ export function checkAffected(check, changedFiles) {
 
 // Characters a file argument may carry: it is wrapped in double quotes, which is safe for POSIX sh, cmd.exe and
 // PowerShell only when none of " $ ` \ % ! or control characters occur.
+// eslint-disable-next-line no-control-regex -- control characters are the point of this pattern
 const UNSAFE_FILE = /["$`\\%!\r\n\t\0\x01-\x1f\x7f]/;
 
 /**
@@ -154,13 +159,57 @@ export function scopeCovers(scopeFiles, file) {
   return scopeFiles.some((s) => s === file || file.startsWith(`${s.replace(/\/$/, '')}/`));
 }
 
+// Parsed evidence records by file, reused while the file's size, mtime and inode are unchanged (stat is far cheaper
+// than reading and parsing every EV file on every call). A file that differs in any of the three is re-read.
+const evidenceCache = new Map();
+
 export function listEvidence(root) {
   const ws = workspace(root);
-  return listFiles(ws.evidence)
+  const files = listFiles(ws.evidence)
     .filter((f) => /^EV-\d{4,}\.json$/.test(f))
-    .sort((a, b) => Number(a.slice(3, -5)) - Number(b.slice(3, -5)))
-    .map((f) => readJson(`${ws.evidence}/${f}`))
-    .filter(Boolean);
+    .sort((a, b) => Number(a.slice(3, -5)) - Number(b.slice(3, -5)));
+  const out = [];
+  for (const f of files) {
+    const p = `${ws.evidence}/${f}`;
+    let st;
+    try { st = fs.statSync(p); } catch { evidenceCache.delete(p); continue; }
+    const key = `${st.size}:${st.mtimeMs}:${st.ino}`;
+    let hit = evidenceCache.get(p);
+    if (!hit || hit.key !== key) {
+      hit = { key, record: readJson(p) };
+      evidenceCache.set(p, hit);
+    }
+    if (hit.record) out.push(hit.record);
+  }
+  return out;
+}
+
+/** The marker `recordHumanWaiver` writes; `check record` can never produce it. */
+export const WAIVER_SOURCE = 'UserPromptExpansion';
+
+/** Is this a human waiver of a category (written only through the developer's /ai-eos:decide)? */
+export function isHumanWaiver(e) {
+  return e?.verdict === 'NOT APPLICABLE' && e.recorded_by === 'aieos human waiver' && e.waived_by?.source === WAIVER_SOURCE
+    && typeof e.waived_by.approver === 'string' && e.waived_by.approver.length > 0;
+}
+
+/**
+ * Why a PASS record cannot be trusted as evidence, or null when it can. A PASS counts only when `aieos check run`
+ * wrote it, it carries the tree fingerprint it was taken against and, when its log is on disk, the log still hashes
+ * to the recorded sha256 (logs are git-ignored, so a missing log is tolerated; a modified one is not).
+ */
+export function evidenceProblem(root, e) {
+  if (e.recorded_by !== 'aieos check run') return `it was not recorded by \`aieos check run\` (recorded_by: ${e.recorded_by})`;
+  if (!e.tree_fingerprint) return 'it has no tree fingerprint';
+  if (e.log_path && e.log_sha256) {
+    const logPath = path.join(root, e.log_path);
+    if (fs.existsSync(logPath)) {
+      let actual = null;
+      try { actual = sha256File(logPath); } catch { /* unreadable counts as a mismatch */ }
+      if (actual !== e.log_sha256) return `its log ${e.log_path} does not match the recorded sha256 (modified after the run)`;
+    }
+  }
+  return null;
 }
 
 export function latestByCheck(evidence) {
@@ -194,7 +243,7 @@ function writeEvidence(root, record) {
 
 // Variables that change how test runners behave when inherited from a parent process.
 // NODE_TEST_CONTEXT makes `node --test` skip every file and exit 0: a silent false PASS.
-const LEAKY_ENV = ['NODE_TEST_CONTEXT', 'JEST_WORKER_ID', 'VITEST', 'VITEST_WORKER_ID', 'PYTEST_CURRENT_TEST', 'CLAUDE_PROJECT_DIR', 'CLAUDE_PLUGIN_ROOT'];
+const LEAKY_ENV = ['NODE_TEST_CONTEXT', 'JEST_WORKER_ID', 'VITEST', 'VITEST_WORKER_ID', 'PYTEST_CURRENT_TEST', 'CLAUDE_PROJECT_DIR', 'CLAUDE_PLUGIN_ROOT', 'AIEOS_SKIP_RENDER'];
 
 /**
  * Built-in checks are written as "aieos <args>" in shared config so they work on every
@@ -285,6 +334,7 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
   const testedFingerprint = fingerprint ?? treeFingerprint(root);
   const scopedFingerprint = concurrency.tasks.length ? treeFingerprint(root, { exclude: concurrency.owned }) : null;
   const pathsFingerprint = check.paths?.length ? treeFingerprint(root, { include: check.paths }) : null;
+  const treeBefore = treeSnapshot(root);
   const evidenceId = reserveEvidenceId(root);
   const startedAt = nowIso();
   const t0 = Date.now();
@@ -299,6 +349,8 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     env: checkEnv(),
   });
   const durationMs = Date.now() - t0;
+  // Files the command itself changed (formatter, codegen, lockfile): attributed to the check, not left unreported.
+  const mutated = diffSnapshots(treeBefore, treeSnapshot(root)).filter((f) => !f.startsWith('engineering/'));
   const finishedAt = nowIso();
   const timedOut = Boolean(result.error && result.error.code === 'ETIMEDOUT') || result.signal === 'SIGTERM';
   const spawnFailed = Boolean(result.error) && !timedOut;
@@ -342,7 +394,7 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     requirement_ids: check.requirement_ids,
     task_ids: check.task_ids,
     command,
-    cwd: root,
+    cwd: '.',
     verdict,
     exit_code: exitCode,
     timed_out: timedOut,
@@ -363,6 +415,12 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     record.paths = check.paths;
     record.paths_fingerprint = pathsFingerprint;
   }
+  if (mutated.length) {
+    record.tree_mutated = mutated.slice(0, 200);
+    // Tasks still running own their files: their own hook records explain those, so only the rest is the check's.
+    const own = concurrency.owned || [];
+    try { recordCheckTouches(root, mutated.filter((f) => !(own.length && matchAny(f, own, { anchored: true }))), { checkId: check.check_id }); } catch { /* attribution is best effort */ }
+  }
   if (scopeFiles) record.scope = { files: scopeFiles };
   if (scopedFingerprint) {
     record.scoped_fingerprint = scopedFingerprint;
@@ -376,7 +434,7 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     record.attempt = null;
   }
   writeEvidence(root, record);
-  renderChecks(root);
+  if (process.env.AIEOS_SKIP_RENDER !== '1') renderChecks(root); // run-many renders once after its batch
   checkEvent(root, record);
   return record;
 }
@@ -430,6 +488,15 @@ export function reusedCheckEvent(root, record) {
 
 /** Register a non-executed verdict (SKIPPED / NOT APPLICABLE / BLOCKED) with a mandatory reason. */
 export function recordVerdict(root, checkId, verdict, reason, { category, name } = {}) {
+  return recordVerdictInternal(root, checkId, verdict, reason, { category, name });
+}
+
+/**
+ * Only the developer may waive a mandatory category. `check record` (the model's path) refuses NOT APPLICABLE for a
+ * category in config.mandatory_categories; the developer's `/ai-eos:decide waive <category> <reason>` goes through
+ * recordHumanWaiver, whose record carries the waived_by marker the gate requires.
+ */
+function recordVerdictInternal(root, checkId, verdict, reason, { category, name, waiver = null } = {}) {
   if (!RECORDABLE.includes(verdict)) {
     throw new Error(`Only ${RECORDABLE.join(', ')} can be recorded; PASS/FAIL come exclusively from \`aieos check run\``);
   }
@@ -439,6 +506,10 @@ export function recordVerdict(root, checkId, verdict, reason, { category, name }
   if (!check && !category) throw new Error(`${checkId} is not in the catalog; pass --category to record an ad-hoc verdict`);
   if (check?.mandatory && verdict === 'NOT APPLICABLE') {
     throw new Error(`${checkId} is mandatory; it cannot be NOT APPLICABLE. Remove it from the plan/config instead (requires re-approval).`);
+  }
+  const effectiveCategory = check?.category || category;
+  if (verdict === 'NOT APPLICABLE' && !waiver && loadConfig(root).config.mandatory_categories.includes(effectiveCategory)) {
+    throw new Error(`The "${effectiveCategory}" category is mandatory; only the developer may waive it. Park an inbox question (\`aieos inbox park\`) and ask the developer to type \`/ai-eos:decide waive ${effectiveCategory} <reason>\`.`);
   }
   const evidenceId = reserveEvidenceId(root);
   const at = nowIso();
@@ -450,7 +521,7 @@ export function recordVerdict(root, checkId, verdict, reason, { category, name }
     requirement_ids: check?.requirement_ids || [],
     task_ids: check?.task_ids || [],
     command: check?.command || null,
-    cwd: root,
+    cwd: '.',
     verdict,
     exit_code: null,
     timed_out: false,
@@ -462,15 +533,28 @@ export function recordVerdict(root, checkId, verdict, reason, { category, name }
     started_at: at,
     finished_at: at,
     duration_ms: 0,
-    recorded_by: 'aieos check record',
+    recorded_by: waiver ? 'aieos human waiver' : 'aieos check record',
     recovery_id: null,
     attempt: null,
     tree_fingerprint: null,
   };
+  if (waiver) record.waived_by = waiver;
   writeEvidence(root, record);
   renderChecks(root);
   checkEvent(root, record);
   return record;
+}
+
+/**
+ * Record the developer's waiver of a mandatory category (check id CHK-WAIVER-<CATEGORY>, verdict NOT APPLICABLE,
+ * waived_by { source: 'UserPromptExpansion', approver, at, session_id }). Called only from the `/ai-eos:decide waive`
+ * hook path; there is deliberately no CLI route to it. Returns the evidence record.
+ */
+export function recordHumanWaiver(root, category, reason, { approver, sessionId = null } = {}) {
+  if (!approver || !String(approver).trim()) throw new Error('A human waiver needs an approver');
+  const id = `CHK-WAIVER-${String(category).toUpperCase().replace(/[^A-Z0-9]+/g, '-')}`;
+  const waiver = { source: WAIVER_SOURCE, approver: String(approver), at: nowIso(), session_id: sessionId ? String(sessionId) : null };
+  return recordVerdictInternal(root, id, 'NOT APPLICABLE', reason, { category, name: `Waiver of the ${category} category`, waiver });
 }
 
 /** Regenerate checks.md from evidence files (the only source of rows). */

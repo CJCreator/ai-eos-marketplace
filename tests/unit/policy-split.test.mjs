@@ -26,7 +26,7 @@ const { actorOf, evaluateCommand, writeDecision, readDecision, shellWriteTargets
 const EXPORTS = [
   'ASK_CATEGORIES', 'ENGINE_PROTECTED', 'NOCASE', 'PLAN_ACTIVE', 'PLAN_DEFINITION_FILES', 'SECRET_EXCEPTIONS', 'SECRET_PATHS',
   'actorOf', 'coarseTag', 'dependencyInfo', 'evaluateCommand', 'fragmentIdOf', 'globTouchesSecrets', 'inPlan', 'isEngineProtected',
-  'isOwnFragment', 'isRootish', 'isSecretPath', 'isVcsInternal', 'ownsSensitiveKind', 'readDecision', 'sensitiveKind',
+  'isOwnFragment', 'isRootish', 'isSecretPath', 'isVcsInternal', 'mcpDecision', 'ownsSensitiveKind', 'readDecision', 'sensitiveKind',
   'shellWriteTargets', 'writeDecision',
 ];
 
@@ -69,15 +69,18 @@ function customConfig() {
   return config;
 }
 
+// The pre-1.11 variants (autoAllow true) keep the old allow-everything behaviour as allowMode "all"; the *-listed ones run the new default.
+const modeOf = (v) => v.allowMode ?? (v.autoAllow ? 'all' : 'engine');
+
 function commandCtx(variant, tool) {
   const config = variant.custom ? customConfig() : structuredClone(DEFAULTS);
   const actor = ACTORS[variant.actor];
   const write = (rel) => writeDecision({
     rel, abs: `${ROOT}/${rel}`, actor, hasWorkspace: true, config, workflowState: variant.state, planApprovalValid: variant.state !== 'AWAITING_APPROVAL',
-    locks, reservations, planFiles, autoAllow: variant.autoAllow,
+    locks, reservations, planFiles, autoAllow: variant.autoAllow, allowMode: modeOf(variant),
   });
   return {
-    actor, config, toolName: tool || 'Bash', aieosPath: AIEOS, root: ROOT, relToRoot, autoAllow: variant.autoAllow,
+    actor, config, toolName: tool || 'Bash', aieosPath: AIEOS, root: ROOT, relToRoot, autoAllow: variant.autoAllow, allowMode: modeOf(variant), locksHeld: Boolean(variant.locksHeld),
     releaseApproved: Boolean(variant.release), currentBranch: () => variant.branch || 'feature/x', writeCheck: write,
     checkCommand: (id, rec) => (id ? CHECKS[id] : rec === 'REC-001' ? 'npm run lint' : null) || null,
     secretFilesPresent: true,
@@ -96,6 +99,9 @@ const COMMAND_VARIANTS = [
   { name: 'reviewer', actor: 'reviewer', state: 'VERIFYING', autoAllow: true },
   { name: 'other', actor: 'other', state: 'IN_PROGRESS', autoAllow: true, touched: true },
   { name: 'main-custom', actor: 'main', state: 'IN_PROGRESS', autoAllow: true, custom: true },
+  { name: 'main-listed', actor: 'main', state: 'IN_PROGRESS', autoAllow: true, allowMode: 'listed', touched: true, locksHeld: true },
+  { name: 'engineer-listed', actor: 'engineer', state: 'IN_PROGRESS', autoAllow: true, allowMode: 'listed', touched: true, locksHeld: true },
+  { name: 'main-off', actor: 'main', state: 'IN_PROGRESS', autoAllow: true, allowMode: 'engine' },
 ];
 const WRITE_VARIANTS = [];
 for (const actor of Object.keys(ACTORS)) {
@@ -104,6 +110,9 @@ for (const actor of Object.keys(ACTORS)) {
   }
 }
 WRITE_VARIANTS.push({ actor: 'main', state: 'IN_PROGRESS', valid: true, autoAllow: true, ws: true, custom: true });
+WRITE_VARIANTS.push({ actor: 'main', state: 'IN_PROGRESS', valid: true, autoAllow: true, allowMode: 'listed', ws: true });
+WRITE_VARIANTS.push({ actor: 'engineer', state: 'IN_PROGRESS', valid: true, autoAllow: true, allowMode: 'listed', ws: true });
+WRITE_VARIANTS.push({ actor: 'analyst', state: 'IN_PROGRESS', valid: true, autoAllow: true, allowMode: 'listed', ws: true });
 WRITE_VARIANTS.push({ actor: 'main', state: 'IN_PROGRESS', valid: true, autoAllow: true, ws: true, unc: true });
 WRITE_VARIANTS.push({ actor: 'engineer', state: 'IN_PROGRESS', valid: true, autoAllow: true, ws: true, unc: true });
 
@@ -120,9 +129,9 @@ function compute() {
       const config = v.custom ? customConfig() : structuredClone(DEFAULTS);
       const r = writeDecision({
         rel, abs: rel === null ? '/elsewhere/file.txt' : `${ROOT}/${rel}`, actor: ACTORS[v.actor], hasWorkspace: v.ws, config, workflowState: v.state,
-        planApprovalValid: v.valid, locks, reservations, planFiles, autoAllow: v.autoAllow, sibling: rel === null && v.actor === 'other' ? { name: 'sib', path: '/elsewhere' } : null, unc: Boolean(v.unc),
+        planApprovalValid: v.valid, locks, reservations, planFiles, autoAllow: v.autoAllow, allowMode: modeOf(v), sibling: rel === null && v.actor === 'other' ? { name: 'sib', path: '/elsewhere' } : null, unc: Boolean(v.unc),
       });
-      line('write', rel, `${v.actor}/${v.state}/${v.autoAllow}/${v.ws}${v.custom ? '/custom' : ''}${v.unc ? '/unc' : ''}`, r);
+      line('write', rel, `${v.actor}/${v.state}/${v.autoAllow}/${v.ws}${v.allowMode ? `/${v.allowMode}` : ''}${v.custom ? '/custom' : ''}${v.unc ? '/unc' : ''}`, r);
     }
     for (const fn of ['isSecretPath', 'globTouchesSecrets', 'sensitiveKind', 'isEngineProtected', 'isVcsInternal', 'isOwnFragment', 'fragmentIdOf', 'inPlan', 'isRootish']) {
       if (rel === null && ['isSecretPath', 'globTouchesSecrets', 'isVcsInternal', 'isRootish'].includes(fn)) continue;

@@ -239,7 +239,7 @@ export function selectDispatchable({ plan, state, locks, config, max, parked = n
       if (f && !hasRoom(f, inUse, caps)) {
         let target = null;
         if (typeof spillOf === 'function') {
-          let verdict = null;
+          let verdict;
           try { verdict = spillOf(id); } catch { verdict = null; }
           if (verdict?.floor) target = spillTarget({ family: f, floor: verdict.floor, inUse, caps });
         }

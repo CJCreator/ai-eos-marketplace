@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ai-eos/evidence.schema.json",
   "title": "AI-EOS evidence record (engineering/.ai-eos/evidence/EV-NNNN.json)",
-  "description": "Written only by `aieos check run` (PASS/FAIL from a real exit code) or `aieos check record` (SKIPPED/NOT APPLICABLE/BLOCKED with a reason). Write-protected against agents.",
+  "description": "Written only by `aieos check run` (PASS/FAIL from a real exit code), `aieos check record` (SKIPPED/NOT APPLICABLE/BLOCKED with a reason; NOT APPLICABLE never for a mandatory category) or a developer waiver. Write-protected against agents.",
   "type": "object",
   "required": [
     "evidence_id", "check_id", "name", "category", "requirement_ids", "task_ids", "command", "cwd",
@@ -20,7 +20,7 @@
     "requirement_ids": { "type": "array", "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" } },
     "task_ids": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,}$" } },
     "command": { "type": ["string", "null"] },
-    "cwd": { "type": "string" },
+    "cwd": { "type": "string", "description": "Project-root relative (\".\"); never an absolute path." },
     "verdict": { "enum": ["PASS", "FAIL", "BLOCKED", "SKIPPED", "NOT APPLICABLE"] },
     "exit_code": { "type": ["integer", "null"] },
     "timed_out": { "type": "boolean" },
@@ -32,10 +32,24 @@
     "started_at": { "type": "string", "format": "date-time" },
     "finished_at": { "type": "string", "format": "date-time" },
     "duration_ms": { "type": "integer", "minimum": 0 },
-    "recorded_by": { "enum": ["aieos check run", "aieos check record"] },
+    "recorded_by": { "enum": ["aieos check run", "aieos check record", "aieos human waiver"] },
+    "waived_by": {
+      "description": "A developer's waiver of a mandatory category (written only from the /ai-eos:decide hook).",
+      "type": "object", "required": ["source", "approver", "at"], "additionalProperties": false,
+      "properties": {
+        "source": { "const": "UserPromptExpansion" },
+        "approver": { "type": "string", "minLength": 1 },
+        "at": { "type": "string" },
+        "session_id": { "type": ["string", "null"] }
+      }
+    },
     "recovery_id": { "type": ["string", "null"], "pattern": "^REC-[0-9]{3,}$" },
     "attempt": { "type": ["integer", "null"], "minimum": 1 },
     "tree_fingerprint": { "type": ["string", "null"] },
+    "tree_mutated": {
+      "description": "Files the check's own command created, changed or deleted in the working tree (git projects; the run's before/after content identities differ). Capped list.",
+      "type": "array", "items": { "type": "string" }
+    },
     "concurrent_tasks": {
       "description": "Tasks holding a lock when the run started (their agents were still editing).",
       "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,}$" }

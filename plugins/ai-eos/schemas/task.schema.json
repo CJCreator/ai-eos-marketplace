@@ -7,7 +7,7 @@
   "required": ["schema_version", "plan_id", "tasks"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "type": "integer", "minimum": 1, "description": "Checked against the versions this plugin supports by lib/schema.mjs (older: aieos migrate; newer: update the plugin)." },
     "plan_id": { "type": "string", "pattern": "^PLAN-[0-9]{3,}$" },
     "summary": { "type": "string" },
     "tasks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/task" } }

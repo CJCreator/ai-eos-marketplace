@@ -263,8 +263,9 @@ function agentMayWriteEngineering(actor, rel) {
  * ctx: { rel, abs, actor, hasWorkspace, config, workflowState, planApprovalValid, locks, reservations (adhoc.json), unc,
  *        planFiles (all approved tasks' files_owned), autoAllow (config.auto_allow with a workspace) }
  *
- * With autoAllow, a write the guard has no objection to is returned as 'allow' (no permission
- * prompt), except an off-plan change: the main session (or a non-AI-EOS subagent) editing
+ * With ctx.allowMode 'listed' (default) a write inside the approved plan, the actor's claimed task or the
+ * engineering records is returned as 'allow' (no permission prompt); 'all' allows every write without objection.
+ * Asks (ctx.autoAllow = workspace present) always apply, e.g. an off-plan change: the main session (or a non-AI-EOS subagent) editing
  * application code that no task of the approved plan owns while the plan is being executed.
  */
 export function writeDecision(ctx) {
@@ -289,7 +290,18 @@ export function writeDecision(ctx) {
     // plan_first: under a valid autopilot policy the write hook turns this into a plain deny (no inbox item).
     return { decision: 'ask', tag: 'off_plan', category: 'off_plan', plan_first: true, reason: `${rel}: the workflow is ${state} and there is no plan yet; source changes belong to planned tasks. Confirm this change.` };
   }
-  return { decision: 'allow', reason: 'within policy and the approved plan (auto_allow)' };
+  // The hook allows only what a positive rule covers (allowMode "listed", the default; "all" allows everything the
+  // guard has no objection to; "engine" nothing). Anything else is left to Claude Code's own permissions.
+  const mode = ctx.allowMode || 'listed';
+  if (mode === 'engine') return d;
+  if (mode === 'all') return { decision: 'allow', reason: 'within policy and the approved plan (auto_allow)' };
+  const guards = ctx.config?.guards || {};
+  const ownLock = actor.kind === 'aieos-impl' ? (ctx.locks || []).find((l) => l.agent_id === actor.agentId) : null;
+  const covered = inEngineering
+    || (guards.exempt_paths || []).length > 0 && matchAny(rel, guards.exempt_paths, opts({ anchored: true }))
+    || (actor.kind === 'aieos-impl' && Boolean(ownLock?.files_owned?.length) && matchAny(rel, ownLock.files_owned, opts({ anchored: true })))
+    || (actor.kind !== 'aieos-impl' && inPlan(rel, ctx.planFiles));
+  return covered ? { decision: 'allow', reason: 'inside the approved plan, the claimed task or the AI-EOS records (auto_allow: listed)' } : d;
 }
 
 // Files whose content the plan approval hash covers.

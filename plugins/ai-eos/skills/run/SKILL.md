@@ -7,133 +7,60 @@ user-invocable: false
 
 # AI-EOS run (internal procedure)
 
-Loaded by `/ai-eos:go` (through `ai-eos:ship`, or directly with the Skill tool, `ai-eos:run`); the developer no longer
-types it. When it finishes, return to the procedure that loaded it.
+Loaded by `/ai-eos:go` (through `ai-eos:ship`, which carries these steps, or directly with the Skill tool,
+`ai-eos:run`). When it finishes, return to the procedure that loaded it. You are the **AI-EOS orchestrator**; keep
+orchestration in this session. `AIEOS` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
 
-You are the **AI-EOS orchestrator**. Keep orchestration in this session. `AIEOS` means
-`node "${CLAUDE_PLUGIN_ROOT}/scripts/aieos.mjs"`.
-
-Arguments: `$ARGUMENTS`
+Arguments: `$ARGUMENTS` (arguments of this procedure, not flags of the `aieos` CLI, except where a command below shows
+them).
 
 ## Preconditions
 
 1. `AIEOS state get` and `AIEOS approval status plan`.
-2. If the plan approval is required and not valid, stop and tell the developer to review `engineering/plan.md` and
-   type `/ai-eos:decide approve plan` (or answer the parked plan's `D-NNN` in `AIEOS inbox`). Do not edit source files meanwhile (the hook blocks it anyway).
-3. If the workflow is `BLOCKED`, stop and report the blocking items. Only the developer can unblock.
-4. Baseline failures recorded during planning have open recovery items. Do not re-run those checks until the
-   planned fix task has reported.
+2. Plan approval required and not valid → stop and tell the developer to review `engineering/plan.md` and type
+   `/ai-eos:decide approve plan` (or answer the parked plan's `D-NNN` in `AIEOS inbox`). Do not edit source files
+   meanwhile (the hook blocks it).
+3. Workflow `BLOCKED` → stop and report the blocking items. Only the developer can unblock.
+4. Baseline failures recorded during planning have open recovery items. Do not re-run those checks until the planned fix
+   task has reported.
 
 ## Execute
 
-Load the **multi-agent-execution** skill (Skill tool: `ai-eos:multi-agent-execution`) and follow its dispatch
-protocol exactly:
+Load **multi-agent-execution** (`ai-eos:multi-agent-execution`) and follow its dispatch protocol exactly. It holds the
+single copy of the rolling loop: `AIEOS tasks ready --json` / `AIEOS tasks dispatch --json` (add `--max N` for
+`--max-parallel`; restrict to the task IDs or `--wave` in the arguments), launch every dispatch in one message with the
+engine's `prompt` verbatim and the given `model`, one `AIEOS tasks settle --json` per wake, verification of
+`needs_attention` tasks (`AIEOS check run <CHK> --files <the task's test files>` for a check with a `scoped_command`,
+otherwise `AIEOS check run-many <CHKs> --if-stale`, then `AIEOS task done <TASK>`), refill, STALE and OVERDUE handling,
+and `FAIL (concurrent)` (re-run after the listed tasks report; opens no recovery). Real failures follow
+**failure-recovery**.
 
-1. `AIEOS tasks ready --json` → `dispatchable` (ready tasks from any wave, critical path first, already limited by
-   dependencies, ownership overlap and the free parallel slots; `blocked_by_overlap` names tasks held back by a
-   running task's ownership). Restrict to the task IDs / `--wave` in the arguments, and to `--max-parallel`, if given.
-   With `--dry-run`, show the critical path, the dispatchable tasks and their ownership, then stop without locking anything.
-2. `AIEOS tasks dispatch --json` (add `--max N` for `--max-parallel`) locks every dispatchable task in one call and
-   returns `dispatches[]`: `subagent_type`, `description`, `model`, `rank`, `critical`, the `prompt` and the `packet`.
-   (`lock acquire` + `task packet` per task is the manual equivalent.)
-3. Launch all dispatches **in one message**: Agent tool with the given `subagent_type`, `description`, `model` (omit
-   it when `inherit`) and the engine's `prompt`, verbatim. By default the `prompt` is a short pointer: the agent runs
-   `aieos claim <ID>` and then `aieos task packet <ID>` itself, so you do not retype the packet. With
-   `packet_delivery: "inline"` in the config the `prompt` is the whole packet (use `packet` if a response has no
-   `prompt`). The engine routes small tasks to fast models and large, sensitive or previously failed tasks to the
-   strongest one; do not override it. An Agent tool error counts as a completion: `AIEOS lock release <TASK>` and
-   re-dispatch once.
-4. **Rolling loop, no wave barrier, one settle per wake.** Wait for completion notifications. On each wake, however
-   many agents finished:
-   1. `AIEOS tasks settle --json` once. For every REPORTED task with a valid report it checks risk: complexity ≤ M, not
-      P2, not `critical` priority, no open recovery item, every recorded change inside `files_owned`, no open blocker
-      finding, and (M tasks) not dispatched on a spilled-down model. It runs the eligible tasks' checks once together
-      (`check run-many --if-stale`, scoped runs where a check has a `scoped_command`) and calls `task done` for each
-      task whose checks all PASS. Result: `settled[]`, `needs_attention[]` (`task_id`, `reasons`, `failed_checks`) and
-      `skipped[]` (waiting for a dependency; the next settle takes them). `--dry-run` shows the decision only.
-   2. Handle each `needs_attention` entry with the usual procedure: a risk-tier reason (P2, critical, L/XL, outside
-      ownership, blocker, spilled) means read the report and the diff, then verify the task the cheapest valid way and
-      `AIEOS task done <TASK>`:
-      - the check has a `scoped_command` (`AIEOS check list --json`): `AIEOS check run <CHK> --files <the task's test
-        files>` runs only those files. `task done` accepts it when the files cover every changed file of the task that
-        falls under the check's `paths`; otherwise it names the missing files: add them and re-run.
-      - no `scoped_command`: `AIEOS check run-many <its CHKs> --if-stale` (one call for all of them).
-      Other agents may still be running: the evidence records them and `task done` accepts a PASS whose tree is
-      unchanged outside their ownership.
-   3. Check failures that settle returns are yours to recover; settle opens nothing. `FAIL (concurrent)`: the run
-      overlapped running tasks that own files under the check's `paths` (any running task when it declares none) and may
-      reflect their half-finished work. No recovery item is opened and no attempt is counted. Re-run that check after
-      the listed tasks report; only a FAIL without that overlap goes to **failure-recovery**. A check whose command the
-      guard would ask about is left to you: run it yourself so the prompt happens. Blocked agents: resolve their
-      blockers with the developer or re-plan.
-   4. `AIEOS tasks dispatch --json` again and launch the new dispatches in one message to refill the free slots.
-   Real failures follow the **failure-recovery** skill.
-   - **Parked.** Under a valid autopilot policy a guard ask outside the envelope is denied with "parked as D-NNN"
-     and the agent reports `blocked` with that ID in `blockers`. Do not retry the call another way and do not ask
-     inline: `AIEOS lock release <TASK>` once its agent ended, leave the item in the inbox (`AIEOS inbox`), and keep
-     dispatching: `tasks dispatch` skips tasks blocked by open items. An answered item releases the task; it
-     becomes dispatchable again.
-5. **Incremental review.** When `AIEOS review pending --json` reports `due` (8 or more VERIFIED tasks pending review,
-   `review.min_pending`) or agent slots would otherwise sit idle, dispatch the background reviewers (see below).
-   Reviewers count against the per-model caps and the overall ceiling like any agent: reserve them with
-   `AIEOS lock reserve --ids … --agent …`, launch only the admitted IDs on the `model` it returns, and reserve the
-   queued ones again after a SubagentStop. Keep dispatching tasks while they run.
-6. Loop until every task is `VERIFIED`, explicitly blocked, or waiting on an open inbox item. A lock that `AIEOS lock list` marks `STALE` belongs to an
-   agent that ended without a report: `AIEOS lock release --stale`, re-dispatch once, then treat a repeat as blocked.
-7. **Overdue.** A lock marked `OVERDUE` (`AIEOS lock list`; `overdue[]` in `AIEOS tasks ready --json`) has run longer
-   than `overdue_factor` × its estimate. Never wait silently: look at the agent's output and its recent tool events
-   (`AIEOS events list --type tool --last 30`). Still making progress → tell the developer and keep it. Stuck or
-   looping → stop it, `AIEOS lock release <TASK>`, and re-dispatch once with a narrower packet (what is done, what is
-   left, the loop to avoid). A second overrun → `AIEOS task set <TASK> BLOCKED --reason …` or a re-plan that splits it.
-
-With `verification: "wave"` (or `scheduling: "waves"`) in `engineering/ai-eos.config.json`, keep the 1.5.0 barrier:
-run the checks and `task done` (that is, `tasks settle`) only when `AIEOS lock list` is empty, and every FAIL is a real failure.
-
-### Incremental review
-
-Two kinds, tracked separately: `AIEOS review pending --kind code --json` and `AIEOS review pending --kind security --json`,
-each → `pending[]` (VERIFIED tasks never reviewed for that kind or changed since, with their files) and `unowned[]`
-(changed files no task owns). Reserve each reviewer's ID (`AIEOS lock reserve REVIEW-NNN --agent code-reviewer`,
-`AIEOS lock reserve SEC-NNN --agent security-engineer`, one call each), then in one message dispatch in the background
-`ai-eos:code-reviewer` (`REVIEW-NNN`) on the code list and `ai-eos:security-engineer` (`SEC-NNN`) on the security
-list (only while at least two tasks are still to be dispatched or verified; otherwise leave the review to the final stage,
-which covers every unreviewed task, and never end a turn with a reviewer still running), each prompt starting with "Run `aieos claim <ID>` first.", `model` from
-`AIEOS config models --review --json`; skip a reviewer whose lists are both empty. When one reports, handle its
-findings as the review procedure does (confirm, correct inside the owning task, `task done`, `finding resolve`), then
-`AIEOS review mark <TASK>... --kind code --reviewer REVIEW-NNN` (or `--kind security --reviewer SEC-NNN`). `review mark`
-takes only VERIFIED tasks and refuses the whole call if one is not.
+- `--dry-run`: show the critical path, the dispatchable tasks and their ownership, then stop without locking anything.
+- Under a valid autopilot policy a parked call is not retried or asked inline: confirm the `D-NNN` in
+  `AIEOS inbox --json`, `AIEOS lock release <TASK>` once its agent ended, keep dispatching. Incremental review follows
+  `ai-eos:ship` section 1 step 3.
+- Loop until every task is `VERIFIED`, explicitly blocked, or waiting on an open inbox item.
 
 ## Integrate
 
-1. `AIEOS integrate check`. Investigate every ownership violation, concurrent edit, orchestrator edit and unreported change.
+1. `AIEOS integrate check`. Investigate every ownership violation, concurrent edit, orchestrator edit and unreported
+   change. It is a gate condition (see `ai-eos:multi-agent-execution` Validation).
 2. `AIEOS state set INTEGRATING --reason "all tasks reported"`.
-3. On a quiet tree (`AIEOS lock list` empty), run every mandatory check once in one call to catch cross-task
-   regressions: `AIEOS check affected --since-pass --json` shows which checks the changes reach, then
-   `AIEOS check run-many <every mandatory CHK>... --if-stale` re-runs those and reuses the others' PASS. It reuses a
-   full-command PASS only when its code is unchanged: the whole tree, or the files under the check's `paths`
-   (path-fresh). A PASS taken while other tasks ran, and a scoped run (`--files`), are never reused: the full
-   command runs.
+3. On a quiet tree (`AIEOS lock list` empty), run every mandatory check once:
+   `AIEOS check affected --since-pass --json`, then `AIEOS check run-many <every mandatory CHK>... --if-stale`. A PASS
+   taken while other tasks ran and a scoped run (`--files`) are never reused. The completion gate needs whole-tree-fresh
+   PASS evidence (`ai-eos:ship` §3).
 4. `AIEOS state set VERIFYING --reason "integration complete"`, then `AIEOS trace`.
-
-## Several features at once
-
-This command drives the workflow of the checkout it runs in. A second feature runs in its own git worktree, with
-its own workflow: `AIEOS worktree new <name>` (from this checkout), then a Claude Code session in the printed path
-running `/ai-eos:go <request>` there (`/ai-eos:go --worktree <name> <request>` creates it). `AIEOS worktree list` (from the main checkout) shows every feature's state and
-progress. Never edit files of another worktree from this session; the guard treats them as outside the project. See
-the developer guide, Worktrees.
 
 ## Report
 
-Tasks and their states, evidence IDs per task, integration results, open problems and parked `D-NNN` items.
-Then return to the procedure that loaded this one: review (`ai-eos:review`, each reviewer on its own
-`review pending --kind …`), then verify (`ai-eos:verify`).
+Tasks and their states, evidence IDs per task, integration results, open problems and parked `D-NNN` items. Then return
+to the procedure that loaded this one.
 
 ## Never
 
-- Edit `engineering/*.md` and other files with the Edit/Write tools, never with shell scripts (`python3 - <<EOF`, `node -e`, `sed -i`, `cp`/`printf >>` into engineering files): the guard cannot see what a script writes, so it asks, and under autopilot the call is parked and the edit is lost.
 - Edit files owned by a running task, or ask another subagent type to do so.
 - Mark a task verified without `AIEOS task done`, or describe an agent's claim as a verified result.
-- Change `tasks.json` to unblock yourself. That is a re-plan that requires approval again (automatic only inside the
+- Change `tasks.json` to unblock yourself: that is a re-plan that requires approval again (automatic only inside the
   autopilot envelope).
 - Ask the developer inline under a valid autopilot policy: what needs them is parked in the inbox.

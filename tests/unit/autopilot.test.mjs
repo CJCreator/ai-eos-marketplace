@@ -435,7 +435,7 @@ describe('AP-6: recovery budgets', () => {
   const FAIL = { check_id: 'CHK-FAIL', name: 'always failing', command: 'node -e "process.exit(1)"', category: 'unit', mandatory: false };
 
   function failingProject({ autopilot }) {
-    const dir = project({ tasks: [task('BE-001', { validation: [{ ...FAIL, mandatory: undefined }].map(({ mandatory, ...v }) => v) })], config: { max_recovery_attempts: 1, checks: [FAIL] } });
+    const dir = project({ tasks: [task('BE-001', { validation: [{ ...FAIL, mandatory: undefined }].map(({ mandatory: _m, ...v }) => v) })], config: { max_recovery_attempts: 1, checks: [FAIL] } });
     if (autopilot) proposeAndApprove(dir);
     aieos(dir, ['state', 'set', 'PLANNING', '--reason', 'test']);
     return dir;

@@ -20,6 +20,8 @@ import { appendEvent, readEvents } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { annotateLocks, loadLocks, removeLock } from './locks.mjs';
 import { workspace } from './paths.mjs';
+import { reconcileRecovery } from './recovery.mjs';
+import { noteAndLogPartial } from './snapshot.mjs';
 import { loadState, setTaskState, taskState } from './state.mjs';
 
 export const SESSION_FILE = 'session.json';
@@ -49,7 +51,7 @@ export function loadSession(root) {
 // are never orphans. `startup` and `resume` (a new `claude` process) start a new process.
 const SAME_PROCESS = new Set(['clear', 'compact']);
 
-export function recordSessionStart(root, sessionId, { now = nowIso(), source = null } = {}) {
+export function recordSessionStart(root, sessionId, { now = nowIso(), source = null, hostVersion = null } = {}) {
   if (!sessionId) return { session: loadSession(root), changed: false, previous_session_id: null };
   let prevId = null;
   let changed = false;
@@ -67,7 +69,7 @@ export function recordSessionStart(root, sessionId, { now = nowIso(), source = n
     }
     // updateJson writes back the object it passed in: replace its contents in place.
     for (const k of Object.keys(data)) delete data[k];
-    Object.assign(data, { session_id: sessionId, started_at: now, process, process_started_at: processStartedAt, previous: previous.slice(-MAX_PREVIOUS) });
+    Object.assign(data, { session_id: sessionId, started_at: now, process, process_started_at: processStartedAt, previous: previous.slice(-MAX_PREVIOUS), host_version: hostVersion });
     return { ...data };
   });
   return { session, changed, previous_session_id: prevId };
@@ -107,7 +109,7 @@ export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config
   const running = runningAgents(root);
   const prior = (sid) => current && sid && !currentSet.has(sid);
 
-  let annotated = [];
+  let annotated;
   try {
     annotated = annotateLocks(root, { staleMinutes, now, config });
   } catch {
@@ -182,7 +184,7 @@ export function resumeReport(root, { now = Date.now(), staleMinutes = 45, config
 /**
  * Apply a resume: release orphaned locks (lock event action 'orphaned') and reservations, set their
  * IN_PROGRESS tasks (and IN_PROGRESS tasks without a lock) back to READY, append one `resume` event.
- * Idempotent: a second run finds nothing and writes nothing. Returns the report plus `applied` and `done`.
+ * Idempotent: a second run finds nothing and writes nothing. Returns the report plus `applied`, `done` (a released lock carries `partial_work`, the note of the files its agent left changed) and `reconciled`.
  */
 export function applyResume(root, opts = {}) {
   const report = resumeReport(root, opts);
@@ -196,7 +198,8 @@ export function applyResume(root, opts = {}) {
   };
   for (const o of report.orphans) {
     if (removeLock(root, o.task_id, { action: 'orphaned' })) {
-      done.push({ action: 'release_lock', task_id: o.task_id, agent_id: o.agent_id });
+      const note = noteAndLogPartial(root, o.task_id, 'orphaned lock released by aieos resume');
+      done.push({ action: 'release_lock', task_id: o.task_id, agent_id: o.agent_id, ...(note ? { partial_work: note } : {}) });
       setReady(o.task_id, `orphaned lock released by aieos resume (${o.reason})`);
     }
   }
@@ -212,5 +215,8 @@ export function applyResume(root, opts = {}) {
       tasks_ready: done.filter((d) => d.action === 'task_ready').map((d) => d.task_id),
     });
   }
-  return { ...report, applied: true, done };
+  // A crash between a recovery item's BLOCKED write and the workflow's leaves them out of step: converge them.
+  let reconciled = [];
+  try { reconciled = reconcileRecovery(root); } catch { /* left for `aieos state` and the gate */ }
+  return { ...report, applied: true, done, reconciled };
 }

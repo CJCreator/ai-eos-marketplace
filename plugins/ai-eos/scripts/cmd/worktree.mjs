@@ -35,6 +35,8 @@ export async function run({ root, args, flags, out }) {
       const what = w.status === 'active' ? `${w.state ?? '?'} ${pct(w.percent)}${eta}` : w.status === 'archived' ? `archived ${w.state ?? ''} (${w.archived.dir})` : w.status;
       return `${w.self ? '*' : ' '} ${w.name.padEnd(16)} ${w.branch.padEnd(24)} ${what}${w.merged ? ' · merged' : ''}  ${w.path}`;
     });
+    const dirty = r.worktrees.filter((w) => w.live_workspace_files?.length);
+    if (dirty.length) lines.push(`WARNING: ${dirty.map((w) => `${w.branch} changes ${w.live_workspace_files.length} live workspace file(s) (engineering/.ai-eos)`).join('; ')}. Merging it with another branch collides on EV-0001, F-001, state.json... Run \`aieos archive\` in the worktree and commit the base restore first.`);
     out.print(lines.length ? lines.join('\n') : 'No worktrees registered. Create one with `aieos worktree new <name>`.', { ok: true, ...r });
     return 0;
   }

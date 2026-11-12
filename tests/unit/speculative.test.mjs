@@ -226,3 +226,18 @@ test('S-2: restore is byte-exact under core.autocrlf (git checkout would write C
   assert.deepEqual(r.restore.mismatched, []);
   assert.equal(read(dir, 'test/normalize.test.js'), base, 'byte for byte, no CRLF');
 });
+
+test('S-2: a cancelled start keeps its lock until the files are back, writes nothing to the git index and records a task snapshot', () => {
+  const dir = chainProject();
+  report(dir, 'TXT-001');
+  acquireLock(dir, TXT2(), { config: SPEC });
+  const snap = JSON.parse(read(dir, 'engineering/.ai-eos/snapshots.json')).entries.find((e) => e.task_id === 'TXT-002');
+  assert.equal(snap.kind, 'speculative');
+  assert.equal(loadSpeculative(dir).entries.at(-1).snapshot_id, snap.id);
+  write(dir, 'test/normalize.test.js', 'agent rewrite\n');
+  const staged = spawnSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' }).stdout;
+  const [r] = cancelSpeculative(dir, 'TXT-001');
+  assert.deepEqual(r.restore.restored, ['test/normalize.test.js']);
+  assert.equal(spawnSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' }).stdout, staged, 'git restore --worktree: the index is untouched');
+  assert.equal(JSON.parse(read(dir, 'engineering/.ai-eos/snapshots.json')).entries.filter((e) => e.task_id === 'TXT-002').length, 0, 'a cancelled start drops its snapshot');
+});

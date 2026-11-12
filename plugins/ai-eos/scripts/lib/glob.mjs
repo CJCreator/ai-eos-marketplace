@@ -63,7 +63,7 @@ export function globToRegExp(glob, { nocase = IS_WINDOWS, anchored = false } = {
       re += escapeRe(c);
     }
   }
-  const compiled = new RegExp(`^${re}$`, nocase ? 'i' : '');
+  const compiled = new RegExp(`^${re}$`, nocase ? 'is' : 's');
   cache.set(key, compiled);
   return compiled;
 }

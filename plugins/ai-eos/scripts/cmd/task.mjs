@@ -1,4 +1,4 @@
-import { buildCatalog, freshness, impactEnabled, latestByCheck, listEvidence, scopeCovers, verificationMode } from '../lib/checks.mjs';
+import { buildCatalog, evidenceProblem, freshness, impactEnabled, latestByCheck, listEvidence, scopeCovers, verificationMode } from '../lib/checks.mjs';
 import { anyOverlap, matchAny } from '../lib/glob.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
@@ -12,13 +12,18 @@ import { validateReport } from '../lib/reports.mjs';
 import { loadState, setTaskState, taskState } from '../lib/state.mjs';
 import { loadReport } from '../lib/trace.mjs';
 import { reconcileSpeculative } from '../lib/speculative.mjs';
+import { loadLocks } from '../lib/locks.mjs';
+import { appendEvent } from '../lib/events.mjs';
+import { latestSnapshot, restoreTaskSnapshot, undoRevert, updateSnapshot } from '../lib/snapshot.mjs';
+import { loadTouched } from '../lib/touched.mjs';
+import { noteAndLogPartial } from './lock.mjs';
 
 // States the orchestrator may set by hand. VERIFIED only via `task done`; REPORTED only via report capture.
 const MANUAL = ['READY', 'BLOCKED', 'PENDING'];
 
 export async function run({ root, args, flags, out }) {
   const [sub, taskId, target] = args;
-  if (!sub || !taskId) throw new UsageError('Usage: aieos task packet|show|done <TASK> · aieos task set <TASK> <STATE> --reason <text>');
+  if (!sub || !taskId) throw new UsageError('Usage: aieos task packet|show|done <TASK> · aieos task revert <TASK> [--dry-run] [--undo] · aieos task set <TASK> <STATE> --reason <text>');
   const { plan } = loadPlan(root);
   const task = taskById(plan, taskId);
   if (!task) throw new RuleError(`Unknown task ${taskId}`);
@@ -48,9 +53,11 @@ export async function run({ root, args, flags, out }) {
     } catch (err) {
       throw new RuleError(err.message);
     }
-    out.print(`${taskId} -> ${target}`, { ok: true, task_id: taskId, state: target });
+    const note = target === 'BLOCKED' ? noteAndLogPartial(root, taskId, 'task set BLOCKED') : null;
+    out.print(`${taskId} -> ${target}${note ? `\n${note}` : ''}`, { ok: true, task_id: taskId, state: target, ...(note ? { partial_work: note } : {}) });
     return 0;
   }
+  if (sub === 'revert') return revertTask({ root, taskId, state, flags, out });
   if (sub === 'done') {
     const done = markTaskDone(root, taskId, { task, state });
     if (done.already) {
@@ -144,8 +151,11 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
       unmet.push(`${v.check_id} PASS ${e.evidence_id} predates the agent's report; re-run it`);
     } else {
       const gap = e.scope ? scopeGap(check, e) : null;
-      const fresh = !e.tree_fingerprint ? 'full' : freshness(root, check, e, ctx);
-      if (gap) {
+      const problem = evidenceProblem(root, e);
+      const fresh = problem ? null : freshness(root, check, e, ctx);
+      if (problem) {
+        unmet.push(`${v.check_id} PASS ${e.evidence_id} is not accepted: ${problem}; re-run it`);
+      } else if (gap) {
         unmet.push(`${v.check_id} scoped PASS ${e.evidence_id} does not count: ${gap}`);
       } else if (fresh) {
         evidence.push(e.evidence_id);
@@ -168,4 +178,54 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
   });
   reconcileSpeculative(root); // confirms speculative starts whose dependencies are now all VERIFIED
   return { already: false, task_id: taskId, evidence, concurrent_evidence: concurrentEvidence, paths_evidence: pathsEvidence, scoped_evidence: scopedEvidence, labels };
+}
+
+const REVERTABLE = ['FAILED', 'BLOCKED', 'READY'];
+
+/**
+ * `aieos task revert <TASK> [--dry-run] [--undo]`: put the files a task left behind back to what they were when it was
+ * dispatched (lib/snapshot.mjs). Explicit only: nothing calls it on a failure, because a re-dispatch often wants the partial
+ * work. Refused while the task holds a lock, or is IN_PROGRESS, REPORTED or VERIFIED. It changes the working tree, never the
+ * git index, and first saves what it overwrites so `--undo` can bring it back. Paths it never touches are listed as refused.
+ */
+function revertTask({ root, taskId, state, flags, out }) {
+  const dryRun = Boolean(flags['dry-run']);
+  const undo = Boolean(flags.undo);
+  const current = taskState(state, taskId);
+  const locks = loadLocks(root).locks;
+  if (locks.some((l) => l.task_id === taskId)) throw new RuleError(`${taskId} holds a lock (its agent may still be writing); release it first (aieos lock release ${taskId})`);
+  const entry = latestSnapshot(root, taskId, undo ? ['reverted'] : ['ended', 'running']);
+  if (!entry) {
+    throw new RuleError(undo
+      ? `${taskId} has no revert to undo`
+      : `${taskId} has no snapshot to revert to (it was locked before per-task snapshots existed, or its snapshot was dropped by a speculative cancel)`);
+  }
+  if (!REVERTABLE.includes(current)) throw new RuleError(`${taskId} is ${current}; \`task revert\` applies to ${REVERTABLE.join(', ')} tasks only (a REPORTED or VERIFIED task's work is kept)`);
+  const otherLocks = locks.filter((l) => l.task_id !== taskId);
+  const result = undo
+    ? undoRevert(root, entry, { otherLocks, dryRun })
+    : restoreTaskSnapshot(root, entry, { otherLocks, touched: loadTouched(root).entries, dryRun });
+  const changed = result.restored.length + result.deleted.length;
+  if (!dryRun && !undo && changed) {
+    updateSnapshot(root, entry.id, { status: 'reverted', revert: { at: new Date().toISOString(), saved: result.saved, after: result.after } });
+  } else if (!dryRun && undo) {
+    updateSnapshot(root, entry.id, { status: 'ended', revert: null });
+  }
+  if (!dryRun && changed) {
+    appendEvent(root, 'revert', { task_id: taskId, action: undo ? 'undo' : 'revert', restored: result.restored.length, deleted: result.deleted.length, refused: result.refused.map((r) => r.path), snapshot_id: entry.id });
+  }
+  const head = undo ? `Undid the revert of ${taskId}` : `Revert of ${taskId}`;
+  const lines = [
+    `${dryRun ? 'Dry run: ' : ''}${head}: ${result.restored.length} file(s) ${dryRun ? 'would be ' : ''}${undo ? 'put back' : 'restored'}, ${result.deleted.length} ${undo ? '' : 'created '}file(s) ${dryRun ? 'would be ' : ''}deleted, ${result.unchanged} unchanged${dryRun ? ' (nothing was changed)' : ''}`,
+    ...result.restored.map((p) => `  restore ${p}`),
+    ...result.deleted.map((p) => `  delete  ${p}`),
+    ...result.refused.map((r) => `  REFUSED ${r.path}: ${r.reason}`),
+    ...result.mismatched.map((p) => `  NOT RESTORED exactly: ${p}`),
+  ];
+  if (entry.partial && !undo) lines.push(`The snapshot is incomplete (${entry.partial_reason}); the paths it could not save are refused.`);
+  if (!dryRun && !undo && changed) lines.push(`The overwritten work is saved: \`aieos task revert ${taskId} --undo\` brings it back. The git index was not touched.`);
+  if (!dryRun && !undo && !changed) lines.push('Nothing to revert.');
+  const ok = !result.refused.length && !result.mismatched.length;
+  out.print(lines.join('\n'), { ok, task_id: taskId, dry_run: dryRun, undo, snapshot_id: entry.id, partial: Boolean(entry.partial), restored: result.restored, deleted: result.deleted, unchanged: result.unchanged, refused: result.refused, mismatched: result.mismatched });
+  return dryRun || ok ? 0 : 1;
 }

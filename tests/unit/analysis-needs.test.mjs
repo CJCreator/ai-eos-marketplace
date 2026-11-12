@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { after, describe, test } from 'node:test';
-import { architectureNeeds, isIgnoredChange, recordedSurveyCommit } from '../../plugins/ai-eos/scripts/lib/analysis-needs.mjs';
+import { isIgnoredChange, recordedSurveyCommit } from '../../plugins/ai-eos/scripts/lib/analysis-needs.mjs';
 import { aieos, cleanup, read, tempProject, write } from '../helpers/env.mjs';
 
 const dirs = [];

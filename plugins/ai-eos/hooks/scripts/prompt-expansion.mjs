@@ -8,17 +8,19 @@
 //   /ai-eos:decide recommended [permission] [question] [recovery]   answer every OPEN item of those kinds (default all
 //        three) with its `recommended` option; plan, budget, unblock and items without a recommendation are skipped
 //        and listed with the exact line to type.
-//   /ai-eos:setup --approve-envelope        record an approval INTENT (autopilot-intent.json); the next
-//        `aieos autopilot propose` approves the envelope itself when it is safe (see maybeApproveByIntent).
+//   /ai-eos:setup --approve-envelope        record an approval INTENT (autopilot-intent.json); `aieos autopilot propose` then
+//        stores the hash of the envelope it printed, and the developer's NEXT typed /ai-eos:go (or the explicit /ai-eos:decide approve autopilot) approves
+//        exactly that envelope when it is unchanged and safe (maybeApproveByIntent, approveShownEnvelope).
 //   /ai-eos:decide approve autopilot|plan|release       record the approval (hash-bound)
 //   /ai-eos:decide accept F-NNN <reason>                accept a finding as a known risk
 //   /ai-eos:decide reopen REC-NNN <reason>              give a BLOCKED recovery item a new attempt budget
 //   /ai-eos:decide unblock <STATE> <reason>             leave BLOCKED/FAILED (RECOVERING|PLANNING|ANALYZING)
+//   /ai-eos:decide waive <category> <reason>            waive a mandatory check category (human waiver evidence)
 // Retired in 1.9.0 (they record NOTHING and print the /ai-eos:decide line to type instead): /ai-eos:plan approve ·
 //   /ai-eos:release approve · /ai-eos:verify reopen|unblock … · /ai-eos:review accept …
 import fs from 'node:fs';
 import { gitUserName } from '../../scripts/lib/approvals.mjs';
-import { approveAutopilot, recordApprovalIntent } from '../../scripts/lib/autopilot.mjs';
+import { approveAutopilot, approveShownEnvelope, recordApprovalIntent } from '../../scripts/lib/autopilot.mjs';
 import { acceptFinding } from '../../scripts/lib/findings.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
 import { findCodeElsewhere } from '../../scripts/lib/features.mjs';
@@ -26,7 +28,8 @@ import { answerItem, checkReplyCode, describeSimilar, getItem, INBOX_KINDS, ITEM
 import { nowIso } from '../../scripts/lib/io.mjs';
 import { looksLikeCode } from '../../scripts/lib/notify.mjs';
 import { budgetLimit } from '../../scripts/lib/budget.mjs';
-import { loadConfig } from '../../scripts/lib/config.mjs';
+import { CATEGORIES, loadConfig } from '../../scripts/lib/config.mjs';
+import { recordHumanWaiver } from '../../scripts/lib/checks.mjs';
 import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
 import { approve } from '../../scripts/lib/preconditions.mjs';
 import { reopen } from '../../scripts/lib/recovery.mjs';
@@ -75,6 +78,13 @@ function doAccept(root, findingId, reason, who, usage) {
   if (!/^F-\d{3,}$/.test(findingId || '') || reason.length < 5) return `⚠️ Usage: ${usage} accept F-NNN <reason (at least 5 characters)>`;
   const f = acceptFinding(root, findingId, reason, who);
   return `✅ ${f.id} accepted as a known risk by ${who}.`;
+}
+
+function doWaive(root, categoryRaw, reason, who, sessionId, usage) {
+  const category = String(categoryRaw || '').toLowerCase();
+  if (!CATEGORIES.includes(category) || reason.length < 5) return `⚠️ Usage: ${usage} waive ${CATEGORIES.join('|')} <reason (at least 5 characters)>`;
+  recordHumanWaiver(root, category, reason, { approver: who, sessionId });
+  return `✅ ${category} waived by ${who}: ${reason}.`;
 }
 
 const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
@@ -194,7 +204,7 @@ function answerMany(root, tokens, who, sessionId) {
   return messages.join('\n');
 }
 
-const DECIDE_USAGE = '⚠️ Usage: /ai-eos:decide D-NNN <option> [code] [D-NNN <option> …] · recommended [permission] [question] [recovery] · approve autopilot|plan|release · accept F-NNN <reason> · reopen REC-NNN <reason> · unblock <STATE> <reason>';
+const DECIDE_USAGE = '⚠️ Usage: /ai-eos:decide D-NNN <option> [code] [D-NNN <option> …] · recommended [permission] [question] [recovery] · approve autopilot|plan|release · accept F-NNN <reason> · reopen REC-NNN <reason> · unblock <STATE> <reason> · waive <category> <reason>';
 
 const RECOMMENDED_KINDS = ['permission', 'question', 'recovery'];
 // Kinds that are never answered with a recommendation: they always need the developer's own choice.
@@ -219,6 +229,7 @@ function answerRecommended(root, kindWords, who, sessionId) {
     const skip = (why) => lines.push(`⏭️ ${it.id} [${it.kind}] skipped: ${why}. Type ${typeLine(it)}`);
     const rec = it.recommended ? String(it.recommended) : '';
     if (RECOMMENDED_NEVER.includes(it.kind)) { skip(`a ${it.kind} item always needs your own answer`); continue; }
+    if (it.category === 'waiver') { skip('a waiver of a mandatory check category always needs your own typed /ai-eos:decide waive <category> <reason>'); continue; }
     if (!wanted.includes(it.kind)) { skip(`kind ${it.kind} was not requested`); continue; }
     if (!rec) { skip('it has no recommended option'); continue; }
     if (rec.toLowerCase() === SIMILAR_OPTION) { skip(`its recommendation (${SIMILAR_OPTION}) grants more than one call`); continue; }
@@ -252,6 +263,7 @@ function decide(root, tokens, sessionId) {
   if (verb === 'accept') return doAccept(root, rest[0], reason, who, '/ai-eos:decide');
   if (verb === 'reopen') return doReopen(root, rest[0], reason, who, '/ai-eos:decide');
   if (verb === 'unblock') return doUnblock(root, rest[0], reason, who, '/ai-eos:decide');
+  if (verb === 'waive') return doWaive(root, rest[0], reason, who, sessionId, '/ai-eos:decide');
   return DECIDE_USAGE;
 }
 
@@ -277,12 +289,34 @@ function retiredReplacement(command, verb, rest) {
   return `⚠️ /${command} ${verb} was retired in AI-EOS 1.9.0 and recorded nothing. Type instead:\n${replacement}`;
 }
 
+/** The developer's typed /ai-eos:go confirms the envelope that `autopilot propose` showed (if one is pending). Never throws. */
+function confirmShownEnvelope(input) {
+  try {
+    const root = hookRoot(input);
+    if (!hasWorkspace(root)) return null;
+    const r = approveShownEnvelope(root, input.session_id || null);
+    if (r.status === 'approved') {
+      const rec = r.approval || {};
+      return `✅ AI-EOS autopilot envelope approved${rec.id ? `: ${rec.id}` : ''} (the one \`aieos autopilot propose\` showed, hash ${String(r.hash).slice(0, 12)}), confirmed by your typed ${input.command_name ? `/${input.command_name}` : 'command'}.${r.summary.length ? `\n${r.summary.map((l) => `  - ${l}`).join('\n')}` : ''}`;
+    }
+    if (r.status === 'refused') return `⚠️ AI-EOS: the autopilot envelope was NOT approved (${r.reason}). Nothing was recorded; type /ai-eos:decide approve autopilot after reviewing it.`;
+  } catch (err) {
+    return `⚠️ AI-EOS: the pending autopilot approval could not be checked (${err.message}); type /ai-eos:decide approve autopilot.`;
+  }
+  return null;
+}
+
 runHook('prompt-expansion', async (input) => {
   const command = input.command_name;
-  if (!['ai-eos:decide', 'ai-eos:setup', 'ai-eos:plan', 'ai-eos:release', 'ai-eos:verify', 'ai-eos:review'].includes(command)) return;
+  if (!['ai-eos:decide', 'ai-eos:go', 'ai-eos:setup', 'ai-eos:plan', 'ai-eos:release', 'ai-eos:verify', 'ai-eos:review'].includes(command)) return;
   if (input.expansion_type && input.expansion_type !== 'slash_command') return;
   const tokens = String(input.command_args || '').trim().split(/\s+/).filter(Boolean);
   const [verb, ...rest] = tokens;
+  if (command === 'ai-eos:go') {
+    const note = confirmShownEnvelope(input);
+    if (note) emit({ systemMessage: note });
+    return;
+  }
   if (command === 'ai-eos:setup') {
     // Only the typed flag records anything; a plain /ai-eos:setup does nothing. Never blocks.
     if (!tokens.includes('--approve-envelope')) return;

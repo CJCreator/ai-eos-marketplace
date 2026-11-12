@@ -3,7 +3,7 @@
 // Paths are canonicalized first. The decision logic is shared with `aieos guard explain --write`.
 import fs from 'node:fs';
 import { autopilotStatus } from '../../scripts/lib/autopilot.mjs';
-import { applyAutopilot, guardContext, logGuardPrompt } from '../../scripts/lib/guardctx.mjs';
+import { applyAutopilot, applyConfigGate, guardContext, logGuardPrompt } from '../../scripts/lib/guardctx.mjs';
 import { absFromInput, hookRoot, preToolDecision, runHook } from '../../scripts/lib/hookio.mjs';
 import { relToRoot } from '../../scripts/lib/paths.mjs';
 import { actorOf, writeDecision } from '../../scripts/lib/policy.mjs';
@@ -42,7 +42,7 @@ runHook('guard-write', async (input) => {
     checked = writeDecision({
       rel, abs, actor, hasWorkspace: context.ws, config: context.config, workflowState: context.workflowState,
       planApprovalValid: context.planCovered, locks: context.locks, reservations: context.reservations, planFiles, ownedFiles: (context.tasks || []).flatMap((x) => x.files_owned || []),
-      autoAllow: context.autoAllow, unc, edit: { touchesDependencies: false },
+      autoAllow: context.autoAllow, allowMode: context.allowMode, unc, edit: { touchesDependencies: false },
     });
   }
   // Plan first: under a valid autopilot policy a source edit before any plan is a plain deny, never parked.
@@ -53,7 +53,9 @@ runHook('guard-write', async (input) => {
   }
   // Autopilot (valid approved policy only): allow inside the envelope, keep never-list asks, park the rest.
   const target = rel ?? abs;
-  const d = applyAutopilot(root, checked, { context, actor, toolName: input.tool_name || 'Write', key: `write:${target}`, subject: target, rel });
+  const routed = applyAutopilot(root, checked, { context, actor, toolName: input.tool_name || 'Write', key: `write:${target}`, subject: target, rel });
+  // An invalid ai-eos.config.json: a write that would pass (allow or no opinion) asks instead.
+  const d = applyConfigGate(routed ? { ...routed, reason: routed.reason ?? '' } : { decision: null, reason: '' }, context);
   if (!d.decision) return;
   logGuardPrompt(root, { result: d, tool: input.tool_name || 'Write', command: target, actor });
   // guards.concerns = "classifier" applies to shell commands only: auto mode approves in-directory

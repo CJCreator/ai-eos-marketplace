@@ -9,10 +9,15 @@ import { toPosix } from './paths.mjs';
 
 const ANCHORED = { anchored: true };
 
-const EXCLUDE_DIRS = new Set([
+// Non-git fallback only. In a git repository the ignore rules decide what counts (see gitEntries); this name list
+// applies to the walk, and only to top-level directories (src/build/gen.js is source, ./build/ is output).
+const TOP_LEVEL_EXCLUDE = new Set([
   'engineering', 'node_modules', '.git', 'dist', 'build', 'coverage', '__pycache__', '.venv', 'venv',
   'target', '.next', '.pytest_cache', '.mypy_cache', 'obj',
 ]);
+// Excluded at any depth in the walk fallback.
+const ANY_DEPTH_EXCLUDE = new Set(['node_modules', '.git', '__pycache__']);
+const ARTIFACT_EXT = /\.(pyc|pyo|class|o|obj|tsbuildinfo|log)$/i;
 
 function hashFiles(root, files, hash) {
   for (const rel of files.sort()) {
@@ -31,38 +36,69 @@ function excluder(exclude) {
   return globs.length ? (rel) => matchAny(rel, globs, ANCHORED) : null;
 }
 
-function gitFingerprint(root, skip) {
-  const status = spawnSync(
-    'git',
-    ['status', '--porcelain=v1', '-uall', '-z', '--', '.', ':(exclude)engineering'],
-    { cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 32 * 1024 * 1024 },
-  );
-  if (status.status !== 0) return null;
-  const head = spawnSync('git', ['rev-parse', '--verify', '-q', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 5000 });
-  const hash = crypto.createHash('sha256');
-  hash.update(`head:${(head.stdout || '').trim()}\n`);
-  const files = [];
-  for (const entry of status.stdout.split('\0').filter(Boolean)) {
-    const rel = toPosix(entry.slice(3));
-    if (!rel || rel.endsWith('/') || isArtifact(rel)) continue;
-    if (skip && skip(rel)) continue;
-    hash.update(`${entry.slice(0, 2)} ${rel}\n`);
-    files.push(rel);
-  }
-  hashFiles(root, files, hash);
-  return `git:${hash.digest('hex')}`;
+const GIT_SCOPE = ['--', '.', ':(exclude)engineering'];
+
+function git(root, args, input) {
+  return spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 128 * 1024 * 1024, input });
 }
 
-const ARTIFACT_EXT = /\.(pyc|pyo|class|o|obj|tsbuildinfo|log)$/i;
+/**
+ * Content identity of every tracked and untracked, non-ignored file under the project root (except the root-level
+ * `engineering/` directory): Map of POSIX path -> git blob id of its current content, or null when git is not
+ * usable. Tracked files the working tree has not touched take the id from the index (no file is read); modified
+ * and untracked files are hashed with `git hash-object` in one batch. Because the id depends only on content, an
+ * identical tree gives the same entries before and after a commit (HEAD is deliberately not part of it).
+ */
+export function gitEntries(root) {
+  const staged = git(root, ['ls-files', '-s', '-z', ...GIT_SCOPE]);
+  if (staged.status !== 0) return null;
+  const entries = new Map();
+  const unmerged = [];
+  for (const rec of staged.stdout.split('\0').filter(Boolean)) {
+    const tab = rec.indexOf('\t');
+    const [mode, oid, stage] = rec.slice(0, tab).split(' ');
+    if (stage !== '0') { unmerged.push(toPosix(rec.slice(tab + 1))); continue; } // re-read from the working tree below
+    entries.set(toPosix(rec.slice(tab + 1)), `${mode === '160000' ? 'g' : 'b'}:${oid}`);
+  }
+  const changed = git(root, ['ls-files', '-m', '-o', '--exclude-standard', '-z', ...GIT_SCOPE]);
+  if (changed.status !== 0) return null;
+  const dirty = [];
+  for (const raw of new Set([...changed.stdout.split('\0').filter(Boolean), ...unmerged])) {
+    const rel = toPosix(raw);
+    let st = null;
+    try { st = fs.lstatSync(path.join(root, rel)); } catch { /* deleted */ }
+    if (!st) entries.delete(rel);
+    else if (st.isDirectory()) continue; // a submodule / nested repository keeps its recorded commit
+    else dirty.push(rel);
+  }
+  if (dirty.length) {
+    const hashed = git(root, ['hash-object', '--stdin-paths'], `${dirty.join('\n')}\n`);
+    const ids = hashed.status === 0 ? hashed.stdout.split('\n').filter(Boolean) : [];
+    if (ids.length !== dirty.length) return null;
+    dirty.forEach((rel, i) => entries.set(rel, `b:${ids[i]}`));
+  }
+  return entries;
+}
 
-/** Build/test by-products must not count as code changes. */
-function isArtifact(rel) {
-  return ARTIFACT_EXT.test(rel) || rel.split('/').some((seg) => EXCLUDE_DIRS.has(seg));
+function entriesHash(entries, keep, skip, tag) {
+  const hash = crypto.createHash('sha256');
+  hash.update(`${tag}\n`);
+  for (const rel of [...entries.keys()].sort()) {
+    if (keep && !keep(rel)) continue;
+    if (skip && skip(rel)) continue;
+    hash.update(`${rel}\0${entries.get(rel)}\n`);
+  }
+  return hash.digest('hex');
+}
+
+function gitFingerprint(root, skip) {
+  const entries = gitEntries(root);
+  return entries ? `git2:${entriesHash(entries, null, skip, 'full')}` : null;
 }
 
 function walkFingerprintFiles(root, skip) {
   const files = [];
-  const walk = (dir) => {
+  const walk = (dir, top) => {
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -71,49 +107,37 @@ function walkFingerprintFiles(root, skip) {
     }
     for (const e of entries) {
       if (e.isDirectory()) {
-        if (!EXCLUDE_DIRS.has(e.name) && !e.name.startsWith('.')) walk(path.join(dir, e.name));
+        if (ANY_DEPTH_EXCLUDE.has(e.name)) continue;
+        if (top && (TOP_LEVEL_EXCLUDE.has(e.name) || e.name.startsWith('.'))) continue;
+        walk(path.join(dir, e.name), false);
       } else if (e.isFile()) {
         const rel = toPosix(path.relative(root, path.join(dir, e.name)));
-        if (!isArtifact(rel) && !(skip && skip(rel))) files.push(rel);
+        if (!ARTIFACT_EXT.test(rel) && !(skip && skip(rel))) files.push(rel);
       }
     }
   };
-  walk(root);
+  walk(root, true);
   return files;
 }
 
 function walkFingerprint(root, skip) {
   const hash = crypto.createHash('sha256');
   hashFiles(root, walkFingerprintFiles(root, skip), hash);
-  return `fs:${hash.digest('hex')}`;
+  return `fs2:${hash.digest('hex')}`;
 }
 
 /**
- * Fingerprint of only the files matching `include` (anchored globs): every tracked and untracked (non-ignored) file
- * is hashed by content, without HEAD, so a commit or an edit elsewhere leaves it unchanged. Used for path-scoped
- * check freshness (a check's declared `paths`).
+ * Fingerprint of only the files matching `keep` (anchored globs), by content and without HEAD, so a commit or an
+ * edit elsewhere leaves it unchanged. Used for path-scoped check freshness (a check's declared `paths`).
  */
 function includeFingerprint(root, keep, skip) {
-  const ls = spawnSync(
-    'git',
-    ['ls-files', '-co', '--exclude-standard', '-z', '--', '.', ':(exclude)engineering'],
-    { cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 64 * 1024 * 1024 },
-  );
-  if (ls.status === 0) {
-    const files = [...new Set(ls.stdout.split('\0').filter(Boolean).map(toPosix))]
-      .filter((rel) => !rel.endsWith('/') && !isArtifact(rel) && keep(rel) && !(skip && skip(rel)))
-      // Deleted tracked files stay listed until staged; a missing file and an absent one must hash the same.
-      .filter((rel) => fs.existsSync(path.join(root, rel)));
-    const hash = crypto.createHash('sha256');
-    hash.update('include\n');
-    hashFiles(root, files, hash);
-    return `git-paths:${hash.digest('hex')}`;
-  }
+  const entries = gitEntries(root);
+  if (entries) return `git2-paths:${entriesHash(entries, keep, skip, 'include')}`;
   const hash = crypto.createHash('sha256');
   hash.update('include\n');
   const walked = walkFingerprintFiles(root, (rel) => !keep(rel) || (skip && skip(rel)));
   hashFiles(root, walked, hash);
-  return `fs-paths:${hash.digest('hex')}`;
+  return `fs2-paths:${hash.digest('hex')}`;
 }
 
 /**

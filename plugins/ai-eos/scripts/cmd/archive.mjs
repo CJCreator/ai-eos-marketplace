@@ -1,5 +1,6 @@
 // `aieos archive`: close out the current workflow and prepare the workspace for the next feature.
-import { archiveWorkflow } from '../lib/archive.mjs';
+import { archiveWorkflow, completeArchive } from '../lib/archive.mjs';
+import { evaluateGate } from '../lib/gate.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { loadState } from '../lib/state.mjs';
@@ -14,6 +15,15 @@ export async function run({ root, args, flags, out }) {
   }
   if (state.state !== 'COMPLETED' && !flags.force) {
     throw new RuleError(`The workflow is ${state.state}, not COMPLETED. Archiving an unfinished workflow is the developer's decision: re-run with --force --reason "<why>"`);
+  }
+  // COMPLETED is only a recorded state: re-run the gate, so a workflow whose code or evidence changed after
+  // COMPLETED (the Stop hook blocks once, then lets the session end) is not archived as finished. A re-run after an
+  // interrupted archive skips this: its workspace records are already gone, the finished copy exists.
+  if (state.state === 'COMPLETED' && !flags.force && !completeArchive(root, state.workflow_id)) {
+    const gate = evaluateGate(root);
+    if (!gate.ok) {
+      throw new RuleError(`The workflow is COMPLETED but the completion gate no longer passes: ${gate.unmet.slice(0, 5).join('; ')}${gate.unmet.length > 5 ? ` (+${gate.unmet.length - 5} more)` : ''}. Fix it and run \`aieos gate --complete\`, or archive anyway with --force --reason "<why>".`);
+    }
   }
   if (flags.force && (!flags.reason || flags.reason === true)) throw new UsageError('--force requires --reason <text>');
   const result = archiveWorkflow(root, { reason: flags.reason && flags.reason !== true ? String(flags.reason) : '' });

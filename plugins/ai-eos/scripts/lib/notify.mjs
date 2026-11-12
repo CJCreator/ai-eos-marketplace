@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.mjs';
 import { ensureDir, nowIso, readJson, withLock } from './io.mjs';
 import { workspace } from './paths.mjs';
+import { redact } from './secrets.mjs';
 
 export const NOTIFY_EVENTS = ['decision', 'blocked', 'completed', 'overdue', 'budget'];
 export const NOTIFY_DEFAULTS = Object.freeze({ channels: [], on: [...NOTIFY_EVENTS], max_per_hour: 30, code_ttl_minutes: 1440 });
@@ -131,12 +132,13 @@ export function buildPayload(root, { event, title, text, item = null, reply = nu
   return {
     source: 'ai-eos',
     event,
-    title: clip(title, 120),
-    text: clip(text),
+    // The payload leaves the machine (webhook, command): a token quoted in a failure summary must not go with it.
+    title: clip(redact(title), 120),
+    text: clip(redact(text)),
     project: path.basename(root),
     feature,
     worktree: feature ? root : null,
-    item,
+    item: item ? { ...item, summary: typeof item.summary === 'string' ? redact(item.summary) : item.summary } : item,
     reply_code: code,
     reply,
     at: nowIso(),
@@ -398,7 +400,7 @@ export async function deliver(job) {
 
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 if (process.argv[2] === '--deliver' && process.argv[1] && real(process.argv[1]) === real(SELF)) {
-  let job = null;
+  let job;
   try { job = JSON.parse(process.env.AIEOS_NOTIFY_JOB || 'null'); } catch { job = null; }
   delete process.env.AIEOS_NOTIFY_JOB;
   if (job) {

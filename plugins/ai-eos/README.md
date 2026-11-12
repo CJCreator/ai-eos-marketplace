@@ -5,7 +5,7 @@ requirements, repository analysis, planning, parallel implementation by speciali
 gates, recovery and release. **The model reasons; a deterministic engine decides** everything that must not be
 fabricated or bypassed: check verdicts, approvals, task verification, retry limits, completion.
 
-- **Version:** 1.10.1 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 18, git
+- **Version:** 2.0.0 · **Requires:** Claude Code ≥ 2.1.314, Node.js ≥ 20, git
 - **Works with:** any stack it can detect (JavaScript/TypeScript/Node, React, React Native, Python, Java, C#/.NET,
   Go, PHP, Flutter, embedded C/C++, Rust…). It never forces a stack.
 
@@ -72,7 +72,10 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Human approval gates** for the envelope, plans outside it and releases, recorded only from a developer-typed
   command and invalidated automatically if the approved artifact changes.
 - **Evidence-only verdicts:** PASS/FAIL come from real exit codes; logs are redacted and hashed; evidence is
-  write-protected; stale evidence (code changed afterwards) is rejected.
+  write-protected. A PASS counts only when `aieos check run` recorded it (origin, tree fingerprint and log hash are
+  validated at the gate); stale evidence (the content of the tree changed afterwards) is rejected. A mandatory check
+  category cannot be recorded `NOT APPLICABLE` by the model: only you waive it, with `/ai-eos:decide waive <category>
+  <reason>`.
 - **Safe parallelism:** non-overlapping file ownership per task, locks, agent-instance binding (`claim`), and a hook
   that blocks every edit outside the claimed task's files. Analysts, planners and reviewers are bound too: each
   claims an ID reserved for it (`aieos lock reserve`), and may write only the fragment or draft of that ID.
@@ -98,19 +101,36 @@ Details: [docs/architecture.md](docs/architecture.md).
   unchanged (`--if-stale`). `aieos report timing` shows where the time went.
 - **Impact-based checks:** a check that declares `paths` keeps its PASS while nothing under those paths changes, so a
   change re-runs only the checks it can affect (`aieos check affected`); a check with a `scoped_command` verifies a
-  task on its own test files (`check run <CHK> --files …`). The completion gate still needs full-command runs.
+  task on its own test files (`check run <CHK> --files …`). `task done`, `--if-stale` reuse and `check affected` use
+  that path freshness; the final completion gate and the release gate need every mandatory check to be fresh for the
+  whole tree, with full-command runs.
+- **Integration is a gate condition:** every file changed since the workflow began must appear in an agent report or a
+  hook or check record, or be accepted by you (`aieos integrate accept <file>… --reason <text>`); an ownership violation
+  or conflict also blocks completion. `aieos integrate check` shows what is unreported.
+- **Undo a failed task explicitly:** a snapshot is taken at every lock acquire, and `aieos task revert <TASK>
+  [--dry-run] [--undo]` restores that task's files when it FAILED, is BLOCKED or READY. It is never automatic, and it
+  never touches `engineering/`, files outside the task's ownership, another running task's files or git-ignored files.
 - **Several features at once:** `aieos worktree new <name>` opens a git worktree on branch `ai-eos/<name>` with its
   own workflow (`/ai-eos:go --worktree <name> <request>`); run `/ai-eos:go` in a session there. `aieos worktree list` shows every feature's state and
   progress; `worktree remove` after the merge. See [docs/developer-guide.md](docs/developer-guide.md#worktrees-17).
-- **No prompt fatigue:** with `auto_allow` (default) the guards approve every in-plan call themselves; you are asked only
-  for deletions the plan does not list (`files_deleted`), changes outside the approved plan, unplanned P2 changes,
-  scripts modified during the run, and write targets the guard cannot resolve. Built for Claude Code's **auto mode**:
-  see [docs/security.md](docs/security.md#auto-mode).
+- **Fewer prompts, on a short list:** with `auto_allow` at its default (`"listed"`) the guards pre-decide only the
+  engine's own commands, registered checks, read-only git and listing commands, and in-plan edits; every other call gets
+  no opinion from them and Claude Code's own permissions decide (`"all"` restores the 1.x behaviour of approving every
+  call without a concern). The guards always ask for deletions the plan does not list (`files_deleted`), changes outside
+  the approved plan, unplanned P2 changes, scripts modified during the run, package runners with unknown packages,
+  container runs that reach outside the project, tree-wide formatters while task locks are held, git history edits and
+  write targets the guard cannot resolve. Built for Claude Code's **auto mode**: see
+  [docs/security.md](docs/security.md#auto-mode).
 - **One feature after another:** `aieos archive` closes a finished workflow (records kept under `engineering/archive/`,
   verified requirements become `implemented`) and `/ai-eos:go <next request>` starts the next one from a clean
   workspace.
 - **Guardrails:** secrets never read or printed; catastrophic commands denied; P2 changes (dependencies, migrations,
-  auth, CI) require confirmation; deployments denied until release approval. Guards fail closed.
+  auth, CI) require confirmation; deployments denied until release approval. MCP tools are covered too: a call that
+  references `engineering/.ai-eos` or a secret path is denied, and a tool whose name looks mutating asks first (parked
+  under autopilot; `guards.mcp_allow_tools` silences the ask). Guards fail closed.
+- **Safer storage:** state writes keep `state.json.bak`; `aieos doctor [--repair]` diagnoses a workspace that will not
+  load; `aieos migrate` upgrades older file formats with a backup. Locks record pid, host and token, so a live holder
+  is never evicted by age alone.
 - **Report contract:** every agent ends with a schema-validated JSON report. Invalid reports are sent back automatically.
 - **Unattended runs (1.9):** decisions, blocks, completion and the budget reach you outside the terminal (`notify`:
   a shell command, a webhook or the desktop), each with a one-time reply code you type from any session
@@ -125,8 +145,8 @@ Details: [docs/architecture.md](docs/architecture.md).
 
 | Requirement | Why |
 |---|---|
-| Claude Code **2.1.314+** | Uses `UserPromptExpansion`, `SubagentStop` agent fields and `onFailure` hook options |
-| Node.js **18+** on `PATH` | Hooks and the `aieos` engine. Without Node the guards fail closed and block tool calls |
+| Claude Code **2.1.314+** | Uses `UserPromptExpansion`, `SubagentStop` agent fields and `onFailure` hook options. SessionStart warns when the session runs an older version |
+| Node.js **20+** on `PATH` | Hooks and the `aieos` engine. Without Node the guards fail closed and block tool calls |
 | git | Diffs, fingerprints (stale-evidence detection), marketplace installation |
 | Git Bash (Windows) | Claude Code runs hook commands with Git Bash on Windows |
 | Optional: macOS/Linux/WSL2 sandbox | OS-level sandboxing (not available on native Windows) |
@@ -148,15 +168,34 @@ Team auto-setup, upgrades, pinning and rollback: [docs/installation.md](docs/ins
 
 | Command | Arguments (all optional) | Purpose |
 |---|---|---|
-| `/ai-eos:setup` | `--refresh`, `--checks-only` | Learn the repository once: survey, architecture, checks and baselines, the proposed autopilot envelope. Re-run after big changes |
-| `/ai-eos:go` | request text or spec path, `--worktree <name>`, `--no-review`, `--max-parallel N` | One feature end to end: analyse, plan, submit (auto-approved inside the envelope), run, review, verify, commit. Bare: resumes |
-| `/ai-eos:decide` | `D-NNN <option>` · `approve autopilot\|plan\|release` · `accept F-NNN <reason>` · `reopen REC-NNN <reason>` · `unblock <STATE> <reason>` | Every human decision; recorded by a hook from your typed text |
+| `/ai-eos:setup` | `--refresh`, `--checks-only`, `--approve-envelope` | Learn the repository once: survey, architecture, checks and baselines, the proposed autopilot envelope. Re-run after big changes |
+| `/ai-eos:go` | request text or spec path, `--worktree <name>`, `--stop-after analyze\|plan`, `--no-review`, `--no-recover`, `--mandatory`, `--max-parallel N` | One feature end to end: analyse, plan, submit (auto-approved inside the envelope), run, review, verify, commit. Bare: resumes |
+| `/ai-eos:decide` | `D-NNN <option>` · `recommended [permission] [question] [recovery]` · `approve autopilot\|plan\|release` · `accept F-NNN <reason>` · `reopen REC-NNN <reason>` · `unblock <STATE> <reason>` · `waive <category> <reason>` | Every human decision; recorded by a hook from your typed text |
 | `/ai-eos:status` | `--timing`, `--trace` | Read-only status: state, inbox, autopilot, tasks, locks, checks, recovery, findings |
 | `/ai-eos:release` | version · `deploy` · `verify-deploy` | Stage 8: release preparation and gated deployment |
 
 All five are developer-initiated (`disable-model-invocation`), so Claude cannot start a run, a release or a decision
 on its own. The stage procedures `analyze`, `plan`, `run`, `review`, `verify` and `ship` are internal since 1.8:
 `/ai-eos:go` loads them. `/ai-eos-live open|close|toggle` is the live view pane's own command (display only).
+
+The engine has maintenance commands of its own, run from a terminal (the path is printed in each session's AI-EOS
+context): `aieos --version`, `aieos doctor [--repair] [--json]` (works without a valid workspace; `--repair` restores
+`state.json` from `state.json.bak` and removes stale lock and temporary files) and `aieos migrate [--dry-run] [--json]`
+(upgrades older workspace files, backups in `engineering/.ai-eos/migrations/<stamp>/`). `aieos --help` lists every
+command; an unknown flag exits with code 2.
+
+### Upgrading from 1.x to 2.0
+
+Short version; the full list is in the [changelog](CHANGELOG.md#200---2026-11-12).
+
+1. Run `aieos migrate --dry-run`, then `aieos migrate`, in each workspace. Migrating `tasks.json` changes the plan
+   hash, so a plan that was approved must be approved again.
+2. Re-run the checks once. The tree fingerprint is content-based now (`git2:` / `fs2:`), so all 1.x evidence is stale.
+3. `auto_allow` now defaults to `"listed"`: set `"auto_allow": "all"` in `engineering/ai-eos.config.json` for the 1.x
+   behaviour.
+4. A mandatory category can no longer be recorded `NOT APPLICABLE`; waive it with `/ai-eos:decide waive <category>
+   <reason>`.
+5. Node.js 20 or newer is required.
 
 ### Migrating from 1.7
 
@@ -232,6 +271,7 @@ may never decide: [docs/governance.md](docs/governance.md#autopilot).
 
 | Key | Default | Meaning |
 |---|---|---|
+| `schema_version` | `1` | Format version of the config file; `aieos migrate` upgrades older files, and a newer one is refused with a clear error |
 | `autopilot` | absent | The envelope `/ai-eos:setup` proposes (`aieos autopilot propose`): `enabled`, `allowed_paths`, `forbidden_paths`, `p2` (`allow`, `ecosystems`, `dependency_allowlist`), `max_tasks`, `max_estimate_minutes`, `recovery`, `commit`, `questions.ask`, `summary`. Active only after `/ai-eos:decide approve autopilot`; any edit voids the approval. See the [developer guide](docs/developer-guide.md#autopilot-18) |
 | `require_plan_approval` | `true` | Plans need an approval before implementation: automatic inside an approved envelope, otherwise `/ai-eos:decide approve plan` |
 | `max_recovery_attempts` | `3` | Correction attempts per failure (maximum 3) |
@@ -244,22 +284,24 @@ may never decide: [docs/governance.md](docs/governance.md#autopilot).
 | `time_budget_minutes` | `480` | `plan check` warns when the estimate exceeds it and names the critical-path tasks to split (`null` means the default; set a large number to relax it) |
 | `packet_delivery` | `pointer` | `pointer`: `tasks dispatch` hands each agent a short prompt (claim, then `aieos task packet`) instead of re-emitting the whole packet; `inline` keeps the full packet as the prompt |
 | `review.min_pending` | `8` | An incremental review is due once this many verified tasks are pending review, or when slots would otherwise sit idle |
-| `verify_budget_minutes` | `20` | Window for the whole final review and verification (reviews, checks, corrections, re-verification, delta review, gate), split 35 % review / 30 % fix / 65-100 % verify. After it, no new review or correction starts, and a run with a blocker still open parks for you; the gate never passes with an open blocker. `0` = no deadline. `aieos review clock` shows it |
+| `verify_budget_minutes` | `20` | Window for the whole final review and verification (reviews, checks, corrections, re-verification, delta review, gate), split 35 % review / 30 % fix / 35 % verify. After it, no new review or correction starts, and a run with a blocker still open parks for you; the gate never passes with an open blocker. `0` = no deadline. `aieos review clock` shows it |
 | `overdue_factor` | `2` | A task running longer than this × its estimate is flagged `OVERDUE` |
 | `commit_on_ship` | `false` | Without an approved envelope, `/ai-eos:go` commits the result after a passing gate (with one, `autopilot.commit` decides) |
 | `guards.concerns` | `ask` | `classifier`: in auto mode, deletions, unplanned P2 and off-plan edits go to Claude Code's classifier instead of you |
 | `models` | see [agent guide](docs/agent-guide.md#model-routing) | Model per agent and per task complexity; `"enabled": false` uses your session model everywhere |
-| `auto_allow` | `true` | Guards approve in-plan calls without a prompt; deletions, off-plan changes and modified scripts still ask |
+| `auto_allow` | `"listed"` | What the hooks allow themselves. `"listed"` (also `true`): engine commands, registered checks, read-only git and listing commands, in-plan edits; all else gets no opinion and your Claude Code permissions apply. `"all"`: the 1.x behaviour (every call without a concern). `"off"` (or `false`): engine commands only. Guard asks (deletions, off-plan changes, modified scripts, …) apply in every workspace whatever the value. An invalid config file makes shell, write and MCP calls ask with the error |
 | `syntax_checks` | `true` | Fast JSON/JavaScript/Python syntax check after every edit |
 | `regulated` | `false` | Adds privacy/audit review (e.g. healthcare). Never implies compliance |
-| `mandatory_categories` | build, lint, typecheck, unit | Each needs a fresh PASS or a justified NOT APPLICABLE |
+| `mandatory_categories` | build, lint, typecheck, unit | Each needs a fresh PASS recorded by `aieos check run`, or a waiver you type (`/ai-eos:decide waive <category> <reason>`); the model cannot record `NOT APPLICABLE` for them |
 | `checks` | `[]` | Project-wide checks (`aieos check add …`); each may declare `paths` (globs it covers) and `scoped_command` (`{files}` placeholder) |
 | `impact.enabled` | `true` | A check with `paths` reuses a PASS while nothing under its paths changed; `false` makes every reuse strict (whole tree) |
-| `guards.*` | — | Extra protected/secret/sensitive paths and commands, exemptions, protected branches |
-| `format` | disabled | Per-glob formatter run on edited files |
+| `guards.*` | — | `extra_protected_paths`, `extra_secret_paths`, `extra_sensitive_paths`, `exempt_paths`, `extra_blocked_commands`, `extra_sensitive_commands`, `extra_deploy_commands`, `allow_commands`, `protected_branches`, `mcp_allow_tools` (globs of MCP tool names that no longer ask; reading engine records stays denied) and `concerns` |
+| `integration` | `{generated_globs: [], orchestrator_edits: "note"}` | The integration gate: `generated_globs` are generated files that need no task owner; `orchestrator_edits` is `note` (list files only the orchestrator edited) or `fail` (leave the gate unmet) |
+| `format` | disabled | Per-glob formatter run on edited files: `enabled`, `commands` (glob to command, `{file}` placeholder), `timeout_s` |
 | `deploy` | — | Deploy commands and post-deploy checks |
-| `live` | enabled | Live view: `auto_open`, `motion` (`full`/`reduced`/`off`), `cards` (`all`/`milestones`/`off`), `notify`, `tick_ms`, `budget_usd` (enforced under autopilot since 1.9: dispatch stops at the cap) |
-| `notify` | absent | 1.9: `channels` (`command` with the payload on stdin, `webhook` with `url_env`, `desktop`) and `on` (`decision`, `blocked`, `completed`, `overdue`, `budget`). Never blocks the run |
+| `live` | enabled | Live view: `auto_open`, `motion` (`full`/`reduced`/`off`), `cards` (`all`/`milestones`/`off`), `notify`, `tick_ms`, `budget_usd` (the 1.8 location of the cap; see the top-level `budget_usd`) |
+| `budget_usd` | absent | Spending cap in USD for one workflow (enforced under autopilot: dispatch stops at the cap and a `raise`/`stop` decision parks). `live.budget_usd` is the 1.8 location, still read as a fallback |
+| `notify` | absent | 1.9: `channels` (`command` with the payload on stdin, `webhook` with `url_env`, `desktop`), `on` (`decision`, `blocked`, `completed`, `overdue`, `budget`), `max_per_hour` and `code_ttl_minutes` (how long a reply code stays valid). Never blocks the run |
 
 Permissions and sandbox settings cannot be shipped by a plugin. Run `node <plugin>/scripts/aieos.mjs config install-settings`
 to merge [templates/claude-settings.project.json](templates/claude-settings.project.json) (allow list for read-only,
@@ -295,7 +337,15 @@ node <plugin>/scripts/aieos.mjs gate --for release
 
 - **Hooks are guardrails, not a security boundary.** Command analysis can be evaded by deliberate obfuscation, and
   native Windows has no OS sandbox. Use the permissions template and, on macOS/Linux/WSL2, the sandbox.
-- Approval records are protected by hooks, not cryptographically signed (signing is not scheduled yet).
+- Evidence and approval records are validated (origin, tree fingerprint, log hash, hash-bound approvals) and protected
+  by hooks, but they are not cryptographically signed. The threat model is an error-prone model, not an adversarial
+  process with write access to your files; signing is not planned.
+- A script file run by an allowed command (`node tools/x.js`, `bash setup.sh`) can still write anywhere the script
+  chooses. The guard asks for scripts modified during the run, but it cannot read what a script does.
+- MCP tools are classified by the verbs in their name and in a `method`, `action`, `operation`, `command` or `verb`
+  argument. A dispatcher-style tool whose operation hides elsewhere in its arguments is not classified, so it does not
+  ask. Reading `engineering/.ai-eos` or a secret path through an MCP tool is denied, and `guards.mcp_allow_tools` only
+  silences the ask for tools that look mutating.
 - Live agent behavior is non-deterministic. The engine's guarantees are deterministic; agent output quality varies.
 - Self-tests pass on Windows, Linux and macOS (CI). Live agent sessions were exercised on Windows only.
 - Syntax checks after edits cover JSON, JavaScript and Python. TypeScript/JSX are checked by your configured checks.
@@ -306,13 +356,19 @@ Full list: [docs/security.md](docs/security.md#known-limitations).
 
 | Symptom | Fix |
 |---|---|
-| Every tool call blocked with "AI-EOS … hook error" or `node: command not found` | Install Node.js 18+ and restart Claude Code (guards fail closed) |
+| Every tool call blocked with "AI-EOS … hook error" or `node: command not found` | Install Node.js 20+ and restart Claude Code (guards fail closed) |
+| A command says a workspace file is invalid, or from a newer or older `schema_version` | `aieos doctor` names the problem; `aieos doctor --repair` restores `state.json` from `state.json.bak`; `aieos migrate --dry-run` then `aieos migrate` upgrades older files |
+| `Unknown flag --x` (exit 2) | Since 2.0 the CLI rejects flags it does not know (suggesting a close one when there is one), and a value flag followed by another flag is a usage error. `aieos --help` lists the flags; put `--` before a command that has flags of its own (for example `guard explain -- <command>`) |
 | "plan is not approved" | Review `engineering/plan.md`, then type `/ai-eos:decide approve plan` (or the parked plan's `/ai-eos:decide D-NNN <option>`) yourself |
 | Plan parked outside the envelope | `aieos inbox` lists the reasons (too many tasks, a forbidden path, a P2 kind): approve it with `/ai-eos:decide D-NNN <option>`, or widen the envelope and approve it again |
 | "parked as D-NNN" | A call outside the envelope waits in the inbox; other tasks keep running. `/ai-eos:decide D-NNN <option>`, then `/ai-eos:go` |
 | Status line shows `autopilot ✗` | The `autopilot` block changed after its approval (or was never approved): review it, then `/ai-eos:decide approve autopilot` |
 | "outside … file ownership" | The plan's ownership is wrong for the change. Re-plan rather than editing around it |
-| Gate says evidence is "stale" | Code changed after the check ran. Re-run the check |
+| Gate says evidence is "stale" | The content of the tree changed after the check ran (a commit with identical content does not count). Re-run the check. After upgrading from 1.x every old record is stale once |
+| Gate refuses a PASS: "not recorded by `aieos check run`" or a log hash mismatch | Only `aieos check run` records a PASS, and its log must be unchanged. Re-run the check |
+| `check record … NOT APPLICABLE` refused | The category is in `mandatory_categories`. Only you waive it: `/ai-eos:decide waive <category> <reason>` |
+| Gate lists files "not reported" (integration) | A file changed that no agent report or hook record names: `aieos integrate check`; correct the plan or accept the file with `aieos integrate accept <file> --reason <text>` |
+| A failed task left half-done files | `aieos task revert <TASK> --dry-run` shows what would be restored, `aieos task revert <TASK>` does it, `--undo` brings the partial work back |
 | A check was reused although your change should have re-run it | Its `paths` miss a file its tests depend on: widen them, then re-run it (`aieos check affected --files <file>` confirms) |
 | "run `aieos claim <ID>` first" | An analyst or planner wrote before claiming its reserved ID: the orchestrator reserves the ID (`aieos lock reserve`) and re-dispatches with the claim first |
 | `aieos worktree remove` refused | That feature's workflow is not finished and archived, and its branch is not merged: finish or merge it (`--force` overrides) |
@@ -333,7 +389,7 @@ More: [docs/troubleshooting.md](docs/troubleshooting.md).
 2. Keep zero runtime dependencies; scripts are Node ESM using the standard library.
 3. Run `npm test` (unit, hooks, structure, integration, install) and `npm run validate` from the repository root.
    Live scenarios: `npm run test:e2e` (spends model tokens; budget-capped).
-4. Update `CHANGELOG.md`, bump `version` in `plugin.json` **and** `.claude-plugin/marketplace.json`.
+4. Run `npm run lint` and `npm run typecheck` as well (dev dependencies live at the repository root only; the plugin stays dependency-free). Update `CHANGELOG.md`, bump `version` in `plugin.json` **and** `.claude-plugin/marketplace.json`.
 5. Follow [docs/release-management.md](docs/release-management.md) to publish.
 
 ## Documentation

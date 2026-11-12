@@ -6,7 +6,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "scripts": {
     "test": "node tests/run-all.mjs",
@@ -15,7 +15,16 @@
     "test:structure": "node tests/run-all.mjs structure",
     "test:integration": "node tests/run-all.mjs integration",
     "test:install": "node tests/run-all.mjs install",
+    "test:live": "claude plugin test plugins/ai-eos",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:e2e": "node tests/e2e/run-scenarios.mjs",
     "validate": "claude plugin validate ./plugins/ai-eos --strict && claude plugin validate . --strict"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.14.0",
+    "globals": "^17.14.0",
+    "typescript": "^5.9.3"
   }
 }

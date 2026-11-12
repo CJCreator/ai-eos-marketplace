@@ -15,7 +15,7 @@
     ],
     "UserPromptExpansion": [
       {
-        "matcher": "^ai-eos:(decide|setup|plan|release|verify|review)$",
+        "matcher": "^ai-eos:(decide|go|setup|plan|release|verify|review)$",
         "hooks": [
           {
             "type": "command",
@@ -54,6 +54,17 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-read.mjs\"",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-mcp.mjs\"",
             "timeout": 10,
             "onFailure": "block"
           }

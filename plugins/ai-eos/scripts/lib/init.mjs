@@ -1,6 +1,7 @@
 // `aieos init`: create the engineering workspace without ever overwriting existing files.
 import fs from 'node:fs';
 import path from 'node:path';
+import { addMissingIgnoreEntries, HEADER, IGNORED } from './gitignore.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, exists } from './io.mjs';
 import { pluginRoot, workspace } from './paths.mjs';
 import { newState } from './state.mjs';
@@ -63,18 +64,11 @@ export function initWorkspace(root) {
 
   // Runtime churn stays out of git; evidence JSON and agent reports are committed for traceability.
   const ignore = `${ws.dot}/.gitignore`;
-  const IGNORED = ['checkpoints/', '*.lock', '*.tmp', 'locks.json', 'touched.json', 'prompts.jsonl', 'evidence/logs/', 'events.jsonl', 'events.1.jsonl', 'events.*.jsonl', 'verify-clock.json', 'usage.json', 'worktree.json', 'worktrees.json', 'session.json', 'notify.jsonl', 'notify.1.jsonl', 'prompts-paired.json', 'speculative.json', 'speculative/'];
   if (!exists(ignore)) {
-    atomicWrite(ignore, `# Local-only AI-EOS files (evidence/*.json and reports/ stay committed)\n${IGNORED.join('\n')}\n`);
+    atomicWrite(ignore, `${HEADER}\n${IGNORED.join('\n')}\n`);
     track(ignore, true);
   } else {
-    const current = fs.readFileSync(ignore, 'utf8');
-    const have = new Set(current.split(/\r?\n/).map((l) => l.trim()));
-    const missing = IGNORED.filter((l) => !have.has(l));
-    if (missing.length) {
-      atomicWrite(ignore, `${current.replace(/\s*$/, '')}\n${missing.join('\n')}\n`);
-      track(ignore, true);
-    } else track(ignore, false);
+    track(ignore, addMissingIgnoreEntries(ignore).length > 0);
   }
 
   return { root: ws.root, created, kept };

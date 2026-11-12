@@ -118,7 +118,7 @@ export function reserveMany(root, ids, agentType, admit) {
         data.reservations.push(r);
         admitted.push(r);
       } else {
-        const { ok, ...rest } = verdict || {};
+        const { ok: _ok, ...rest } = verdict || {};
         queued.push({ id, ...rest });
       }
     }

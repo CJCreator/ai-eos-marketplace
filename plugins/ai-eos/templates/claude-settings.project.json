@@ -4,7 +4,7 @@
       "source": {
         "source": "github",
         "repo": "CJCreator/ai-eos-marketplace",
-        "ref": "v1.10.1"
+        "ref": "v2.0.0"
       }
     }
   },
@@ -73,7 +73,6 @@
       "Bash(head *)",
       "Bash(tail *)",
       "Bash(wc *)",
-      "Bash(find *)",
       "Bash(tree*)",
       "Bash(which *)",
       "Bash(echo *)",
@@ -154,7 +153,6 @@
       "PowerShell(ls*)",
       "PowerShell(pwd)",
       "PowerShell(cat *)",
-      "PowerShell(find *)",
       "PowerShell(echo *)",
       "PowerShell(npm test*)",
       "PowerShell(npm run *)",

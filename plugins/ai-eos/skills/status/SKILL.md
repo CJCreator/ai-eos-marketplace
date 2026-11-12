@@ -3,6 +3,8 @@ name: status
 description: AI-EOS status at any time. Shows the workflow state, the decisions waiting in the inbox, the autopilot policy and envelope, plan approval, ETA, task states and locks (including stale and overdue ones), ready tasks, latest check verdicts, open recovery items and findings, release status and where the time went. Touches no source file, lock or approval.
 argument-hint: "[--timing] [--trace]"
 disable-model-invocation: true
+model: haiku
+allowed-tools: Bash, Read
 ---
 
 # /ai-eos:status

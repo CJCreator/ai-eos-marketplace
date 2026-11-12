@@ -14,13 +14,16 @@ Prefer the project's own scripts. Commands run from the project root in a POSIX 
 | security | `aieos scan secrets --fail-on-findings` (all stacks) | | | | | | | |
 | dependency | `npm audit --omit=dev --audit-level=high` | `pip-audit` | `mvn dependency-check:check` | `dotnet list package --vulnerable` | `govulncheck ./...` | `composer audit` | `dart pub outdated` (info) | — |
 
-## NOT APPLICABLE guidance
+## Waiver guidance (mandatory categories)
 
-| Situation | Record as |
+The model cannot record `NOT APPLICABLE` for a mandatory category; the developer types `/ai-eos:decide waive <category> <reason>`.
+Suggest these reasons when you park the question:
+
+| Situation | Suggested waiver |
 |---|---|
 | Plain JavaScript with no type checker | typecheck NOT APPLICABLE: "plain JavaScript; no TS/JSDoc checking configured" |
 | Compiled language where the compiler is the type checker | typecheck NOT APPLICABLE: "covered by the build (compiler type checks)" |
-| Interpreted service with no build step | build: prefer a syntax check (`compileall`) over N/A |
+| Interpreted service with no build step | build: prefer registering a syntax check (`compileall`) over a waiver |
 | Accessibility for a backend-only change | accessibility NOT APPLICABLE: "no UI changes in scope" |
 
 Dependency audits need network access; if unavailable, record `BLOCKED` with the reason, never PASS.

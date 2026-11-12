@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
-import { isWidening, maybeApproveByIntent, recordApprovalIntent, validIntent } from '../../plugins/ai-eos/scripts/lib/autopilot.mjs';
+import { approveAutopilot, approveShownEnvelope, isWidening, maybeApproveByIntent, recordApprovalIntent, validIntent } from '../../plugins/ai-eos/scripts/lib/autopilot.mjs';
 import { aieos, cleanup, decisionOf, hook, readJson, tempProject, write } from '../helpers/env.mjs';
 
 const dirs = [];
@@ -65,41 +65,113 @@ describe('intent recording (the hook)', () => {
   });
 });
 
-describe('first setup', () => {
-  test('auto-approves the derived envelope; status is valid and the record is a typed one with a snapshot', () => {
+const typedGo = (dir, args = 'add a feature', extra = {}) => hook('prompt-expansion', { cwd: dir, hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command', command_name: 'ai-eos:go', command_args: args, session_id: 'sess-9', ...extra });
+const typedDecide = (dir, args, extra = {}) => hook('prompt-expansion', { cwd: dir, hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command', command_name: 'ai-eos:decide', command_args: args, session_id: 'sess-9', ...extra });
+/** setup --approve-envelope, then propose (prints the envelope, stores its hash). */
+function proposed(dir) {
+  typedSetup(dir, '--approve-envelope');
+  return propose(dir);
+}
+
+describe('first setup (two phases)', () => {
+  test('propose prints the envelope and records NO approval; the next typed /ai-eos:go approves exactly that envelope', () => {
     const dir = project();
     typedSetup(dir, '--approve-envelope');
-    const r = propose(dir);
+    const text = aieos(dir, ['autopilot', 'propose']);
+    assert.equal(text.code, 0, text.stderr);
+    assert.match(text.stdout, /Envelope to be approved/);
+    assert.match(text.stdout, /Nothing is approved yet/);
+    assert.equal(approvals(dir).approvals.length, 0, 'nothing approved in the call that wrote the envelope');
+    assert.equal(aieos(dir, ['autopilot', 'status', '--json']).json.valid, false);
+    const i = intentOf(dir);
+    assert.equal(i.consumed_at, null);
+    assert.match(i.pending.hash, /^[0-9a-f]{64}$/);
+    const r = typedGo(dir);
     assert.equal(r.code, 0, r.stderr);
-    assert.equal(r.json.approved_by_intent, true);
-    assert.equal(r.json.approval.source, 'UserPromptExpansion');
-    assert.equal(r.json.approval.session_id, 'sess-9');
-    assert.equal(r.json.next, null);
-    assert.equal(r.json.status.valid, true);
-    const status = aieos(dir, ['autopilot', 'status', '--json']).json;
-    assert.equal(status.valid, true);
+    assert.match(r.json.systemMessage, /autopilot envelope approved: APR-001/);
     const rec = approvals(dir).approvals.at(-1);
     assert.equal(rec.type, 'autopilot');
     assert.equal(rec.source, 'UserPromptExpansion');
+    assert.equal(rec.session_id, 'sess-9');
     assert.ok(rec.snapshot && Array.isArray(rec.snapshot.allowed_paths));
+    assert.equal(aieos(dir, ['autopilot', 'status', '--json']).json.valid, true);
     assert.ok(intentOf(dir).consumed_at, 'the intent is consumed');
   });
 
-  test('the text output says it was approved by the typed flag', () => {
+  test('the json result says the approval is awaiting a typed confirmation', () => {
     const dir = project();
-    typedSetup(dir, '--approve-envelope');
-    const r = aieos(dir, ['autopilot', 'propose']);
-    assert.match(r.stdout, /Approved by your typed --approve-envelope: APR-001/);
-    assert.doesNotMatch(r.stdout, /To approve it, type/);
+    const r = proposed(dir);
+    assert.equal(r.json.approved_by_intent, false);
+    assert.equal(r.json.awaiting_typed_confirmation, true);
+    assert.match(r.json.next, /\/ai-eos:go/);
+    assert.equal(r.json.status.valid, false);
   });
 
-  test('one typed flag covers exactly one propose', () => {
+  test('one typed /ai-eos:go covers exactly one envelope', () => {
+    const dir = project();
+    proposed(dir);
+    assert.match(typedGo(dir).json.systemMessage, /autopilot envelope approved/);
+    assert.equal(approvals(dir).approvals.length, 1);
+    assert.equal(typedGo(dir).stdout.trim(), '', 'nothing pending any more');
+    assert.equal(approvals(dir).approvals.length, 1);
+  });
+
+  test('other typed /ai-eos:decide verbs (waive, answering an item, recommended, accept) never approve a pending envelope', () => {
+    const dir = project();
+    proposed(dir);
+    for (const args of ['waive security no network surface here', 'D-001 allow', 'recommended', 'accept F-001 known risk here', 'reopen REC-001 try again please', 'unblock PLANNING not blocked yet']) {
+      const r = typedDecide(dir, args);
+      assert.doesNotMatch(r.stdout, /envelope approved/, args);
+    }
+    assert.equal(approvals(dir).approvals.length, 0);
+    const i = intentOf(dir);
+    assert.equal(i.consumed_at, null, 'the intent is still pending');
+    assert.ok(i.pending.hash);
+    assert.match(typedGo(dir).json.systemMessage, /autopilot envelope approved/);
+  });
+
+  test('the envelope edited after it was shown is refused (hash mismatch) and the intent is consumed', () => {
+    const dir = project();
+    proposed(dir);
+    const cfg = readJson(dir, 'engineering/ai-eos.config.json');
+    cfg.autopilot.max_tasks = cfg.autopilot.max_tasks + 5;
+    write(dir, 'engineering/ai-eos.config.json', cfg);
+    const r = typedGo(dir);
+    assert.match(r.json.systemMessage, /NOT approved \(the envelope changed after it was shown/);
+    assert.equal(approvals(dir).approvals.length, 0);
+    assert.ok(intentOf(dir).consumed_at);
+    assert.equal(typedGo(dir).stdout.trim(), '');
+  });
+
+  test('a confirmation from another session is refused', () => {
+    const dir = project();
+    proposed(dir);
+    const r = typedGo(dir, 'x', { session_id: 'other-session' });
+    assert.match(r.json.systemMessage, /different session/);
+    assert.equal(approvals(dir).approvals.length, 0);
+    assert.ok(intentOf(dir).consumed_at);
+  });
+
+  test('an expired intent is ignored: nothing approved, no message', () => {
+    const dir = project();
+    proposed(dir);
+    write(dir, INTENT, { ...intentOf(dir), expires_at: new Date(Date.now() - 1000).toISOString() });
+    assert.equal(typedGo(dir).stdout.trim(), '');
+    assert.equal(approvals(dir).approvals.length, 0);
+  });
+
+  test('without --approve-envelope a typed /ai-eos:go approves nothing', () => {
+    const dir = project();
+    assert.equal(propose(dir).json.approved_by_intent, undefined);
+    assert.equal(typedGo(dir).stdout.trim(), '');
+    assert.equal(approvals(dir).approvals.length, 0);
+  });
+
+  test('approveShownEnvelope without a pending hash does nothing (the intent stays valid)', () => {
     const dir = project();
     typedSetup(dir, '--approve-envelope');
-    assert.equal(propose(dir).json.approved_by_intent, true);
-    const again = propose(dir);
-    assert.equal(again.json.approved_by_intent, undefined);
-    assert.equal(validIntent(dir), null);
+    assert.deepEqual(approveShownEnvelope(dir, 'sess-9'), { status: 'none' });
+    assert.ok(validIntent(dir));
   });
 
   test('refused when the dependency allowlist is not empty (and the intent is consumed)', () => {
@@ -126,7 +198,7 @@ describe('first setup', () => {
     assert.equal(r.json.status.valid, false);
   });
 
-  test('expired and consumed intents are ignored', () => {
+  test('expired and consumed intents are ignored by propose', () => {
     const dir = project();
     typedSetup(dir, '--approve-envelope');
     const i = intentOf(dir);
@@ -138,14 +210,20 @@ describe('first setup', () => {
     assert.equal(approvals(dir).approvals.length, 0);
     assert.equal(maybeApproveByIntent(dir, { block: {} }), null);
   });
+
+  test('the dormant human-cli approval source is gone', () => {
+    const dir = project();
+    assert.equal(approveAutopilot(dir, { source: 'human-cli' }).ok, false);
+    assert.equal(approvals(dir).approvals.length, 0);
+  });
 });
 
 describe('re-run after an approval', () => {
-  /** Approve once, then rewrite the approved snapshot so the next derive is narrower or wider than it. */
+  /** Approve once (two phases), then rewrite the approved snapshot so the next derive is narrower or wider than it. */
   function approvedThen(mutate) {
     const dir = project();
-    typedSetup(dir, '--approve-envelope');
-    assert.equal(propose(dir).json.approved_by_intent, true);
+    proposed(dir);
+    assert.match(typedGo(dir).json.systemMessage, /approved/);
     const file = path.join(dir, 'engineering/.ai-eos/approvals.json');
     const data = readJson(dir, 'engineering/.ai-eos/approvals.json');
     mutate(data.approvals.at(-1).snapshot);
@@ -158,19 +236,19 @@ describe('re-run after an approval', () => {
     return dir;
   }
 
-  test('a narrowing (or equal) result is approved again', () => {
+  test('a narrowing (or equal) result waits for the typed confirmation, then is approved again', () => {
     const dir = approvedThen((snap) => { snap.max_tasks = 99; snap.max_estimate_minutes = 9999; snap.allowed_paths.push('extra/**'); });
-    typedSetup(dir, '--approve-envelope');
-    const r = propose(dir);
-    assert.equal(r.json.approved_by_intent, true, JSON.stringify([r.json.intent_refused, r.json.written, r.stderr]));
+    const r = proposed(dir);
+    assert.equal(r.json.awaiting_typed_confirmation, true, JSON.stringify([r.json.intent_refused, r.json.written, r.stderr]));
+    assert.equal(approvals(dir).approvals.length, 1, 'not approved by propose');
+    assert.match(typedGo(dir).json.systemMessage, /approved/);
     assert.equal(aieos(dir, ['autopilot', 'status', '--json']).json.valid, true);
     assert.equal(approvals(dir).approvals.length, 2);
   });
 
-  test('a widening result is refused and needs the typed approval', () => {
+  test('a widening result is refused at propose and needs the typed approval', () => {
     const dir = approvedThen((snap) => { snap.max_tasks = 3; });
-    typedSetup(dir, '--approve-envelope');
-    const r = propose(dir);
+    const r = proposed(dir);
     assert.equal(r.json.approved_by_intent, false);
     assert.match(r.json.intent_refused, /wider.*max_tasks/);
     assert.equal(r.json.next, '/ai-eos:decide approve autopilot');

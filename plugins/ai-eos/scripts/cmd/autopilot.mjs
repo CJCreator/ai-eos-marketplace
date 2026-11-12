@@ -60,7 +60,7 @@ export async function run({ root, args, flags, out }) {
       : (!r.previous ? 'Proposed the autopilot envelope in engineering/ai-eos.config.json → autopilot'
         : r.hash_changed ? 'Updated the autopilot envelope (changes below)' : 'The autopilot envelope is unchanged');
     const lines = [];
-    if (r.approval_voided && !byIntent?.approved_by_intent) {
+    if (r.approval_voided) {
       // Prominent: the developer must see that their earlier approval stops counting.
       lines.push(
         '!'.repeat(72),
@@ -74,21 +74,30 @@ export async function run({ root, args, flags, out }) {
     }
     lines.push(head);
     lines.push(`Limits: ${r.block.max_tasks} tasks, ${r.block.max_estimate_minutes} min (${r.facts.size} repository); a larger plan is parked for you`);
-    if (r.changed.length && r.previous && !(r.approval_voided && !byIntent?.approved_by_intent)) lines.push('', 'Changes:', ...r.changed.map((d) => `  ${d}`));
+    if (r.changed.length && r.previous && !r.approval_voided) lines.push('', 'Changes:', ...r.changed.map((d) => `  ${d}`));
     lines.push('', 'Summary:', ...r.block.summary.map((l) => `  - ${l}`));
+    if (byIntent?.awaiting_typed_confirmation) {
+      lines.push(
+        '', 'Envelope to be approved (shown in full before anything is recorded):',
+        `  allowed:   ${(r.block.allowed_paths || []).join(', ') || '—'}`,
+        `  forbidden: ${(r.block.forbidden_paths || []).join(', ') || '—'}`,
+        `  dependency allowlist: ${((r.block.p2?.dependency_allowlist) || []).join(', ') || '—'}`,
+        `  hash: ${String(r.hash).slice(0, 12)}`,
+      );
+    }
     const s = autopilotStatus(root);
     // After a dry run the status is still the pre-change one; report what it would become.
     const validAfter = dryRun ? s.valid && !r.hash_changed : s.valid;
-    if (byIntent?.approved_by_intent) lines.push('', `Approved by your typed --approve-envelope: ${byIntent.approval.id} (source UserPromptExpansion)`);
+    if (byIntent?.awaiting_typed_confirmation) lines.push('', `Nothing is approved yet. Read the envelope above, then type /ai-eos:go <request> (or ${DECIDE_LINE}) to approve exactly this envelope (your --approve-envelope request is valid for 30 minutes and for this session).`);
     else if (byIntent) lines.push('', `--approve-envelope did not approve the envelope: ${byIntent.intent_refused}.`);
-    if (!validAfter) lines.push('', `Review the autopilot envelope in engineering/ai-eos.config.json (summary above). To approve it, type ${DECIDE_LINE}`);
+    if (!validAfter && !byIntent?.awaiting_typed_confirmation) lines.push('', `Review the autopilot envelope in engineering/ai-eos.config.json (summary above). To approve it, type ${DECIDE_LINE}`);
     out.print(lines.join('\n'), {
       ok: true, dry_run: r.dry_run, written: r.written, hash_changed: r.hash_changed, changed: r.changed,
       approval_voided: r.approval_voided, voided_approval: r.voided_approval,
       autopilot: r.block, limits: { max_tasks: r.block.max_tasks, max_estimate_minutes: r.block.max_estimate_minutes, size: r.facts.size },
       hash: r.hash, facts: r.facts, status: publicStatus(s),
-      ...(byIntent ? (byIntent.approved_by_intent ? { approved_by_intent: true, approval: byIntent.approval } : { approved_by_intent: false, intent_refused: byIntent.intent_refused }) : {}),
-      next: validAfter ? null : DECIDE_LINE,
+      ...(byIntent ? (byIntent.awaiting_typed_confirmation ? { approved_by_intent: false, awaiting_typed_confirmation: true } : { approved_by_intent: false, intent_refused: byIntent.intent_refused }) : {}),
+      next: validAfter ? null : (byIntent?.awaiting_typed_confirmation ? `/ai-eos:go <request> or ${DECIDE_LINE}` : DECIDE_LINE),
     });
     return 0;
   }

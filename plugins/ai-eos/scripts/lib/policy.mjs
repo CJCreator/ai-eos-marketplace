@@ -14,3 +14,4 @@ export {
   sensitiveKind, writeDecision,
 } from './policy/paths.mjs';
 export { ASK_CATEGORIES, coarseTag, dependencyInfo, evaluateCommand, isRootish, shellWriteTargets } from './policy/commands.mjs';
+export { mcpDecision } from './policy/mcp.mjs';

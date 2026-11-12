@@ -27,7 +27,7 @@ import { computeShards, defaultShardCount, sourceFiles } from './shards.mjs';
 export const NEVER_TAGS = Object.freeze([
   'secret', 'secrets', 'engine_record', 'policy_file', 'governance', 'git_push', 'git_history', 'deploy',
   'release_approval', 'risk_acceptance', 'unblock', 'outside_project', 'sibling_worktree', 'unresolvable',
-  'git_config', 'git_remote', 'replan',
+  'git_config', 'git_remote', 'replan', 'config_invalid',
 ]);
 
 export const QUESTION_CATEGORIES = ['security', 'data_loss', 'scope_conflict'];
@@ -166,7 +166,7 @@ export function activePolicy(root) {
  * typed `/ai-eos:decide approve autopilot` (no aieos CLI command reaches this). Mirrors preconditions.approve.
  */
 export function approveAutopilot(root, { source = 'UserPromptExpansion', sessionId = null } = {}) {
-  if (!['UserPromptExpansion', 'human-cli'].includes(source)) {
+  if (source !== 'UserPromptExpansion') {
     const reason = `The autopilot envelope is approved only by the developer (source ${source} refused)`;
     recordAttempt(root, 'autopilot', false, reason);
     return { ok: false, reason };
@@ -564,32 +564,73 @@ function lastSnapshot(root) {
 }
 
 /**
- * After `aieos autopilot propose` wrote the block: approve it when the developer typed
- * `/ai-eos:setup --approve-envelope` (a valid intent) and the block is safe to take as is. The intent is
- * consumed by this call either way. Returns null without a valid intent, else
- * { approved_by_intent, approval?, intent_refused? }.
+ * Why the proposed `block` may not be taken as is by a typed confirmation, or null when it may: first setup = exactly
+ * the envelope derived from the analysis (and no dependency allowlist); re-run = not wider than the last approved one.
  */
-export function maybeApproveByIntent(root, { previous = null, block, config = null } = {}) {
-  const intent = validIntent(root);
-  if (!intent) return null;
-  updateJson(intentPath(root), {}, (d) => { d.consumed_at = nowIso(); });
-  const refuse = (reason) => ({ approved_by_intent: false, intent_refused: reason });
-  if (!block) return refuse('no envelope was written');
+function intentRefusal(root, { previous, block, config }) {
+  if (!block) return 'no envelope was written';
   const snapshot = lastSnapshot(root);
   if (!snapshot) {
-    if ((block.p2?.dependency_allowlist || []).length) return refuse('p2.dependency_allowlist is not empty; review it and approve it yourself');
+    if ((block.p2?.dependency_allowlist || []).length) return 'p2.dependency_allowlist is not empty; review it and approve it yourself';
     let fresh;
     try {
       fresh = deriveEnvelope(root, { config: config || loadConfig(root).config, previous }).block;
     } catch (err) {
-      return refuse(`could not re-derive the envelope: ${err.message}`);
+      return `could not re-derive the envelope: ${err.message}`;
     }
-    if (canonicalJson(hashedEnvelope(fresh)) !== canonicalJson(hashedEnvelope(block))) return refuse('the envelope differs from the one derived from the analysis (it was edited)');
-  } else {
-    const reasons = wideningReasons(snapshot, hashedEnvelope(block));
-    if (reasons.length) return refuse(`the envelope is wider than the approved one: ${reasons.slice(0, 5).join('; ')}`);
+    if (canonicalJson(hashedEnvelope(fresh)) !== canonicalJson(hashedEnvelope(block))) return 'the envelope differs from the one derived from the analysis (it was edited)';
+    return null;
   }
+  const reasons = wideningReasons(snapshot, hashedEnvelope(block));
+  return reasons.length ? `the envelope is wider than the approved one: ${reasons.slice(0, 5).join('; ')}` : null;
+}
+
+const consumeIntent = (root) => updateJson(intentPath(root), {}, (d) => { d.consumed_at = nowIso(); });
+
+/**
+ * After `aieos autopilot propose` wrote the block: with a valid intent (the developer typed
+ * `/ai-eos:setup --approve-envelope`) the envelope is NEVER approved in this call, because nothing has been shown yet.
+ * The hash of the block that is about to be printed is stored in the intent (`pending`); the approval happens on the
+ * developer's next typed command (approveShownEnvelope). Returns null without a valid intent, else
+ * { approved_by_intent: false, awaiting_typed_confirmation: true, hash } or { approved_by_intent: false, intent_refused }
+ * (a refusal consumes the intent).
+ */
+export function maybeApproveByIntent(root, { previous = null, block, config = null } = {}) {
+  const intent = validIntent(root);
+  if (!intent) return null;
+  const refusal = intentRefusal(root, { previous, block, config });
+  if (refusal) {
+    consumeIntent(root);
+    return { approved_by_intent: false, intent_refused: refusal };
+  }
+  const hash = autopilotBlockHash(block);
+  updateJson(intentPath(root), {}, (d) => { d.pending = { hash, shown_at: nowIso(), previous: previous ?? null }; });
+  return { approved_by_intent: false, awaiting_typed_confirmation: true, hash };
+}
+
+/**
+ * The developer's next typed command (`/ai-eos:go …`, `/ai-eos:decide …`): approve the envelope that propose showed when
+ * the intent is valid, from this session, unexpired, the block on disk still has the shown hash, and the setup checks
+ * (derived defaults / not wider) still pass. The intent is consumed by any decision. Returns
+ * { status: 'none' } (nothing pending; nothing changed), { status: 'approved', approval, summary } or { status: 'refused', reason }.
+ */
+export function approveShownEnvelope(root, sessionId = null, { now = Date.now() } = {}) {
+  const intent = validIntent(root, now);
+  if (!intent?.pending?.hash) return { status: 'none' };
+  const refuse = (reason) => {
+    consumeIntent(root);
+    return { status: 'refused', reason };
+  };
+  if (intent.session_id && sessionId && intent.session_id !== sessionId) return refuse('the confirmation came from a different session than the setup request');
+  const { block } = rawAutopilot(root);
+  if (!block) return refuse('there is no envelope any more');
+  if (autopilotBlockHash(block) !== intent.pending.hash) return refuse('the envelope changed after it was shown; review the new one and type /ai-eos:decide approve autopilot');
+  const { errors } = loadConfig(root);
+  if (errors.length) return refuse('ai-eos.config.json is invalid');
+  const refusal = intentRefusal(root, { previous: intent.pending.previous ?? null, block, config: null });
+  if (refusal) return refuse(refusal);
   const result = approveAutopilot(root, { source: 'UserPromptExpansion', sessionId: intent.session_id });
   if (!result.ok) return refuse(result.reason);
-  return { approved_by_intent: true, approval: result.record };
+  consumeIntent(root);
+  return { status: 'approved', approval: result.record, summary: Array.isArray(block.summary) ? block.summary : [], hash: intent.pending.hash };
 }

@@ -20,7 +20,7 @@
           "approver": { "type": "string", "minLength": 1 },
           "approved_at": { "type": "string", "format": "date-time" },
           "session_id": { "type": ["string", "null"] },
-          "source": { "description": "UserPromptExpansion: typed by the developer. autopilot: a plan inside the approved autopilot envelope (policy_id names that policy approval).", "enum": ["UserPromptExpansion", "human-cli", "autopilot"] },
+          "source": { "description": "UserPromptExpansion: typed by the developer. autopilot: a plan inside the approved autopilot envelope (policy_id names that policy approval).", "enum": ["UserPromptExpansion", "autopilot"] },
           "policy_id": { "type": "string", "pattern": "^APR-[0-9]{3,}$" },
           "status": { "enum": ["active", "superseded", "revoked"] },
           "version": { "type": ["string", "null"] },

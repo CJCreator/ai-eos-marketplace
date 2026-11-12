@@ -26,7 +26,10 @@ The SessionStart hook restores context in new sessions, and PreCompact checkpoin
 - **Releases** (`/ai-eos:decide approve release`) before any deployment. This is always required.
 - **P2 changes** are approved with the plan when a task owns them (`plan.md` lists them). During execution, asks
   inside the envelope are allowed; others are parked in the inbox (without a valid policy you are asked for deletions
-  and changes outside the approved plan, `auto_allow`, see docs/security.md).
+  and changes outside the approved plan; see [security](security.md)).
+- **Waivers and integration** are always yours. `/ai-eos:decide waive <category> <reason>` waives a mandatory check
+  category (the model cannot record `NOT APPLICABLE` for one), and `aieos integrate accept <file>… --reason <text>`
+  accepts a changed file that no agent report names. Autopilot never decides either.
 - **Recovery decisions** (typed by you; the model cannot trigger them):
   `/ai-eos:decide reopen REC-NNN <reason>` (new attempt budget for a BLOCKED failure),
   `/ai-eos:decide unblock RECOVERING|PLANNING|ANALYZING <reason>` (leave BLOCKED),
@@ -47,7 +50,9 @@ every record of the finished workflow (plan, evidence, logs, reports, approvals,
 `REQ-` IDs), resets the workflow-specific artifacts, and keeps `requirements.md`, `repo-analysis.md`,
 `architecture.md`, `risks.md`, `decisions.md` and the config with its checks and envelope. The autopilot approval is
 not workflow-specific: it stays valid while the block is unchanged. `aieos archive --force --reason "<why>"` closes
-an unfinished one. Re-run `/ai-eos:setup` after big structural changes (new modules, a new ecosystem): it refreshes
+an unfinished one. `aieos archive` refuses a COMPLETED workflow whose completion gate fails now (code or evidence changed
+after completion): fix it, or use `--force --reason`. The archive keeps the archived `.gitignore` (runtime files stay
+ignored), skips snapshot directories and can be run again after an interrupted attempt. Re-run `/ai-eos:setup` after big structural changes (new modules, a new ecosystem): it refreshes
 the survey and re-proposes the envelope, showing the diff.
 
 To build a second feature **while** the first is still running, do not re-analyze: `/ai-eos:go --worktree <name>
@@ -62,21 +67,26 @@ the live view (pane and band, `/ai-eos-live`) shows the same without a command.
 ## The `aieos` CLI
 
 Path: printed in each session's AI-EOS context (`node "<plugin>/scripts/aieos.mjs"`). Add `--json` for machine output.
-Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal error.
+Exit codes: `0` ok · `1` rule violation / gate unmet · `2` usage or internal error. Since 2.0 an unknown flag exits `2`
+(with a suggestion when a close flag exists), and a value flag followed by another flag (`--reason --force`) is a usage
+error. A command that has flags of its own, such as `guard explain`, takes them before `--`. `aieos --version` (or
+`aieos version`) prints the engine version. New flags must be registered in `BOOLEAN_FLAGS` or `VALUE_FLAGS` at the top
+of `scripts/lib/cli.mjs`.
 
 | Area | Commands |
 |---|---|
+| Added in 2.0 | `doctor [--repair] [--json]` (diagnose a workspace that will not load; works without a valid workspace) · `migrate [--dry-run] [--json]` (upgrade older `schema_version` files) · `--version` · `task revert <TASK> [--dry-run] [--undo]` · `integrate accept <file>… --reason <text>` · `integrate check` (exit 1 on unreported files) · `lock sweep` (drop locks of finished tasks) · `tasks dispatch` also returns `relaunch[]` and `zombies[]` · `archive` refuses a failing COMPLETED workflow without `--force --reason` · `/ai-eos:decide waive <category> <reason>` (below) |
 | Added in 1.9.1 | `notify detect [--write] [--json]` (find a desktop notifier or an `AIEOS_NOTIFY_WEBHOOK` environment variable and, with `--write`, record it in `notify.channels`) · `notify test` (send a test notification through every channel) · `config install-settings --check` (read-only: is the permission allow list installed?) · `/ai-eos:setup --approve-envelope` and `/ai-eos:decide recommended …` (below) |
 | Added in 1.9 | `inbox --all-features [--json]` (open items of every worktree, `[auth] D-002 …`) · `guard explain` shows the autopilot step (`--json`: `autopilot: { valid, step, category, grant, would_park }`) · `tasks dispatch` refuses at `budget_usd` (`budget reached`) · `lock release <T> --reason speculative` · `report timing` shows speculative time saved and lost |
 | Added in 1.8 | `autopilot evaluate [--json]` (is the current plan inside the envelope, and why not) · `autopilot replan <TASK> --reason <text>` (spend one `auto_replan` of that task, or park it) · `autopilot propose [--json]` (derive the envelope from the analysis into `ai-eos.config.json → autopilot`; shows the diff) · `autopilot status [--json]` (valid, invalid with the reason, or absent) · `inbox [--json]` (open and answered decisions) · `plan check --submit` approves automatically inside a valid envelope or parks `D-NNN` · `report prompts [--json]` (prompts by tool, command and tag, with suggested allow rules) · `config install-settings --auto --apply-suggested` |
 | Added in 1.7 | `check affected [--task T \| --files a,b \| --since-pass] [--json]` · `check run <CHK> --files a,b` (scoped run) · `worktree new <name> [--base <ref>] [--json]` · `worktree list [--json]` · `worktree remove <name> [--force]` · `lock reserve <ID> --agent <type>` (ad-hoc reservation; `claim <ID>` binds it) |
 | Added in 1.6 | `analyze shards [--max N] [--json]` · `analyze merge [--kind survey\|requirements] [--json]` · `plan merge [--json]`; `report timing` adds Concurrency per stage; `review [pending] [--kind code\|security] [--json]` · `review mark <TASK...> [--kind code\|security] [--reviewer REVIEW-NNN]` (orchestrator only) · `review status [--kind …]`; `tasks ready\|dispatch` report `critical_path`, `blocked_by_overlap`, `rank`, `overdue`, `estimate_ms`; `plan check` reports parallelism and the estimate; `lock list` marks `OVERDUE` |
 | Added in 1.1–1.5 | `tasks dispatch`, `check run-many … --if-stale`, `config models [--review]`, `config install-settings [--local] [--auto]`, `report timing [--tokens]`, `archive`, `guard explain`, `lock release --stale`, `plan amend`, `events [tail\|list]` |
-| Workspace | `init` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
+| Workspace | `init` · `doctor` · `migrate` · `version` · `state get` · `state set <STATE> --reason` · `config validate` · `config settings-template` |
 | Analysis | `detect` · `trace` · `scan secrets [--fail-on-findings]` |
 | Planning | `plan check [--submit]` · `plan render` · `plan hash` · `tasks ready` · `tasks waves` |
-| Execution | `lock acquire\|release <T>` · `lock list` · `claim <T>` · `task packet\|show\|done <T>` · `task set <T> READY\|BLOCKED\|PENDING --reason` · `report validate <file>` · `integrate check` |
-| Quality | `check list` · `check run <CHK>` · `check record <CHK> --verdict "NOT APPLICABLE"\|SKIPPED\|BLOCKED --reason [--category]` · `check add <CHK> --name --command --category [--mandatory] [--req]` · `gate [--for release] [--complete]` |
+| Execution | `lock acquire\|release <T>` · `lock list` · `lock sweep` · `claim <T>` · `task packet\|show\|done\|revert <T>` · `task set <T> READY\|BLOCKED\|PENDING --reason` · `report validate <file>` · `integrate check\|accept` |
+| Quality | `check list` · `check run <CHK>` · `check record <CHK> --verdict "NOT APPLICABLE"\|SKIPPED\|BLOCKED --reason [--category]` (`NOT APPLICABLE` is refused for a category in `mandatory_categories`; the developer waives it with `/ai-eos:decide waive`) · `check add <CHK> --name --command --category [--mandatory] [--req]` · `gate [--for release] [--complete]` |
 | Recovery | `recovery open --check <CHK> --category <c>` · `recovery note <REC> --root-cause --correction` · `recovery attempt <REC>` · `recovery list` · `finding add\|resolve\|list` |
 | Release | `release prepare --version <v>` · `release status` · `release mark-deployed` · `release mark-validated` · `approval status [plan\|release]` |
 | Context | `checkpoint` · `completion-report` |
@@ -111,6 +121,12 @@ Re-running `/ai-eos:setup` re-proposes the envelope and shows the diff. Review i
 widen it by hand.
 
 ### Approval
+
+The approval has two phases. `aieos autopilot propose` writes the envelope and prints it; it never approves. With
+`/ai-eos:setup --approve-envelope` it also stores the hash of the envelope it printed. Only your typed `/ai-eos:go` or
+`/ai-eos:decide approve autopilot` then approves exactly that envelope (within 30 minutes, in the same session, and only
+while the block is unchanged and not wider than the derived defaults). `/ai-eos:go` is a typed trigger of the prompt
+hook for this reason. The unused `human-cli` approval source is gone.
 
 `/ai-eos:decide approve autopilot`, typed by you, is recorded by the prompt hook and bound to the canonical JSON of
 the `autopilot` block (without `proposed_from` and `summary`). Any change to the block voids it. There is no CLI path
@@ -164,6 +180,7 @@ an unblock. `/ai-eos:go` ends every turn with one report listing the open items 
 | `/ai-eos:decide accept F-NNN <reason>` | accepts a finding as a known risk |
 | `/ai-eos:decide reopen REC-NNN <reason>` | new attempt budget for a blocked recovery item |
 | `/ai-eos:decide unblock RECOVERING\|PLANNING\|ANALYZING <reason>` | leaves `BLOCKED` |
+| `/ai-eos:decide waive <category> <reason>` | (2.0) waives a mandatory check category: records evidence `CHK-WAIVER-<CATEGORY>` (`recorded_by: "aieos human waiver"`, `waived_by`) with a reason of at least 5 characters. Autopilot never waives |
 
 ### Prompts that still happen
 
@@ -270,8 +287,8 @@ matches, or when the scoped one matches the current tree with the same files exc
 evidence `concurrent`. The "predates the agent's report" rule is unchanged. A FAIL with concurrent tasks may be
 caused by their half-finished work: it is marked `concurrent: true`, prints `FAIL (concurrent)` in `check run-many`,
 opens no recovery item and counts no attempt ("FAIL while T1, T2 were running: re-run after they report"). It still
-counts as not ok. `--if-stale` reuse and `gate --complete` never accept the scoped fingerprint (they need the full one, or since 1.7 a
-path-fresh PASS for a check with `paths`), and integration runs every
+counts as not ok. `--if-stale` reuse and `gate --complete` never accept the scoped fingerprint (`--if-stale` needs the full one or a
+path-fresh PASS for a check with `paths`; the final gate needs the full one), and integration runs every
 mandatory check with no lock held, so a regression between tasks cannot slip through.
 
 **Incremental review.** Two kinds, `--kind code` (default) and `--kind security`, tracked separately.
@@ -360,6 +377,65 @@ run about 14 minutes plus a repeated review. `aieos report timing` prints the ta
 Measure before and after with `aieos report timing`: the capacity block lists model use, spill-down and how long ready
 tasks waited (model cap vs file ownership); the concurrency table shows which stage ran serially.
 
+## Evidence and the final gate (2.0)
+
+- **Who may record what.** A PASS counts at the gate only when its record has `recorded_by: "aieos check run"`, a tree
+  fingerprint and, while the log file exists, a `log_sha256` that still matches the log. A hand-written PASS, or one
+  whose log was edited, is refused with the reason. `aieos check record … NOT APPLICABLE` is refused for a category in
+  `mandatory_categories`; only the developer waives one, with `/ai-eos:decide waive <category> <reason>` (evidence
+  `CHK-WAIVER-<CATEGORY>`, `recorded_by: "aieos human waiver"`, `waived_by`).
+- **Fingerprint.** The tree fingerprint is computed from content: a commit with identical content does not make
+  evidence stale. Prefixes are `git2:` (git checkout) and `fs2:` (no git). In git mode only the root `engineering/`
+  directory is excluded and git-ignore decides the rest, so `src/build/...` counts as source and untracked files that
+  are not ignored count too. All 1.x evidence is stale once: re-run the checks after upgrading.
+- **Freshness at the gate.** Path freshness (`paths`) counts for `task done`, `--if-stale` reuse and `check affected`.
+  The final completion gate and the release gate need every mandatory check to be fresh for the whole tree.
+- **Evidence fields.** Evidence stores `cwd: "."`, and `tree_mutated` (up to 200 files) when running the check changed
+  files in the tree. `check run-many` renders `checks.md` once at the end of the run.
+
+## Integration gate (2.0)
+
+`aieos gate --complete` includes an integration check. Every file changed since the workflow began must be named in an
+agent report (`files_created`, `files_modified`; an agent lists a deleted file in `files_modified` too) or in a hook or
+check record, or be accepted by the developer, and no ownership violation or conflict may remain. `aieos integrate check`
+prints the result and exits 1 on unreported files; `aieos integrate accept <file>… --reason <text>` accepts files and is
+a developer decision (the guards never auto-allow it). Config (`integration` in `ai-eos.config.json`):
+`generated_globs` lists generated files that need no task owner, and `orchestrator_edits` is `"note"` (files only the
+orchestrator edited are listed in the gate notes) or `"fail"` (they leave the gate unmet). The audit lives in
+`engineering/.ai-eos/integration.json` (git-ignored, archived with the workflow).
+
+## Storage, `doctor` and `migrate` (2.0)
+
+- `state.json`, `tasks.json` and `ai-eos.config.json` carry `schema_version`. A file at an older version is upgraded
+  only by `aieos migrate [--dry-run] [--json]` (originals go to `engineering/.ai-eos/migrations/<stamp>/`; migrating
+  `tasks.json` changes the plan hash, so an approved plan needs approving again). A file at a newer version is refused
+  with a clear error: the plugin is older than the workspace.
+- `state.json.bak` is written before every state write. `aieos doctor [--repair] [--json]` works without a valid
+  workspace: it reports corrupt or invalid files, stale locks and temporary files; `--repair` restores `state.json` from
+  the backup and removes stale lock and temporary files. It never edits evidence, reports or approvals.
+- Lock files record pid, host and a token. A waiter gives up after 8 seconds. A lock whose holder is gone is broken (by
+  renaming it, so only one waiter wins); a lock older than 15 seconds held by another host is broken too; a live holder
+  on this machine is not evicted at 15 seconds (only after eight times that, so a hung process cannot block everyone).
+- The release status moves only along a transition table: for example `release prepare` is refused while the release is
+  `DEPLOYED` and not yet validated.
+
+## Per-task snapshots and `task revert` (2.0)
+
+Every `lock acquire` records a snapshot of the task's owned files (capped at 200 files and 20 MB; past the cap a file
+is only hashed and a revert refuses it). `aieos task revert <TASK> [--dry-run] [--undo]` restores them. It is explicit,
+never automatic (a cancelled speculative start is still rolled back automatically). Preconditions: no lock is held and the
+task is FAILED, BLOCKED or READY. It never reverts `engineering/`, paths outside the task's ownership, another running
+task's files, git-ignored files, or a file changed since the task ended; before changing anything it saves the current
+content so `--undo` can bring the partial work back. A task that ends unfinished with changed files emits a
+`partial_work` event naming them, and a revert emits a `revert` event. `lock acquire` is safe to repeat after an
+interrupted acquisition; `tasks dispatch` returns `relaunch[]` (locks acquired but never claimed, with a prompt to dispatch them again) and `zombies[]` (locks of tasks that already finished);
+`lock sweep` drops locks of finished tasks (lock action `zombie`).
+
+A second invalid report from an agent FAILs its task, releases the lock and writes the message to
+`engineering/.ai-eos/reports/rejected/<TASK>-<time>.md`. On the pass-through Stop a COMPLETED workflow whose gate fails
+goes back to `VERIFYING`. `aieos worktree list` warns when a branch changes `engineering/.ai-eos`. A tree-wide write that
+no agent owns becomes a major finding (source `tree-wide-writer`). Reports, findings and notifications are redacted.
+
 ## Impact-based checks (1.7)
 
 A change to one module should not re-run every suite. Two optional fields on a catalog entry (config `checks[]` and
@@ -372,8 +448,9 @@ task `validation[]`) say what a check covers and how to run part of it:
 
 - **`paths`**: ownership-style globs of the code and tests the check covers. Its evidence then also records
   `paths_fingerprint`, the tree fingerprint restricted to those globs. A PASS stays valid for `--if-stale` reuse,
-  `task done` and `gate --complete` when either the full fingerprint or the `paths_fingerprint` still matches
-  (**path-fresh**). A check without `paths` keeps the strict full-tree rule: any change makes it stale.
+  `task done` and `check affected` when either the full fingerprint or the `paths_fingerprint` still matches
+  (**path-fresh**). The final completion gate and the release gate ignore `paths` freshness: every mandatory check
+  needs a PASS that is fresh for the whole tree. A check without `paths` keeps the strict full-tree rule everywhere.
 - **`scoped_command`**: a command with a `{files}` placeholder that runs only the given test files.
   `aieos check run <CHK> --files a,b` substitutes the files (shell-quoted) and records `scope: { files }` in the
   evidence; it is refused when the check has no `scoped_command`. `task done` accepts a scoped PASS when the files
@@ -387,7 +464,7 @@ task `validation[]`) say what a check covers and how to run part of it:
 
 | Key | Default | Effect |
 |---|---|---|
-| `impact.enabled` | `true` | `false` restores strict full-tree freshness everywhere (`paths` are then ignored for reuse and the gate) |
+| `impact.enabled` | `true` | `false` restores strict full-tree freshness everywhere (`paths` are then ignored for reuse and for `task done`) |
 
 **How the workflow uses it.** Planning declares `paths` for every check, and `scoped_command` where the runner takes
 file arguments (engineering-planning, test-strategy). During a run each task is verified with
@@ -550,5 +627,7 @@ written by `scripts/lib/events.mjs` under the workspace lock, never throws, rota
 ## Optional integrations
 
 `integrations/mcp/` contains opt-in MCP server examples (GitHub, Jira). Copy one into your project's `.mcp.json` if
-your team wants Claude to read issues or open pull requests. AI-EOS works fully without them. Repository content must
+your team wants Claude to read issues or open pull requests. AI-EOS works fully without them. Since 2.0 the `mcp__.*`
+PreToolUse guard denies MCP calls that reference `engineering/.ai-eos` or a secret path, and asks before a tool whose
+name looks mutating (see [hooks guide](hooks-guide.md)); MCP tool output is untrusted input. Repository content must
 not be sent to external services without your authorization.

@@ -28,7 +28,7 @@ Unknown deploy scripts should be declared in `guards.extra_deploy_commands` (reg
 
 ## Releasing AI-EOS itself
 
-1. Make changes on a branch; run `npm test` and `npm run validate`.
+1. Make changes on a branch; run `npm run lint`, `npm run typecheck`, `npm test` and `npm run validate`. Tests run in parallel; `AIEOS_TEST_CONCURRENCY=1` forces serial runs.
 2. Optional: `npm run test:e2e` for live scenarios (spends model tokens; each run is budget-capped).
 3. Update `plugins/ai-eos/CHANGELOG.md`. Bump the version (semver) in **both**
    `plugins/ai-eos/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` (a structure test enforces that
@@ -51,10 +51,14 @@ Unknown deploy scripts should be declared in `guards.extra_deploy_commands` (reg
 | New command option, agent, skill, check, guard rule (non-breaking) | minor |
 | Fixes, docs, rule tuning without behavior change for compliant workflows | patch |
 
-Artifact schemas carry `schema_version`. Any change to `engineering/.ai-eos` formats must keep reading older files or
-ship a migration in `aieos init`.
+Artifact schemas carry `schema_version` (`state.json`, `tasks.json` and `ai-eos.config.json`). Any change to
+`engineering/.ai-eos` formats must keep reading older files or ship a migration step in `scripts/lib/migrate.mjs` that
+`aieos migrate` runs; a file written by a newer plugin is refused with a clear error. List the upgrade steps in the
+changelog.
 
 ### CI for the marketplace repository
 
-`.github/workflows/ci.yml` runs the self-tests on Linux and Windows and validates the manifests with the Claude Code
-CLI. Adapt it to your git host's CI if you do not use GitHub.
+`.github/workflows/ci.yml` runs a fast job first (`npm run lint`, `npm run typecheck`, the unit suite), then the
+self-tests on Linux, Windows and macOS with Node 20 and 22 (macOS is required), and validates the manifests with the
+Claude Code CLI. `npm run test:live` runs the live view module's tests (`claude plugin test plugins/ai-eos`). Adapt it to
+your git host's CI if you do not use GitHub.

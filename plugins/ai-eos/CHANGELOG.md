@@ -4,6 +4,111 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [2.0.0] - 2026-11-12
+
+A stricter gate, a safer engine and a smaller prompt surface. The workflow commands are unchanged. Breaking changes are
+listed under "Upgrading from 1.x".
+
+### Upgrading from 1.x
+
+1. **Re-run the checks once.** The tree fingerprint changed format (`git2:` / `fs2:`, content-based), so every 1.x
+   evidence record is stale. `aieos check run-many <CHK>...` once, then work as before.
+2. **`aieos migrate`.** Run `aieos migrate --dry-run`, then `aieos migrate` in each workspace. Backups go to
+   `engineering/.ai-eos/migrations/<stamp>/`. Migrating `tasks.json` changes the plan hash, so an approved plan must be
+   approved again. A workspace written by a newer plugin is refused. `aieos doctor [--repair]` diagnoses a workspace
+   that will not load.
+3. **`auto_allow` default changed.** It is now `"listed"`: the hooks pre-decide only engine commands, registered checks,
+   read-only git and listing commands and in-plan edits; every other call gets no opinion and Claude Code's own
+   permissions decide. For the 1.x behaviour set `"auto_allow": "all"` in `engineering/ai-eos.config.json`. `"off"`
+   (or `false`) allows engine commands only. Guard asks apply in every workspace whatever the value.
+4. **Waivers are the developer's.** `aieos check record … NOT APPLICABLE` is refused for a category in
+   `mandatory_categories`. Type `/ai-eos:decide waive <category> <reason>` to waive one (evidence
+   `CHK-WAIVER-<CATEGORY>`).
+5. **The final gate needs whole-tree freshness.** A check's `paths` freshness still counts for `task done`,
+   `--if-stale` reuse and `check affected`, but `gate --complete` and the release gate need every mandatory check fresh
+   for the whole tree.
+6. **Integration is a gate condition.** Every file changed since the workflow began must be in an agent report or a hook
+   or check record, or accepted with `aieos integrate accept <file>… --reason <text>`. Agents list deleted files in
+   `files_modified`.
+7. **Unknown CLI flags are rejected** (exit 2, with a suggestion), and a value flag followed by another flag is a usage
+   error. Scripts and CI that pass flags the CLI never read must drop them.
+8. **Node.js 20 or newer.** `engines.node` is `>=20`; CI covers Node 20 and 22.
+9. **Envelope approval is two-phase.** `aieos autopilot propose` prints the envelope and stores its hash and never
+   approves. Only your typed `/ai-eos:go` or `/ai-eos:decide approve autopilot` approves exactly that envelope (30
+   minutes, same session). The unused `human-cli` approval source is gone.
+10. **MCP tools prompt.** A tool whose name looks mutating asks (parked under autopilot); a call referencing
+    `engineering/.ai-eos` or a secret path is denied. List trusted tools in `guards.mcp_allow_tools`.
+11. **`aieos archive` refuses a COMPLETED workflow whose gate fails** unless you pass `--force --reason`.
+12. **Locks.** A waiter times out after 8 seconds; a live holder on the same machine is no longer evicted at 15 seconds.
+13. **Release transitions are checked.** For example `release prepare` is refused while the release is `DEPLOYED` and
+    not yet validated.
+
+### Added
+
+- `aieos doctor [--repair] [--json]` (works without a valid workspace), `aieos migrate [--dry-run] [--json]`,
+  `aieos --version` / `aieos version`. `state.json.bak` is written before every state write.
+- `/ai-eos:decide waive <category> <reason>`: developer-only waiver of a mandatory check category.
+- `aieos integrate accept <file>… --reason <text>`; config `integration.generated_globs` and
+  `integration.orchestrator_edits` (`"note"` | `"fail"`); runtime file `integration.json`.
+- `aieos task revert <TASK> [--dry-run] [--undo]`: a snapshot is taken at every `lock acquire` (200 files, 20 MB cap);
+  the revert is explicit, never automatic. New events `partial_work` and `revert`; `tasks dispatch` returns `relaunch[]`
+  and `zombies[]`; `lock sweep` drops locks of finished tasks; `lock acquire` is safe to repeat after an interrupted
+  acquisition.
+- A PreToolUse matcher `mcp__.*` (`guard-mcp.mjs`) and `guards.mcp_allow_tools`; `session.json` records `host_version`
+  and SessionStart warns when Claude Code is older than 2.1.314.
+- New guard asks: package runners with a package that is not a dependency (`runner_exec`), container runs reaching
+  outside the project (`container_run`), tree-wide formatters while task locks are held (`tree_wide_write`, denied for
+  implementation agents), git history edits (`git_history`), script execution the guard cannot inspect (`script_exec`).
+- Evidence field `tree_mutated` (files a check run changed) and `cwd: "."`.
+- Quality tooling: `npm run lint`, `npm run typecheck`, `npm run test:live` (`claude plugin test plugins/ai-eos`);
+  dev dependencies at the repository root only. Tests run in parallel (`AIEOS_TEST_CONCURRENCY=1` forces serial).
+  CI runs a fast job (lint, type check, unit) and then Linux, Windows and macOS on Node 20 and 22; macOS is required.
+- Documentation: config keys that were undocumented (`guards.extra_*`, `allow_commands`, `protected_branches`,
+  `notify.max_per_hour`, `notify.code_ttl_minutes`, `timeout_s`, top-level `budget_usd`), the `/ai-eos:go` flags
+  `--stop-after`, `--no-recover` and `--mandatory`, a Trust model section in the governance guide.
+
+### Changed
+
+- **Gate and evidence.** A PASS counts only with `recorded_by: "aieos check run"`, a tree fingerprint and, while the log
+  file exists, a matching `log_sha256`. The fingerprint is content-based: a commit with identical content does not
+  stale evidence. In git mode only the root `engineering/` directory is excluded and git-ignore decides the rest, so
+  `src/build/...` counts as source and untracked files that are not ignored count too. `check run-many` renders
+  `checks.md` once.
+- **Policy.** `auto_allow` defaults to `"listed"` (see above). An invalid `ai-eos.config.json` no longer falls back
+  silently to defaults for the guards: shell, write and MCP calls ask with the error, and reads keep the default secret
+  rules plus the readable `extra_secret_paths`.
+- **Skills and agents.** Stage skills are about 35 % smaller, with long material moved to on-demand `references/`;
+  `status` and `decide` run on haiku; one "Untrusted input" rule in `go` (MCP tool output is untrusted); `ship` stages
+  explicit paths and never `git add -A`.
+- **Secrets and crash safety.** Wider redaction; reports, findings and notifications are redacted. `aieos archive` keeps
+  the archived `.gitignore`, skips snapshot directories and can be re-run. A second invalid report FAILs the task,
+  releases its lock and saves the message under `reports/rejected/`. On the pass-through Stop a COMPLETED workflow with
+  a failing gate returns to `VERIFYING`. `aieos worktree list` warns when a branch changes `engineering/.ai-eos`. A
+  tree-wide write no agent owns becomes a major finding (source `tree-wide-writer`).
+- **Documentation.** Fixed the stale statements about stage-skill content and which stages load which procedure skills,
+  the verify budget split (35 / 30 / 35), the `--permission-prompts none` flag that Claude Code does not have, and the
+  macOS CI job (required, no longer advisory). Known limitations are stated plainly: hooks are guardrails, not a
+  security boundary; evidence and approvals are validated but not signed; a script file run by an allowed command can
+  still write anywhere; MCP tools whose operation hides in their arguments are not classified.
+
+### Fixed
+
+- A stale lock held by a live process was evicted by age alone; locks now record pid, host and token and are broken by
+  rename, so two waiters cannot both take it.
+- `aieos` accepted any flag silently, so a misspelled `--reason` or `--force` did nothing; unknown flags are rejected.
+- Evidence taken before a content-identical commit was marked stale; the fingerprint no longer depends on HEAD or on
+  directory names such as `build`.
+- A workflow could stay COMPLETED, or be archived, after its code or evidence changed; both now re-run the gate.
+
+### Security
+
+- Only `aieos check run` can record a PASS that counts; a hand-written record or an edited log is refused at the gate.
+- Mandatory check categories cannot be marked `NOT APPLICABLE` by the model; waivers are typed by the developer.
+- The envelope is approved by a typed command for exactly the envelope shown, not by a flag alone.
+- MCP tool calls are guarded (engine records and secret paths denied, mutating tools ask).
+- Threat model, stated: an error-prone model, not an adversarial process. Evidence and approvals are not
+  cryptographically signed and signing is not planned.
+
 ## [1.10.1] - 2026-11-04
 
 ### Changed (final review and verification: a 20 minute window)

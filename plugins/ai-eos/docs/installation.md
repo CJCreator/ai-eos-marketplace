@@ -5,8 +5,8 @@ All commands below were exercised by `tests/install/install.test.mjs` against a 
 
 ## Prerequisites
 
-- Claude Code **2.1.314 or newer** (`claude --version`).
-- Node.js **18+** on `PATH` (`node --version`). Hooks fail closed without it.
+- Claude Code **2.1.314 or newer** (`claude --version`). SessionStart warns when the session runs an older version.
+- Node.js **20+** on `PATH` (`node --version`). Hooks fail closed without it.
 - git, with read access to the private repository github.com/CJCreator/ai-eos-marketplace (git uses your credential helper; there
   are no interactive prompts).
 - Windows: Git for Windows (Claude Code runs hooks with Git Bash).
@@ -65,6 +65,12 @@ Releases are versioned. Installed copies change only when `version` changes.
 claude plugin marketplace update ai-eos-marketplace
 claude plugin update ai-eos@ai-eos-marketplace        # "updated from 1.0.0 to 1.0.1"
 ```
+
+After a major upgrade (for example 1.x to 2.0), run `aieos --version` to confirm the engine version, then
+`aieos migrate --dry-run` and `aieos migrate` in each project: they upgrade older workspace files, copy the originals
+to `engineering/.ai-eos/migrations/<stamp>/` and refuse files written by a newer plugin. `aieos doctor` diagnoses a
+workspace that will not load (`--repair` restores `state.json` from `state.json.bak`). Evidence from 1.x is stale once,
+so re-run the checks; the changelog lists every upgrade step ([Upgrading from 1.x](../CHANGELOG.md#200---2026-11-12)).
 
 Third-party marketplaces do not auto-update by default. Enable it per marketplace with `autoUpdate` in
 `extraKnownMarketplaces` if your team wants that.

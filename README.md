@@ -60,6 +60,13 @@ Since 1.9 a run needs no one at the keyboard: `notify` sends decisions, blocks, 
 the terminal with a one-time reply code (`/ai-eos:decide D-003 allow 7F2K` from any session), `budget_usd` caps
 the spend, and `aieos inbox --all-features` gathers every worktree's decisions.
 
+Since 2.0 the gate is stricter and the engine safer to run unattended: only you waive a mandatory check category
+(`/ai-eos:decide waive <category> <reason>`), the final gate needs every mandatory check fresh for the whole tree,
+every changed file must be accounted for (integration), MCP tools that look mutating ask first, `auto_allow` no longer
+approves everything by default, and `aieos doctor` / `aieos migrate` repair and upgrade a workspace. Upgrading from 1.x:
+[plugins/ai-eos/README.md](plugins/ai-eos/README.md#upgrading-from-1x-to-20) and the
+[changelog](plugins/ai-eos/CHANGELOG.md).
+
 ## Live view
 
 While a workflow runs, the plugin draws a pane beside the transcript and a band above the prompt inside Claude Code,
@@ -74,14 +81,16 @@ and notifications. Details: [plugins/ai-eos/docs/hooks-guide.md](plugins/ai-eos/
 
 ## Development
 
-Requirements: Node.js 18+, git, Claude Code 2.1.314+. There are no npm dependencies to install.
+Requirements: Node.js 20+, git, Claude Code 2.1.314+. There are no npm dependencies to install.
 
 ```bash
 npm test               # unit, hooks, structure, integration, install suites
+npm run lint           # ESLint over the plugin, tests and live view
+npm run typecheck      # tsc over the live view module
 npm run validate       # claude plugin validate --strict for the plugin and the marketplace
 npm run test:e2e       # live scenarios A–G and P (spends model tokens; budget-capped per run); AIEOS_E2E_MODE=auto runs P in auto mode
 claude --plugin-dir ./plugins/ai-eos   # try the working copy in any project
-claude plugin test plugins/ai-eos      # the live view module against the engine's test kit
+claude plugin test plugins/ai-eos      # the live view module against the engine's test kit (npm run test:live)
 ```
 
 The nightly live proof (`.github/workflows/live-proof.yml`, scenario Q, capped at `--max-budget-usd`, default $3)

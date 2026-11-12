@@ -87,7 +87,7 @@ describe('treeFingerprint exclude', () => {
       write(dir, 'src/b/y.js', '1');
       write(dir, 'README.md', '#');
       const full = treeFingerprint(dir);
-      assert.match(full, git ? /^git:/ : /^fs:/);
+      assert.match(full, git ? /^git2:/ : /^fs2:/);
       assert.equal(treeFingerprint(dir, {}), full, 'no exclude: identical');
       assert.equal(treeFingerprint(dir, { exclude: [] }), full, 'empty exclude: identical');
       const scoped = treeFingerprint(dir, { exclude: ['src/b/**'] });
@@ -117,7 +117,7 @@ describe('PAR-3: scoped PASS evidence for task done', () => {
     assert.equal(e.verdict, 'PASS');
     assert.deepEqual(e.concurrent_tasks, ['BE-002']);
     assert.deepEqual(e.excluded_owned, ['src/b/**']);
-    assert.match(e.scoped_fingerprint, /^git:/);
+    assert.match(e.scoped_fingerprint, /^git2:/);
     assert.equal(e.tree_fingerprint, treeFingerprint(dir), 'tree_fingerprint stays the full fingerprint');
     assert.equal(e.concurrent, undefined, 'a PASS is never labelled concurrent');
 

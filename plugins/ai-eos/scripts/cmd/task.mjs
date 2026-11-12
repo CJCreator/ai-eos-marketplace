@@ -1,4 +1,4 @@
-import { buildCatalog, freshness, impactEnabled, latestByCheck, listEvidence, scopeCovers, verificationMode } from '../lib/checks.mjs';
+import { buildCatalog, evidenceProblem, freshness, impactEnabled, latestByCheck, listEvidence, scopeCovers, verificationMode } from '../lib/checks.mjs';
 import { anyOverlap, matchAny } from '../lib/glob.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
@@ -144,8 +144,11 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
       unmet.push(`${v.check_id} PASS ${e.evidence_id} predates the agent's report; re-run it`);
     } else {
       const gap = e.scope ? scopeGap(check, e) : null;
-      const fresh = !e.tree_fingerprint ? 'full' : freshness(root, check, e, ctx);
-      if (gap) {
+      const problem = evidenceProblem(root, e);
+      const fresh = problem ? null : freshness(root, check, e, ctx);
+      if (problem) {
+        unmet.push(`${v.check_id} PASS ${e.evidence_id} is not accepted: ${problem}; re-run it`);
+      } else if (gap) {
         unmet.push(`${v.check_id} scoped PASS ${e.evidence_id} does not count: ${gap}`);
       } else if (fresh) {
         evidence.push(e.evidence_id);

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { buildCatalog, checkAffected, concurrentMessage, freshness, latestByCheck, latestForIntegration, listEvidence, recordVerdict, RECORDABLE, renderChecks, reusedCheckEvent, runCheck } from '../lib/checks.mjs';
+import { buildCatalog, checkAffected, concurrentMessage, evidenceProblem, freshness, latestByCheck, latestForIntegration, listEvidence, recordVerdict, RECORDABLE, renderChecks, reusedCheckEvent, runCheck } from '../lib/checks.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
 import { changedFiles, taskFiles } from '../lib/review.mjs';
@@ -31,12 +31,6 @@ export async function run({ root, args, flags, out }) {
   }
 
   if (sub === 'affected') {
-    // `--since-pass` takes no value; until the CLI parser knows it as boolean it can swallow a following `--json`.
-    if (typeof flags['since-pass'] === 'string') {
-      if (flags['since-pass'] === '--json') out.json = true;
-      else if (!flags['since-pass'].startsWith('--')) throw new UsageError('--since-pass takes no value');
-      flags = { ...flags, 'since-pass': true };
-    }
     const data = affected(root, flags);
     const lines = [
       `Changed files: ${data.changed_files === null ? 'unknown (not a git repository; every check is affected)' : data.changed_files.length}`,
@@ -80,7 +74,7 @@ export async function run({ root, args, flags, out }) {
       if (reuse) {
         reusedCheckEvent(root, reuse.evidence);
         out.print(
-          `✓ ${checkId} PASS — reused ${reuse.evidence.evidence_id} (${reuse.fresh === 'paths' ? 'files under its paths' : 'code'} unchanged since it ran at ${reuse.finished_at})\n  evidence: ${reuse.evidence.evidence_id} · log: ${reuse.evidence.log_path}`,
+          `✓ ${checkId} PASS — reused ${reuse.evidence.evidence_id} (${reuse.fresh === 'paths' ? 'files under its paths' : 'code'} unchanged since it ran at ${reuse.evidence.finished_at})\n  evidence: ${reuse.evidence.evidence_id} · log: ${reuse.evidence.log_path}`,
           { evidence: reuse.evidence, reused: true, fresh_by: reuse.fresh, recovery: null },
         );
         return 0;
@@ -136,6 +130,7 @@ export async function run({ root, args, flags, out }) {
       ...await runPool(serialIds, 1, (id) => runChild(root, id, Boolean(flags['if-stale']))),
       ...[...waiting].map((id) => ({ id, json: null, stdout: '', stderr: `skipped: open recovery item; its fix task has not reported yet`, skipped: true })),
     ];
+    renderChecks(root);
     const lines = results.map((r) => {
       const e = r.json?.evidence;
       if (r.skipped) return `… ${r.id} SKIPPED — ${r.stderr}`;
@@ -210,7 +205,7 @@ export function reusablePass(root, checkId, { catalog, evidence, ctx = {}, recov
   const check = (catalog ?? buildCatalog(root)).get(checkId);
   const e = latestForIntegration(evidence ?? listEvidence(root)).get(checkId);
   if (!check || !e || e.verdict !== 'PASS' || e.recorded_by !== 'aieos check run' || !e.tree_fingerprint || e.scope) return null;
-  if (e.command !== check.command) return null;
+  if (e.command !== check.command || evidenceProblem(root, e)) return null;
   if ((recovery ?? loadRecovery(root)).items.some((i) => i.check_id === checkId && i.status === 'OPEN')) return null;
   const st = state ?? loadState(root);
   for (const taskId of check.task_ids || []) {
@@ -265,7 +260,8 @@ export function affected(root, flags = {}) {
 function runChild(root, id, ifStale) {
   return new Promise((resolve) => {
     const args = [aieosScript(), 'check', 'run', id, '--json', '--root', root, ...(ifStale ? ['--if-stale'] : [])];
-    const child = spawn(process.execPath, args, { cwd: root, windowsHide: true });
+    // The parent renders checks.md once after the batch; children skip their own render.
+    const child = spawn(process.execPath, args, { cwd: root, windowsHide: true, env: { ...process.env, AIEOS_SKIP_RENDER: '1' } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });

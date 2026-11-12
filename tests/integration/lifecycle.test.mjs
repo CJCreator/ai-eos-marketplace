@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { recordHumanWaiver } from '../../plugins/ai-eos/scripts/lib/checks.mjs';
 import { validate, loadSchema } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
 import { aieos, AIEOS, cleanup, decisionOf, hook, read, readJson, tempProject, write } from '../helpers/env.mjs';
 
@@ -243,7 +244,11 @@ test('GET /api/health reports ok', async () => {
     assert.equal(hook('stop', { cwd: dir, stop_hook_active: false }).stdout, '', 'nothing hidden yet');
     assert.equal(aieos(dir, ['check', 'run', 'CHK-NODE-LINT']).code, 0);
     assert.equal(aieos(dir, ['check', 'run', 'CHK-NODE-BUILD']).code, 0);
-    assert.equal(aieos(dir, ['check', 'record', 'CHK-NODE-TYPECHECK', '--verdict', 'NOT APPLICABLE', '--category', 'typecheck', '--reason', 'Plain JavaScript; no type checker configured']).code, 0);
+    // The model cannot waive a mandatory category; only the developer's /ai-eos:decide waive can.
+    const refused = aieos(dir, ['check', 'record', 'CHK-NODE-TYPECHECK', '--verdict', 'NOT APPLICABLE', '--category', 'typecheck', '--reason', 'Plain JavaScript; no type checker configured']);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stdout + refused.stderr, /\/ai-eos:decide waive typecheck/);
+    recordHumanWaiver(dir, 'typecheck', 'Plain JavaScript; no type checker configured', { approver: 'developer' });
     const done = aieos(dir, ['gate', '--complete', '--json']);
     assert.equal(done.code, 0, done.stdout);
     assert.equal(state().state, 'COMPLETED');

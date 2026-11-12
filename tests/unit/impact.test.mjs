@@ -132,7 +132,7 @@ describe('IMP-2: path-scoped freshness', () => {
     assert.equal(r.code, 0, r.stdout + r.stderr);
     const e = r.json.evidence;
     assert.deepEqual(e.paths, ['src/a/**']);
-    assert.match(e.paths_fingerprint, /^git-paths:/);
+    assert.match(e.paths_fingerprint, /^git2-paths:/);
     assert.equal(e.scope, undefined);
     assert.equal(aieos(dir, ['check', 'run', 'CHK-ALL']).code, 0);
 
@@ -144,9 +144,9 @@ describe('IMP-2: path-scoped freshness', () => {
     const strict = aieos(dir, ['check', 'run', 'CHK-ALL', '--if-stale', '--json']);
     assert.ok(!strict.json.reused, 'a check without paths keeps the full-tree rule');
 
-    // The gate accepts the path-fresh PASS (CHK-ALL was just re-run in full).
+    // The gate accepts only whole-tree freshness: the path-fresh PASS does not count there (CHK-ALL was re-run in full).
     const gate = evaluateGate(dir);
-    assert.ok(!gate.unmet.some((u) => /CHK-AA .*stale/.test(u)), gate.unmet.join('\n'));
+    assert.ok(gate.unmet.some((u) => /CHK-AA PASS EV-\d+ is stale.*re-run it/.test(u)), gate.unmet.join('\n'));
     assert.ok(!gate.unmet.some((u) => /CHK-ALL/.test(u)), gate.unmet.join('\n'));
 
     // impact.enabled false restores strict full-tree freshness everywhere.

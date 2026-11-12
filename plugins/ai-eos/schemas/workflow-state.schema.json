@@ -6,7 +6,7 @@
   "required": ["schema_version", "workflow_id", "state", "created_at", "updated_at", "history", "tasks", "release"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "type": "integer", "minimum": 1, "description": "Checked against the versions this plugin supports by lib/schema.mjs (older: aieos migrate; newer: update the plugin)." },
     "workflow_id": { "type": "string", "pattern": "^WF-[0-9A-Za-z-]+$" },
     "state": { "$ref": "#/$defs/workflowState" },
     "created_at": { "type": "string", "format": "date-time" },

@@ -63,7 +63,7 @@ export function initWorkspace(root) {
 
   // Runtime churn stays out of git; evidence JSON and agent reports are committed for traceability.
   const ignore = `${ws.dot}/.gitignore`;
-  const IGNORED = ['checkpoints/', '*.lock', '*.tmp', 'locks.json', 'touched.json', 'prompts.jsonl', 'evidence/logs/', 'events.jsonl', 'events.1.jsonl', 'events.*.jsonl', 'verify-clock.json', 'usage.json', 'worktree.json', 'worktrees.json', 'session.json', 'notify.jsonl', 'notify.1.jsonl', 'prompts-paired.json', 'speculative.json', 'speculative/'];
+  const IGNORED = ['checkpoints/', '*.lock', '*.tmp', 'locks.json', 'touched.json', 'integration.json', 'prompts.jsonl', 'evidence/logs/', 'events.jsonl', 'events.1.jsonl', 'events.*.jsonl', 'verify-clock.json', 'usage.json', 'worktree.json', 'worktrees.json', 'session.json', 'notify.jsonl', 'notify.1.jsonl', 'prompts-paired.json', 'speculative.json', 'speculative/', 'state.json.bak', 'state.json.corrupt-*', '*.lock.stale.*', 'migrations/'];
   if (!exists(ignore)) {
     atomicWrite(ignore, `# Local-only AI-EOS files (evidence/*.json and reports/ stay committed)\n${IGNORED.join('\n')}\n`);
     track(ignore, true);

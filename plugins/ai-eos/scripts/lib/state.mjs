@@ -1,11 +1,12 @@
 // Workflow and task state machines persisted in engineering/.ai-eos/state.json.
 // History is append-only; illegal transitions throw.
+import { RuleError } from './errors.mjs';
 import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { notifyTransition } from './notify.mjs';
 import { workspace } from './paths.mjs';
 import { refreshProgress } from './progress.mjs';
-import { validateWith } from './schema.mjs';
+import { versionProblem, validateWith, SCHEMA_VERSIONS } from './schema.mjs';
 
 export const WORKFLOW_STATES = [
   'DRAFT', 'ANALYZING', 'PLANNING', 'AWAITING_APPROVAL', 'READY', 'IN_PROGRESS', 'INTEGRATING',
@@ -62,7 +63,7 @@ const TASK_TRANSITIONS = {
 export function newState({ workflowId } = {}) {
   const at = nowIso();
   return {
-    schema_version: 1,
+    schema_version: SCHEMA_VERSIONS['workflow-state'],
     workflow_id: workflowId || `WF-${at.slice(0, 10).replace(/-/g, '')}-${Math.random().toString(36).slice(2, 6)}`,
     state: 'DRAFT',
     created_at: at,
@@ -74,11 +75,25 @@ export function newState({ workflowId } = {}) {
   };
 }
 
+/** Refuse a state document written by another schema version (older: needs `aieos migrate`; newer: plugin too old). */
+export function assertStateVersion(state) {
+  const problem = versionProblem('workflow-state', state?.schema_version, 'state.json');
+  if (problem) throw new RuleError(problem);
+}
+
 export function loadState(root) {
-  const state = readJson(workspace(root).state, null);
+  let state;
+  try {
+    state = readJson(workspace(root).state, null);
+  } catch (err) {
+    throw new RuleError(`${err.message}. Run \`aieos doctor\` (then \`aieos doctor --repair\` to restore state.json from state.json.bak).`);
+  }
   if (!state) return null;
+  assertStateVersion(state);
   const errors = validateWith('workflow-state', state);
-  if (errors.length) throw new Error(`state.json is invalid: ${errors.slice(0, 5).join('; ')}`);
+  if (errors.length) {
+    throw new RuleError(`state.json is invalid: ${errors.slice(0, 5).join('; ')}. Run \`aieos doctor\` for recovery options.`);
+  }
   return state;
 }
 
@@ -113,6 +128,7 @@ export function setWorkflowState(root, to, { actor, reason = '' }) {
   let from = null;
   const result = updateJson(workspace(root).state, null, (state) => {
     if (!state) throw new Error('No AI-EOS workspace (run `aieos init`)');
+    assertStateVersion(state);
     const err = transitionError(state.state, to, actor);
     if (err) throw new Error(err);
     if (state.state !== to) {
@@ -146,6 +162,7 @@ export function setTaskState(root, taskId, to, { actor, reason = '', extra = {} 
   let from = null;
   const task = updateJson(workspace(root).state, null, (state) => {
     if (!state) throw new Error('No AI-EOS workspace (run `aieos init`)');
+    assertStateVersion(state);
     const at = nowIso();
     const task = state.tasks[taskId] || { state: 'PENDING', updated_at: at, history: [] };
     const err = taskTransitionError(task.state, to);
@@ -181,9 +198,36 @@ export function bumpCounter(root, name) {
   });
 }
 
+export const RELEASE_STATUSES = ['NOT_STARTED', 'PREPARED', 'AWAITING_APPROVAL', 'APPROVED', 'DEPLOYED', 'VALIDATED'];
+
+// NOT_STARTED -> AWAITING_APPROVAL (prepare) -> APPROVED (human approval) -> DEPLOYED -> VALIDATED.
+// AWAITING_APPROVAL -> AWAITING_APPROVAL is a re-prepare (new version, new notes); APPROVED -> AWAITING_APPROVAL is the
+// approval being invalidated by an edit; VALIDATED -> AWAITING_APPROVAL starts the next release. A DEPLOYED release must be
+// validated (or the workspace archived with --force) before another one is prepared. PREPARED is a legacy status that stays approvable.
+const RELEASE_TRANSITIONS = {
+  NOT_STARTED: ['PREPARED', 'AWAITING_APPROVAL'],
+  PREPARED: ['AWAITING_APPROVAL', 'APPROVED'],
+  AWAITING_APPROVAL: ['AWAITING_APPROVAL', 'PREPARED', 'APPROVED'],
+  APPROVED: ['AWAITING_APPROVAL', 'DEPLOYED'],
+  DEPLOYED: ['VALIDATED'],
+  VALIDATED: ['AWAITING_APPROVAL', 'PREPARED'],
+};
+
+/** Can the release move from `from` to `to`? Returns null or a reason string. */
+export function releaseTransitionError(from, to) {
+  if (!RELEASE_STATUSES.includes(to)) return `Unknown release status "${to}"`;
+  if (!RELEASE_STATUSES.includes(from)) return `Release status "${from}" is not recognised`;
+  if ((RELEASE_TRANSITIONS[from] || []).includes(to)) return null;
+  const allowed = RELEASE_TRANSITIONS[from] || [];
+  return `Illegal release transition ${from} -> ${to}${allowed.length ? ` (allowed from ${from}: ${allowed.join(', ')})` : ''}`;
+}
+
 export function setReleaseStatus(root, status, { version } = {}) {
   return updateJson(workspace(root).state, null, (state) => {
     if (!state) throw new Error('No AI-EOS workspace');
+    assertStateVersion(state);
+    const err = releaseTransitionError(state.release.status, status);
+    if (err) throw new RuleError(err);
     state.release.status = status;
     if (version !== undefined) state.release.version = version;
     state.release.updated_at = nowIso();

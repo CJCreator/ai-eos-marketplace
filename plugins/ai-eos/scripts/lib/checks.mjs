@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { activePolicy, park } from './autopilot.mjs';
+import { attributionOf, classifyFailure, concurrentCanExplain, concurrentStreak } from './attribution.mjs';
 import { loadConfig } from './config.mjs';
 import { appendEvent } from './events.mjs';
 import { failureSignature } from './failsig.mjs';
@@ -13,12 +15,13 @@ import { recordCheckTouches } from './touched.mjs';
 import { loadLocks } from './locks.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, listFiles, nowIso, readJson, sha256File, withLock } from './io.mjs';
 import { table, writeSection } from './markers.mjs';
-import { anyOverlap, matchAny } from './glob.mjs';
+import { matchAny } from './glob.mjs';
 import { aieosScript, relToRoot, toPosix, workspace } from './paths.mjs';
 import { loadPlan } from './plan.mjs';
 import { refreshProgress } from './progress.mjs';
 import { validateWith } from './schema.mjs';
 import { redact } from './secrets.mjs';
+import { loadState, taskState } from './state.mjs';
 
 export const VERDICTS = ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED', 'NOT APPLICABLE'];
 export const RECORDABLE = ['BLOCKED', 'SKIPPED', 'NOT APPLICABLE'];
@@ -317,7 +320,17 @@ function tail(text, lines = 40, chars = 4000) {
  * Execute a catalog check and record evidence. Never throws for command failures;
  * a failing command is a FAIL verdict. Returns the evidence record.
  */
-export function runCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint, locks, files = null, ignoreBaseline = false } = {}) {
+export function runCheck(root, checkId, opts = {}) {
+  const first = executeCheck(root, checkId, opts);
+  // A flaky result (same tree, a different failure) gets exactly one free retry, recorded as its own evidence with
+  // flaky_retry set. The first result stays on record as flaky and counts as no attempt; the retry decides: a PASS
+  // passes, a second failure on the same tree is real (classifyFailure never labels a retry flaky).
+  if (first.attribution === 'flaky') return executeCheck(root, checkId, { ...opts, retry: first.evidence_id });
+  return first;
+}
+
+/** Run one check command, classify a non-PASS and record the evidence. `retry` is the evidence id a free retry repeats. */
+function executeCheck(root, checkId, { recoveryId = null, attempt = null, fingerprint, locks, files = null, ignoreBaseline = false, scopeExtra = null, retry = null } = {}) {
   const catalog = buildCatalog(root);
   const check = catalog.get(checkId);
   if (!check) throw new Error(`Unknown check ${checkId}. Define it in ai-eos.config.json "checks" or a task's "validation".`);
@@ -445,20 +458,46 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
     const own = concurrency.owned || [];
     try { recordCheckTouches(root, mutated.filter((f) => !(own.length && matchAny(f, own, { anchored: true }))), { checkId: check.check_id }); } catch { /* attribution is best effort */ }
   }
-  if (scopeFiles) record.scope = { files: scopeFiles };
+  // scopeExtra: how `check run --for-task` mapped the files (coverage, covers, mapped_by); recorded with the scope.
+  if (scopeFiles) record.scope = { files: scopeFiles, ...(scopeExtra || {}) };
   if (scopedFingerprint) {
     record.scoped_fingerprint = scopedFingerprint;
     record.excluded_owned = concurrency.owned;
   }
-  // Rolling verification: a failure seen while other agents were mid-edit may be theirs, not a real regression.
-  // It is labelled concurrent and never counts as a recovery attempt (wave mode keeps 1.5.0 behaviour). A check that
-  // declares `paths` can only be disturbed by running tasks whose owned files overlap them: any other failure is real.
-  if (verdict !== 'PASS' && concurrency.tasks.length && verificationMode(root) === 'rolling' && concurrentCanExplain(check, concurrency)) {
-    record.concurrent = true;
-    record.attempt = null;
+  // Attribution: a non-PASS is real, concurrent (running tasks may explain it), environmental or flaky. Only a real
+  // failure counts as a recovery attempt and may open a recovery item; the verdict itself is never changed. Wave mode
+  // (1.5.0) never tolerates a failure taken while tasks run. A check that declares `paths` can only be disturbed by
+  // running tasks whose owned files overlap them: any other failure is real.
+  if (verdict !== 'PASS') {
+    const planTasks = loadPlan(root).plan?.tasks || [];
+    const states = loadState(root);
+    const c = classifyFailure({
+      check,
+      exec: { spawnFailed, output: combined },
+      signature: signature?.hash ?? null,
+      running: concurrency,
+      owners: (file) => planTasks.filter((t) => matchAny(file, t.files_owned || [], ANCHORED)).map((t) => t.task_id),
+      stateOf: (taskId) => taskState(states, taskId),
+      tree: testedFingerprint,
+      scopedFor: (exclude) => treeFingerprint(root, { exclude }),
+      previous: latestRun(listEvidence(root), check.check_id),
+      rolling: verificationMode(root) === 'rolling',
+      retry: Boolean(retry),
+    });
+    record.attribution = c.attribution;
+    record.attribution_reason = c.reason;
+    if (c.attributed_tasks?.length) record.attributed_tasks = c.attributed_tasks;
+    if (c.attribution === 'concurrent') record.concurrent = true;
+    if (c.attribution !== 'real') record.attempt = null;
+  }
+  if (retry) {
+    record.flaky_retry = true;
+    record.retry_of = retry;
   }
   writeEvidence(root, record);
   if (process.env.AIEOS_SKIP_RENDER !== '1') renderChecks(root); // run-many renders once after its batch
+  updateDispatchHold(root, record);
+  parkEnvironment(root, check, record);
   checkEvent(root, record);
   return record;
 }
@@ -470,6 +509,83 @@ export function runCheck(root, checkId, { recoveryId = null, attempt = null, fin
 export function baselineOf(root, checkId) {
   const entry = loadConfig(root).config.checks?.find((c) => c.check_id === checkId);
   return entry?.baseline ?? null;
+}
+
+const ANCHORED = Object.freeze({ anchored: true });
+
+/** The latest run of a check that did not PASS (FAIL or BLOCKED by the command, not a recorded verdict). */
+function latestRun(evidence, checkId) {
+  let last = null;
+  for (const e of evidence) {
+    if (e.check_id === checkId && e.recorded_by === 'aieos check run' && ['FAIL', 'BLOCKED'].includes(e.verdict)) last = e;
+  }
+  return last;
+}
+
+/** The dispatch hold file (see updateDispatchHold). */
+export const holdPath = (root) => path.join(workspace(root).dot, 'dispatch-hold.json');
+
+/**
+ * The dispatch hold written when a check's concurrent FAILs reach settle.concurrent_fail_limit in a row:
+ * { check_id, since, evidence_id, paths } (paths are the check's declared paths, [] when it has none), or null.
+ * Dispatch reads it through activeHold, which releases it once nothing running can explain the check's failures.
+ */
+export function readHold(root) {
+  const hold = readJson(holdPath(root), null);
+  if (!hold?.check_id) return null;
+  const check = buildCatalog(root).get(hold.check_id);
+  return check ? { ...hold, paths: check.paths || [] } : null;
+}
+
+function concurrentFailLimit(root) {
+  const limit = loadConfig(root).config?.settle?.concurrent_fail_limit;
+  return Number.isInteger(limit) && limit >= 1 ? limit : 3;
+}
+
+/**
+ * Dispatch hold bookkeeping, called after every recorded run. A PASS or a real result clears the hold. A concurrent
+ * FAIL that completes `settle.concurrent_fail_limit` concurrent FAILs in a row since the check's last PASS writes it
+ * (the check's paths decide which tasks it stops). Environment and flaky results leave it as it is.
+ */
+export function updateDispatchHold(root, record) {
+  const attribution = attributionOf(record);
+  if (record.verdict === 'PASS' || attribution === 'real') {
+    try { fs.unlinkSync(holdPath(root)); } catch { /* no hold */ }
+    return;
+  }
+  if (attribution !== 'concurrent') return;
+  const streak = concurrentStreak(listEvidence(root), record.check_id);
+  if (streak.count >= concurrentFailLimit(root)) {
+    atomicWriteJson(holdPath(root), { check_id: record.check_id, since: streak.since, evidence_id: record.evidence_id });
+  }
+}
+
+/**
+ * Does the hold still apply? The hold exists to give the overlapping running tasks time to finish editing, so it is
+ * released (file removed, null returned) as soon as no running task could explain the held check's failures: that is
+ * the same rule that labels a failure concurrent. With nothing running the hold is gone, so it cannot deadlock dispatch.
+ */
+export function activeHold(root, locks) {
+  const hold = readHold(root);
+  if (!hold) return null;
+  const check = buildCatalog(root).get(hold.check_id);
+  if (concurrentCanExplain(check, concurrentSnapshot(root, locks))) return hold;
+  try { fs.unlinkSync(holdPath(root)); } catch { /* already gone */ }
+  return null;
+}
+
+/** An environment FAIL under a valid autopilot policy goes to the developer's inbox (it is not the code's fault). */
+function parkEnvironment(root, check, record) {
+  if (record.attribution !== 'environment' || !activePolicy(root)) return;
+  const states = loadState(root);
+  park(root, {
+    kind: 'environment',
+    summary: `${check.check_id} failed for an environment reason (${record.attribution_reason}); the code may be fine`,
+    detail: { check_id: check.check_id, evidence_id: record.evidence_id, reason: record.attribution_reason, excerpt: String(record.failure_details || '').slice(-800) },
+    options: ['fixed', 'leave'],
+    blocks: (check.task_ids || []).filter((t) => taskState(states, t) === 'REPORTED'),
+    key: `environment:${check.check_id}`,
+  });
 }
 
 /** True when a FAIL names failing tests and every one is in the check's baseline (a failure that predates the workflow). */
@@ -494,16 +610,8 @@ export function concurrentSnapshot(root, locks) {
   return { tasks, owned, entries: list.map((l) => ({ task_id: l.task_id, files_owned: l.files_owned || [] })) };
 }
 
-/**
- * May the running tasks of `snapshot` (concurrentSnapshot) explain a failure of `check`? A check without `paths`
- * can fail because of any file, so any running task can. A check with `paths` reads only the files they match:
- * only a running task whose owned files overlap those paths can have broken it (anchored ownership semantics).
- */
-export function concurrentCanExplain(check, snapshot) {
-  if (!snapshot.tasks.length) return false;
-  if (!check?.paths?.length) return true;
-  return snapshot.entries.some((l) => anyOverlap(l.files_owned, check.paths, { anchored: true }));
-}
+// The pure rule lives with the other attribution rules (lib/attribution.mjs); kept exported here for its callers.
+export { concurrentCanExplain };
 
 /** The message for a FAIL taken while other tasks were running. */
 export function concurrentMessage(evidence) {
@@ -516,6 +624,7 @@ function checkEvent(root, record, { reused = false } = {}) {
     check_id: record.check_id, verdict: record.verdict, evidence_id: record.evidence_id, reused,
     duration_ms: record.duration_ms ?? 0, recovery_id: record.recovery_id ?? null, attempt: record.attempt ?? null,
     concurrent: Boolean(record.concurrent), concurrent_tasks: record.concurrent_tasks ?? [],
+    attribution: record.attribution ?? null, flaky_retry: Boolean(record.flaky_retry),
   });
   if (!reused) refreshProgress(root);
 }

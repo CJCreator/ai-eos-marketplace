@@ -13,7 +13,7 @@ import { validateWith } from '../lib/schema.mjs';
 
 const TMP_STALE_MS = 60 * 1000;
 const RESERVATION_STALE_MS = 10 * 60 * 1000;
-const MIN_NODE = 18;
+const MIN_NODE = 20;
 
 function relOf(ws, p) {
   return path.relative(ws.root, p).replace(/\\/g, '/');
@@ -129,7 +129,7 @@ export function runDoctor(root, { repair = false } = {}) {
   const staleFiles = [];
   const visit = (full, name) => {
     const label = relOf(ws, full);
-    if (/\.lock$/.test(name) || /\.lock\.stale\.[^/]+$/.test(name)) {
+    if (/\.lock(\.break)?$/.test(name) || /\.lock\.stale\.[^/]+$/.test(name)) {
       const reason = /\.lock\.stale\./.test(name) ? 'leftover of a broken lock' : lockStaleReason(full, 15000);
       if (reason) {
         add('warn', 'stale-lock', `${label} is stale (${reason})`, { file: label, fixable: true });

@@ -144,33 +144,41 @@ export function lockStaleReason(lockPath, staleMs) {
 }
 
 /**
- * Break a stale lock. The file is renamed to a unique name first: of several waiters only the one whose rename
- * succeeds proceeds, so two waiters can never both "win" and both enter the critical section.
+ * Break a stale lock. Breaking is serialized by a short-lived breaker file (`<lock>.break`, created exclusively):
+ * the staleness check is repeated while holding it and only then is the lock removed. A lock that changed hands
+ * since the first look is therefore judged again (its new holder is alive) and left alone, and nobody can create
+ * the lock between that second check and the removal, because the stale file still occupies the name.
+ * Returns true when this call removed the lock; false means "retry later".
  */
 function breakStale(lockPath, staleMs) {
-  const before = lockStaleReason(lockPath, staleMs);
-  if (!before) return false;
-  let seen;
-  try { seen = fs.readFileSync(lockPath, 'utf8'); } catch { return false; }
-  const grave = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  if (!lockStaleReason(lockPath, staleMs)) return false;
+  const breaker = `${lockPath}.break`;
+  let fd;
   try {
-    fs.renameSync(lockPath, grave);
+    fd = fs.openSync(breaker, 'wx');
+  } catch (err) {
+    // Another process is breaking it. A breaker left by a crashed process is removed once it is clearly orphaned.
+    if (err.code === 'EEXIST' && lockStaleReason(breaker, Math.min(staleMs, 2000))) {
+      try { fs.unlinkSync(breaker); } catch { /* somebody else removed it */ }
+    }
+    return false;
+  }
+  try {
+    fs.writeSync(fd, `${process.pid} ${HOST} ${crypto.randomBytes(8).toString('hex')} ${nowIso()}`);
+    if (!lockStaleReason(lockPath, staleMs)) return false;
+    fs.unlinkSync(lockPath);
+    return true;
   } catch {
-    return false; // somebody else broke it (or released it) first
+    return false;
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    try { fs.unlinkSync(breaker); } catch { /* already removed */ }
   }
-  let moved = null;
-  try { moved = fs.readFileSync(grave, 'utf8'); } catch { /* ignore */ }
-  if (moved !== null && moved !== seen) {
-    // Between judging and renaming, the lock changed hands: we moved a live lock. Put it back if the name is free.
-    try { fs.linkSync(grave, lockPath); } catch { /* a newer holder exists; the displaced one detects the loss at release */ }
-  }
-  try { fs.unlinkSync(grave); } catch { /* best effort */ }
-  return moved === seen;
 }
 
 /**
  * Run fn while holding an exclusive lock file. A lock is broken only when its holder (same machine) is dead,
- * or when it is far past staleMs; breaking is a rename, so exactly one waiter wins. Release removes the file
+ * or when it is far past staleMs; breaking is serialized and re-checked, so exactly one waiter wins. Release removes the file
  * only while it still carries this holder's token.
  */
 export function withLock(lockPath, fn, { timeoutMs = 8000, staleMs = 15000 } = {}) {

@@ -25,10 +25,16 @@ test('release-tags workflow has the required structure', () => {
   assert.ok(!/\t/.test(wf), 'no tab characters in YAML');
 });
 
-test('ci: timeouts and advisory macOS', () => {
+test('ci: timeouts, required macOS, Node 20/22 matrix, fast gate first', () => {
   const ci = read('.github', 'workflows', 'ci.yml');
   assert.equal((ci.match(/timeout-minutes: 25/g) || []).length, 2, 'self-tests and validate have a timeout');
-  assert.match(ci, /continue-on-error: \$\{\{ matrix\.os == 'macos-latest' \}\}/);
+  assert.ok(!/continue-on-error/.test(ci), 'macOS is a required job: no continue-on-error');
+  assert.match(ci, /os: \[ubuntu-latest, windows-latest, macos-latest\]/);
+  assert.match(ci, /node: \[20, 22\]/);
+  assert.match(ci, /^ {2}fast:/m);
+  assert.match(ci, /needs: fast/);
+  assert.match(ci, /npm run lint/);
+  assert.match(ci, /npm run typecheck/);
 });
 
 test('versions: template pin equals v<plugin version>; marketplace and plugin agree', () => {

@@ -1,7 +1,7 @@
 // The band above the prompt: full at 160 columns, collapsed to 40 under 80, silent without a workspace.
 import { expect, test } from 'claude-code/testing'
 
-import { EMPTY_BOARD, EMPTY_USAGE } from './contract'
+import { DEFAULT_MAX_PARALLEL_AGENTS, EMPTY_BOARD, EMPTY_USAGE } from './contract'
 import type { Board } from './contract'
 
 const NOW = 1_700_000_000_000
@@ -44,7 +44,7 @@ test('the band shows the state, the percent, the wave glyphs and the context fil
     const head = await ui.find({ type: 'Text', text: /IN_PROGRESS/ })
     expect(head?.text).toMatch(/AI-EOS {2}IN_PROGRESS {2}[▰▱▶▬]{10} 62 %/)
     expect((await ui.find({ type: 'Text', text: /BE-002/ }))?.text).toBe('●BE-002')
-    expect((await ui.find({ type: 'Text', text: /slots/ }))?.text).toBe('▶ 2/7 slots')
+    expect((await ui.find({ type: 'Text', text: /slots/ }))?.text).toBe(`▶ 2/${DEFAULT_MAX_PARALLEL_AGENTS} slots`)
     expect((await ui.find({ type: 'Text', text: /BE-003/ }))?.text).toBe('○BE-003')
     expect((await ui.find({ type: 'Text', text: /^✔1$/ }))?.props.bold).toBe(true)
     expect((await ui.find({ type: 'Text', text: /tok/ }))?.text).toMatch(/⏱ 04:12 {3}⬡ 41\.2k tok · \$0\.38/)

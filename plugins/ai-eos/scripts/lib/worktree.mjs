@@ -152,6 +152,8 @@ export async function createWorktree(root, name, { base } = {}) {
     throw new RuleError(`Branch ${branch} already exists; pick another name, or delete the branch yourself (\`git branch -d ${branch}\`) if it is merged`);
   }
   const ref = typeof base === 'string' && base ? base : 'HEAD';
+  // A ref is never an option: `--base --foo` must not reach git as a flag.
+  if (ref.startsWith('-')) throw new UsageError(`--base must be a branch, tag or commit, not an option (got ${JSON.stringify(ref)})`);
   const baseSha = git(mainRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   if (!baseSha.ok) {
     throw new RuleError(ref === 'HEAD' ? 'The repository has no commit yet: commit something first (a worktree starts from a commit)' : `Unknown base ref "${ref}"`);
@@ -254,6 +256,15 @@ export function worktreeStatus(mainRoot, entry, { known = null, self = null } = 
     } else row.status = s ? 'foreign' : 'no-workspace';
   }
   try { row.merged = isMerged(mainRoot, entry); } catch { row.merged = false; }
+  // Merge guard: a branch that carries changes to the live workspace (its workflow was committed unarchived, or the
+  // archive's base restore was not committed) collides with other branches on EV-0001, F-001, state.json, ...
+  row.live_workspace_files = [];
+  try {
+    if (entry.base) {
+      const d = git(mainRoot, ['diff', '--name-only', '-z', entry.base, `refs/heads/${entry.branch}`, '--', 'engineering/.ai-eos']);
+      if (d.ok) row.live_workspace_files = d.stdout.split('\0').filter(Boolean);
+    }
+  } catch { /* advisory */ }
   return row;
 }
 

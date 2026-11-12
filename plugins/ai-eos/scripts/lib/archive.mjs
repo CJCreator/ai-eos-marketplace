@@ -16,7 +16,12 @@ import { restoreBaseWorkspace } from './worktree.mjs';
 const KEPT_MARKDOWN = new Set(['requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md']);
 const RUNTIME_JSON = ['approvals', 'locks', 'recovery', 'findings', 'touched'];
 // Workflow records without a workspace() key (incremental code review).
-const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json', 'verify-clock.json'];
+const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json', 'verify-clock.json', 'speculative.json', 'snapshots.json', 'integration.json'];
+// Runtime directories (copies of user files made for rollback): removed on reset and never copied to the archive.
+const RUNTIME_DOT_DIRS = ['speculative', 'snapshots'];
+// Names under .ai-eos/ the archive never copies: rollback snapshots hold raw copies of user files (possibly .env
+// files), and lock/tmp files are process churn.
+const NOT_ARCHIVED = new Set([...RUNTIME_DOT_DIRS, 'speculative.json', 'snapshots.json']);
 
 /** Rewrite `| Status | <old> |` to `implemented` inside the sections of the given requirement IDs. */
 export function markRequirementsImplemented(text, ids) {
@@ -48,10 +53,30 @@ export function markRequirementsImplemented(text, ids) {
   return { text: lines.join('\n'), changed: [...new Set(changed)] };
 }
 
-function copyInto(src, dest) {
+function copyInto(src, dest, keep = null) {
   if (!exists(src)) return false;
-  fs.cpSync(src, dest, { recursive: true });
+  fs.cpSync(src, dest, {
+    recursive: true,
+    filter: keep ? (from) => { const rel = path.relative(src, from).split(path.sep).join('/'); return !rel || keep(rel); } : undefined,
+  });
   return true;
+}
+
+/**
+ * The finished archive of workflow `id` ({ dir (relative to root), final_state }), or null. A directory counts only
+ * when its archive.json (written after the copy) names this workflow id: a copy a crash interrupted does not.
+ */
+export function completeArchive(root, id) {
+  const base = path.join(workspace(root).eng, 'archive');
+  let names = [];
+  try { names = fs.readdirSync(base); } catch { return null; }
+  for (const n of names.filter((x) => x === id || x.startsWith(`${id}-`)).sort().reverse()) {
+    try {
+      const a = JSON.parse(fs.readFileSync(path.join(base, n, 'archive.json'), 'utf8'));
+      if (a?.workflow_id === id) return { dir: path.relative(root, path.join(base, n)).replace(/\\/g, '/'), final_state: a.final_state ?? null };
+    } catch { /* not this one */ }
+  }
+  return null;
 }
 
 /**
@@ -75,9 +100,10 @@ export function resetLiveWorkspace(root, { workflowId, archivedTo = null } = {})
   };
   for (const key of RUNTIME_JSON) rm(ws[key]);
   for (const name of RUNTIME_DOT_FILES) rm(`${ws.dot}/${name}`);
-  for (const target of [ws.tasks, ws.state, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, ...rotatedEventFiles(root), `${ws.dot}/usage.json`]) rm(target);
+  // ws.state is replaced in place below, never removed first: a crash must not leave the workspace without a state.
+  for (const target of [ws.tasks, `${ws.dot}/prompts.jsonl`, `${ws.dot}/events.jsonl`, ...rotatedEventFiles(root), `${ws.dot}/usage.json`]) rm(target);
   // analysis/ and drafts/ hold the fan-out fragments and plan drafts (P11/P12) of this workflow.
-  for (const d of [ws.reports, ws.evidence, ws.checkpoints, `${ws.dot}/analysis`, `${ws.dot}/drafts`]) rm(d, true);
+  for (const d of [ws.reports, ws.evidence, ws.checkpoints, `${ws.dot}/analysis`, `${ws.dot}/drafts`, ...RUNTIME_DOT_DIRS.map((n) => `${ws.dot}/${n}`)]) rm(d, true);
   for (const lock of fs.existsSync(ws.dot) ? fs.readdirSync(ws.dot).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')) : []) rm(path.join(ws.dot, lock));
   if (failed.length) {
     const where = archivedTo ? `Archive copied to ${archivedTo} but the` : 'The';
@@ -85,7 +111,7 @@ export function resetLiveWorkspace(root, { workflowId, archivedTo = null } = {})
   }
   atomicWriteJson(ws.state, newState({ workflowId }));
   initWorkspace(root);
-  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, review, adhoc, prompts, events, usage, reports, evidence, checkpoints, analysis, drafts)');
+  reset.push('.ai-eos (state, tasks, approvals, locks, recovery, findings, touched, integration, snapshots, speculative, review, adhoc, prompts, events, usage, reports, evidence, checkpoints, analysis, drafts)');
   return reset;
 }
 
@@ -99,30 +125,43 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
   const id = state.workflow_id || `WF-${nowIso().slice(0, 10)}`;
   const stamp = nowIso().replace(/[:.]/g, '-');
   let dir = path.join(ws.eng, 'archive', id);
-  if (exists(dir)) dir = `${dir}-${stamp}`;
-  ensureDir(dir);
+  // A re-run after a crash (the live workspace is only replaced at the very end): reuse the finished copy of this
+  // workflow, discard an unfinished one (no archive.json yet), and only otherwise pick a new directory.
+  const existing = completeArchive(root, id);
+  const reuse = existing !== null;
+  if (reuse) dir = path.join(root, existing.dir);
+  else if (exists(dir)) {
+    if (exists(path.join(dir, 'archive.json'))) dir = `${dir}-${stamp}`;
+    else fs.rmSync(dir, { recursive: true, force: true });
+  }
+  if (!reuse) ensureDir(dir);
 
   // 1. Copy everything: Markdown artifacts, config, and the engine records (including evidence logs).
   const copied = [];
-  for (const name of ENGINEERING_FILES) {
-    if (copyInto(ws.md(name), path.join(dir, name))) copied.push(name);
-  }
-  if (copyInto(ws.config, path.join(dir, 'ai-eos.config.json'))) copied.push('ai-eos.config.json');
-  if (copyInto(ws.dot, path.join(dir, '.ai-eos'))) {
-    copied.push('.ai-eos/');
-    // The live workspace ignores runtime churn; the archive keeps everything, so drop the copied ignore file.
-    try { fs.rmSync(path.join(dir, '.ai-eos', '.gitignore'), { force: true }); } catch { /* ignore */ }
+  if (!reuse) {
+    for (const name of ENGINEERING_FILES) {
+      if (copyInto(ws.md(name), path.join(dir, name))) copied.push(name);
+    }
+    if (copyInto(ws.config, path.join(dir, 'ai-eos.config.json'))) copied.push('ai-eos.config.json');
+    // The copied .gitignore stays: logs, prompts, touch records and the like were git-ignored in the live
+    // workspace and must not become committable just because the workflow was archived.
+    if (copyInto(ws.dot, path.join(dir, '.ai-eos'), (rel) => !NOT_ARCHIVED.has(rel.split('/')[0]) && !/\.(lock|tmp)$/.test(rel))) {
+      copied.push('.ai-eos/');
+    }
   }
   // Agents' scratch notes belong to the workflow they were written in.
   const notes = path.join(ws.eng, 'notes');
-  if (copyInto(notes, path.join(dir, 'notes'))) {
+  if (!reuse && copyInto(notes, path.join(dir, 'notes'))) {
     copied.push('notes/');
-    try { fs.rmSync(notes, { recursive: true, force: true }); } catch { /* ignore */ }
   }
-  atomicWriteJson(path.join(dir, 'archive.json'), {
-    workflow_id: id, archived_at: nowIso(), final_state: state.state, reason,
-    tasks: Object.fromEntries(Object.entries(state.tasks || {}).map(([k, v]) => [k, v.state])),
-  });
+  // archive.json is written last: its presence means the copy is complete (see completeArchive).
+  if (!reuse) {
+    atomicWriteJson(path.join(dir, 'archive.json'), {
+      workflow_id: id, archived_at: nowIso(), final_state: state.state, reason,
+      tasks: Object.fromEntries(Object.entries(state.tasks || {}).map(([k, v]) => [k, v.state])),
+    });
+  }
+  try { fs.rmSync(notes, { recursive: true, force: true }); } catch { /* ignore */ }
 
   // 2. Requirements verified by this workflow become `implemented` (closed; new work needs new REQ IDs).
   const trace = buildTrace(root);

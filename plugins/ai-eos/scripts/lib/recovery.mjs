@@ -97,6 +97,8 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
     return { item: fresh, created: true };
   });
 
+  // Idempotent side effects. They run for an already-open item too, so a crash between the record write above and
+  // the lines below converges when `recovery open` is run again (the item is then `created: false`).
   if (created) {
     recoveryEvent(root, item, 'opened');
     log(root, [
@@ -111,15 +113,47 @@ export function openRecovery(root, { checkId, category = 'other', note = '' }) {
       item.failure_excerpt || '(empty)',
       '```',
     ].join('\n'));
-    const state = loadState(root);
-    if (state.state === 'VERIFYING') {
-      setWorkflowState(root, 'RECOVERING', { actor: 'engine:recovery', reason: `${item.id} opened for ${checkId}` });
-    }
-    renderRecovery(root);
-    // A failing task cannot stay the base of speculative starts: cancel and revert its dependents (1.9).
-    for (const t of item.task_ids) cancelSpeculative(root, t);
   }
+  const state = loadState(root);
+  if (state.state === 'VERIFYING') {
+    setWorkflowState(root, 'RECOVERING', { actor: 'engine:recovery', reason: `${item.id} opened for ${checkId}` });
+  }
+  renderRecovery(root);
+  // A failing task cannot stay the base of speculative starts: cancel and revert its dependents (1.9).
+  for (const t of item.task_ids) cancelSpeculative(root, t);
   return { item, created };
+}
+
+/**
+ * Bring the workflow state in line with the recovery items after a crash between the two writes (the item is
+ * updated first, the workflow and the tasks after). Idempotent; returns the actions taken.
+ *   - an item BLOCKED (not waiting for an autopilot re-plan) while the workflow is still running -> its tasks that
+ *     have reported go BLOCKED and the workflow goes BLOCKED (actor engine:recovery);
+ *   - no unresolved item left while the workflow is RECOVERING -> VERIFYING.
+ */
+export function reconcileRecovery(root) {
+  const actions = [];
+  let state;
+  try { state = loadState(root); } catch { return actions; }
+  if (!state) return actions;
+  const items = loadRecovery(root).items;
+  const stuck = items.filter((i) => i.status === 'BLOCKED' && !i.awaiting_replan);
+  if (stuck.length && ['IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'].includes(state.state)) {
+    const item = stuck[0];
+    for (const taskId of stuck.flatMap((i) => i.task_ids || [])) {
+      if (['PENDING', 'READY', 'IN_PROGRESS', 'BLOCKED', 'FAILED'].includes(taskState(state, taskId))) continue;
+      try {
+        setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} exhausted ${item.max_attempts} attempts (reconciled)` });
+        actions.push({ action: 'task_blocked', task_id: taskId });
+      } catch { /* a concurrent or illegal transition is left as it is */ }
+    }
+    setWorkflowState(root, 'BLOCKED', { actor: 'engine:recovery', reason: `${item.id} (${item.check_id}) is BLOCKED after ${item.attempts.length} attempts (reconciled)` });
+    actions.push({ action: 'workflow_blocked', recovery_id: item.id });
+  } else if (state.state === 'RECOVERING' && !items.some((i) => i.status === 'OPEN' || i.status === 'BLOCKED')) {
+    setWorkflowState(root, 'VERIFYING', { actor: 'engine:recovery', reason: 'no unresolved recovery item (reconciled)' });
+    actions.push({ action: 'workflow_verifying' });
+  }
+  return actions;
 }
 
 export function addNote(root, recId, { rootCause, correction }) {

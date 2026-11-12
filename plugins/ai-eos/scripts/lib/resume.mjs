@@ -20,6 +20,7 @@ import { appendEvent, readEvents } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { annotateLocks, loadLocks, removeLock } from './locks.mjs';
 import { workspace } from './paths.mjs';
+import { reconcileRecovery } from './recovery.mjs';
 import { loadState, setTaskState, taskState } from './state.mjs';
 
 export const SESSION_FILE = 'session.json';
@@ -49,7 +50,7 @@ export function loadSession(root) {
 // are never orphans. `startup` and `resume` (a new `claude` process) start a new process.
 const SAME_PROCESS = new Set(['clear', 'compact']);
 
-export function recordSessionStart(root, sessionId, { now = nowIso(), source = null } = {}) {
+export function recordSessionStart(root, sessionId, { now = nowIso(), source = null, hostVersion = null } = {}) {
   if (!sessionId) return { session: loadSession(root), changed: false, previous_session_id: null };
   let prevId = null;
   let changed = false;
@@ -67,7 +68,7 @@ export function recordSessionStart(root, sessionId, { now = nowIso(), source = n
     }
     // updateJson writes back the object it passed in: replace its contents in place.
     for (const k of Object.keys(data)) delete data[k];
-    Object.assign(data, { session_id: sessionId, started_at: now, process, process_started_at: processStartedAt, previous: previous.slice(-MAX_PREVIOUS) });
+    Object.assign(data, { session_id: sessionId, started_at: now, process, process_started_at: processStartedAt, previous: previous.slice(-MAX_PREVIOUS), host_version: hostVersion });
     return { ...data };
   });
   return { session, changed, previous_session_id: prevId };
@@ -212,5 +213,8 @@ export function applyResume(root, opts = {}) {
       tasks_ready: done.filter((d) => d.action === 'task_ready').map((d) => d.task_id),
     });
   }
-  return { ...report, applied: true, done };
+  // A crash between a recovery item's BLOCKED write and the workflow's leaves them out of step: converge them.
+  let reconciled = [];
+  try { reconciled = reconcileRecovery(root); } catch { /* left for `aieos state` and the gate */ }
+  return { ...report, applied: true, done, reconciled };
 }

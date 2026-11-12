@@ -2,10 +2,9 @@
 // The agent's ad-hoc reservation (adhoc.json, Q3) is released once it really stops, after its report.
 import { releaseByAgent } from '../../scripts/lib/adhoc.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
-import { updateJson } from '../../scripts/lib/io.mjs';
-import { hasWorkspace, workspace } from '../../scripts/lib/paths.mjs';
+import { hasWorkspace } from '../../scripts/lib/paths.mjs';
 import { PLUGIN_PREFIX } from '../../scripts/lib/plan.mjs';
-import { extractReport, normalizeReportPaths, storeReport, validateReport } from '../../scripts/lib/reports.mjs';
+import { extractReport, normalizeReportPaths, rejectReport, storeReport, validateReport } from '../../scripts/lib/reports.mjs';
 import { appendEvent } from '../../scripts/lib/events.mjs';
 
 const FIELDS = 'task_id, agent, status, requirements_addressed, files_inspected, files_created, files_modified, implementation_summary, tests_executed, evidence, blockers, risks, handoff';
@@ -60,13 +59,14 @@ runHook('subagent-stop', async (input) => {
       return;
     }
     logStop();
-    if (ws && report?.task_id) {
-      updateJson(workspace(root).state, null, (state) => {
-        if (state?.tasks?.[report.task_id]) state.tasks[report.task_id].report_invalid = true;
-      });
+    let rejected = null;
+    if (ws) {
+      try {
+        rejected = rejectReport(root, { message: input.last_assistant_message, errors, agentId: input.agent_id || null, agentType });
+      } catch { /* the stop itself must still go through */ }
     }
     releaseOwn();
-    emit({ systemMessage: `AI-EOS: ${agentType} stopped without a valid report (${errors[0]}). Its task stays unverified.` });
+    emit({ systemMessage: `AI-EOS: ${agentType} stopped without a valid report (${errors[0]}).${rejected?.task_id ? ` ${rejected.task_id}${rejected.transition ? ' is FAILED and its lock released' : ' stays unverified'}; its final message is in ${rejected.file}.` : ' Its task stays unverified.'}` });
     return;
   }
   if (!ws) return;

@@ -1,10 +1,11 @@
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { concurrentMessage } from '../lib/checks.mjs';
-import { addNote, loadRecovery, openRecovery, renderRecovery, runCheckWithRecovery } from '../lib/recovery.mjs';
+import { addNote, loadRecovery, openRecovery, reconcileRecovery, renderRecovery, runCheckWithRecovery } from '../lib/recovery.mjs';
 
 export async function run({ root, args, flags, out }) {
   const [sub = 'list', recId] = args;
   if (sub === 'list') {
+    try { reconcileRecovery(root); } catch { /* listing never fails on a state mismatch */ }
     const { items } = loadRecovery(root);
     renderRecovery(root);
     out.print(
@@ -29,7 +30,11 @@ export async function run({ root, args, flags, out }) {
     if (!recId) throw new UsageError('Usage: aieos recovery attempt <REC>');
     const item = loadRecovery(root).items.find((i) => i.id === recId);
     if (!item) throw new RuleError(`Unknown recovery item ${recId}`);
-    if (item.status !== 'OPEN') throw new RuleError(`${recId} is ${item.status}`);
+    if (item.status !== 'OPEN') {
+      // A BLOCKED item whose workflow never reached BLOCKED (a crash between the two writes): finish the escalation.
+      if (item.status === 'BLOCKED') { try { reconcileRecovery(root); } catch { /* reported below */ } }
+      throw new RuleError(`${recId} is ${item.status}`);
+    }
     const { evidence, recovery } = runCheckWithRecovery(root, item.check_id);
     const note = evidence.concurrent ? ` — ${concurrentMessage(evidence)}` : '';
     out.print(`${recovery.id} attempt ${recovery.attempts.length}/${recovery.max_attempts}: ${evidence.verdict}${evidence.concurrent ? ' (concurrent)' : ''} (${evidence.evidence_id}) → ${recovery.status}${note}`, { evidence, recovery, concurrent: Boolean(evidence.concurrent) });

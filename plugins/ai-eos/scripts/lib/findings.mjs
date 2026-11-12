@@ -3,6 +3,7 @@ import { RuleError } from './errors.mjs';
 import { exists, nowIso, readJson, updateJson } from './io.mjs';
 import { table, writeSection } from './markers.mjs';
 import { workspace } from './paths.mjs';
+import { redact } from './secrets.mjs';
 
 export const SEVERITIES = ['blocker', 'major', 'minor', 'info'];
 const EMPTY = { findings: [] };
@@ -15,7 +16,9 @@ export function openBlockers(root) {
   return loadFindings(root).findings.filter((f) => f.severity === 'blocker' && f.status === 'open');
 }
 
-export function addFinding(root, f) {
+export function addFinding(root, input) {
+  // Titles and recommendations come from agents and the CLI: never persist a token they quote.
+  const f = { ...input, title: input.title == null ? input.title : redact(String(input.title)), recommendation: input.recommendation ? redact(String(input.recommendation)) : input.recommendation, file: input.file ? redact(String(input.file)) : input.file };
   if (!SEVERITIES.includes(f.severity)) throw new RuleError(`--severity must be one of ${SEVERITIES.join(', ')}`);
   if (!f.title || f.title.length < 3) throw new RuleError('--title is required');
   const finding = updateJson(workspace(root).findings, EMPTY, (data) => {

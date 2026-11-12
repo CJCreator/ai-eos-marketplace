@@ -5,12 +5,25 @@ import { evaluateGate } from '../../scripts/lib/gate.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
 import { hasWorkspace } from '../../scripts/lib/paths.mjs';
 import { loadRecovery } from '../../scripts/lib/recovery.mjs';
-import { loadState } from '../../scripts/lib/state.mjs';
+import { loadState, setWorkflowState } from '../../scripts/lib/state.mjs';
 
 runHook('stop', async (input) => {
-  if (input.stop_hook_active) return;
   const root = hookRoot(input);
   if (!hasWorkspace(root)) return;
+  if (input.stop_hook_active) {
+    // The block below was already used once and the session ends anyway. Do not leave the record claiming a
+    // completion the gate rejects: a workflow marked COMPLETED whose gate fails goes back to VERIFYING.
+    try {
+      if (loadState(root).state === 'COMPLETED') {
+        const gate = evaluateGate(root);
+        if (!gate.ok) {
+          setWorkflowState(root, 'VERIFYING', { actor: 'engine:gate', reason: `the completion gate no longer passes at session end: ${gate.unmet.slice(0, 3).join('; ')}` });
+          emit({ systemMessage: `AI-EOS: the workflow is no longer COMPLETED (back to VERIFYING): ${gate.unmet[0]}.` });
+        }
+      }
+    } catch { /* the second stop never fails the session */ }
+    return;
+  }
   const state = loadState(root);
   const unmet = [];
 

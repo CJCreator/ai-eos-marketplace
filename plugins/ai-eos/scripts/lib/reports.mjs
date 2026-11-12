@@ -1,10 +1,12 @@
 // Agent report extraction, validation and persistence (driven by the SubagentStop hook).
 import { appendEvent } from './events.mjs';
 import { addFinding, loadFindings } from './findings.mjs';
-import { atomicWriteJson, nowIso } from './io.mjs';
+import { atomicWrite, atomicWriteJson, nowIso } from './io.mjs';
+import { recordUnattributedWrites } from './integration.mjs';
 import { loadLocks, removeLock } from './locks.mjs';
 import { relToRoot, workspace } from './paths.mjs';
 import { loadPlan, PLUGIN_PREFIX, taskById } from './plan.mjs';
+import { redact } from './secrets.mjs';
 import { validateWith } from './schema.mjs';
 import { loadState, setTaskState, taskState } from './state.mjs';
 
@@ -52,27 +54,61 @@ export function validateReport(report, agentType) {
 
 const STATUS_TO_TASK = { completed: 'REPORTED', partial: 'REPORTED', blocked: 'BLOCKED', failed: 'FAILED' };
 
+/** A copy of `value` with every string passed through redact (agent prose may quote tokens it saw). */
+export function redactDeep(value) {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map(redactDeep);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v)]));
+  return value;
+}
+
 /**
  * Persist a validated report, move the task to REPORTED/BLOCKED/FAILED and release its
  * lock. Returns a summary of what changed.
+ *
+ * Order matters for crash safety (a re-run of the same capture converges): the history copy first (always), then
+ * the supersede check, then the live `<TASK>.json`, then the findings (idempotent), and only then the state
+ * transition and the lock release. A crash before the transition leaves an IN_PROGRESS task with its lock, which
+ * resume and the stale rule recover; it never leaves a REPORTED task holding a lock or findings lost.
+ * Every string of the stored report and of its findings is redacted.
  */
-export function storeReport(root, report, { agentId = null, agentType = null } = {}) {
+export function storeReport(root, input, { agentId = null, agentType = null } = {}) {
   const ws = workspace(root);
+  const report = redactDeep(input);
   const capturedAt = nowIso();
   const record = { ...report, _captured: { at: capturedAt, agent_id: agentId, agent_type: agentType } };
-  atomicWriteJson(`${ws.reports}/${report.task_id}.json`, record);
   atomicWriteJson(`${ws.reports}/history/${report.task_id}-${capturedAt.replace(/[:.]/g, '-')}.json`, record);
 
   const result = { task_id: report.task_id, transition: null, findings_added: [] };
   const { plan } = loadPlan(root);
   const task = taskById(plan, report.task_id);
   // A report from an agent whose lock was released (stale) and re-dispatched to another instance is
-  // kept in history only: the running agent owns the task now.
+  // kept in history only: the running agent owns the task now, and its live report file is not touched.
   const current = task ? loadLocks(root).locks.find((l) => l.task_id === task.task_id) : null;
   if (task && current?.agent_id && agentId && current.agent_id !== agentId) {
     reportEvent(root, report, { agentId, agentType }, { transition: null, superseded: true });
     return { task_id: report.task_id, transition: null, findings_added: [], superseded: true };
   }
+  atomicWriteJson(`${ws.reports}/${report.task_id}.json`, record);
+
+  if (report.findings?.length) {
+    const existing = loadFindings(root).findings;
+    for (const f of report.findings) {
+      const dup = existing.some((e) => e.title === f.title && e.file === (f.file || null) && e.line === (f.line || null));
+      if (dup) continue;
+      const added = addFinding(root, {
+        severity: f.severity, title: f.title, source: `${report.agent}:${report.task_id}`, file: f.file,
+        line: f.line, requirement_ids: f.requirement_ids || [], recommendation: f.recommendation,
+      });
+      existing.push(added);
+      result.findings_added.push(added.id);
+    }
+  }
+  // integration ledger hook: tree changes no hook record or report explains (formatters, codegen, installers) become a
+  // finding. Runs while the task's lock is still held, so running locks count as suspects. Never changes the result.
+  try {
+    recordUnattributedWrites(root, { taskId: report.task_id, agentId, reportFiles: [...(report.files_created || []), ...(report.files_modified || [])] });
+  } catch { /* observer only */ }
   if (task) {
     const state = loadState(root);
     const from = taskState(state, task.task_id);
@@ -87,19 +123,6 @@ export function storeReport(root, report, { agentId = null, agentType = null } =
     }
     removeLock(root, task.task_id);
   }
-
-  if (report.findings?.length) {
-    const existing = loadFindings(root).findings;
-    for (const f of report.findings) {
-      const dup = existing.some((e) => e.title === f.title && e.file === (f.file || null) && e.line === (f.line || null));
-      if (dup) continue;
-      const added = addFinding(root, {
-        severity: f.severity, title: f.title, source: `${report.agent}:${report.task_id}`, file: f.file,
-        line: f.line, requirement_ids: f.requirement_ids || [], recommendation: f.recommendation,
-      });
-      result.findings_added.push(added.id);
-    }
-  }
   reportEvent(root, report, { agentId, agentType }, { transition: result.transition, superseded: false });
   return result;
 }
@@ -109,4 +132,51 @@ function reportEvent(root, report, { agentId, agentType }, { transition, superse
     task_id: report.task_id, agent_id: agentId, agent_type: agentType || `${PLUGIN_PREFIX}${report.agent}`,
     status: report.status, valid: true, transition, superseded,
   });
+}
+
+const REJECTED_MAX_CHARS = 64 * 1024;
+
+/**
+ * An agent that stops for good (the contract block was already used once) without a valid report. The task is
+ * found from the agent's own lock (`agent_id`), never from the id inside the unvalidated report. What the engine
+ * does: persist the redacted final message to reports/rejected/<TASK>-<time>.md (so the work summary is not lost),
+ * mark the task `report_invalid`, release the lock and move an IN_PROGRESS task to FAILED ("no valid report"), which
+ * makes it re-dispatchable and lets `task revert` apply. Without a lock for the agent nothing but the file is written.
+ * Returns { task_id, file, released, transition }.
+ */
+export function rejectReport(root, { message = '', errors = [], agentId = null, agentType = null } = {}) {
+  const ws = workspace(root);
+  const at = nowIso();
+  const lock = agentId ? loadLocks(root).locks.find((l) => l.agent_id === agentId) : null;
+  const taskId = lock?.task_id ?? null;
+  const safe = (v) => String(v ?? '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) || 'unbound';
+  const file = `${ws.reports}/rejected/${taskId ? safe(taskId) : `unbound-${safe(agentId)}`}-${at.replace(/[:.]/g, '-')}.md`;
+  const text = redact(String(message ?? '')).slice(0, REJECTED_MAX_CHARS);
+  atomicWrite(file, [
+    `# Rejected final message of ${agentType || 'an agent'}${taskId ? ` for ${taskId}` : ''}`,
+    '',
+    `- stopped at: ${at}`,
+    `- agent_id: ${agentId ?? 'unknown'}`,
+    '- reasons:',
+    ...errors.slice(0, 8).map((e) => `  - ${redact(String(e))}`),
+    '',
+    '---',
+    '',
+    text,
+    '',
+  ].join('\n'));
+  const out = { task_id: taskId, file: relToRoot(file, root) ?? file, released: false, transition: null };
+  if (!taskId) return out;
+  const from = taskState(loadState(root), taskId);
+  if (from === 'IN_PROGRESS') {
+    setTaskState(root, taskId, 'FAILED', {
+      actor: 'hook:subagent-stop', reason: `agent stopped without a valid report (${redact(String(errors[0] ?? '')).slice(0, 120)})`,
+      extra: { report_invalid: true },
+    });
+    out.transition = `${from} -> FAILED`;
+  } else {
+    setTaskState(root, taskId, from, { actor: 'hook:subagent-stop', reason: 'report invalid', extra: { report_invalid: true } });
+  }
+  out.released = removeLock(root, taskId);
+  return out;
 }

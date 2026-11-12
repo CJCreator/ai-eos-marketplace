@@ -35,6 +35,7 @@ export const ENGINE_PROTECTED = [
   'engineering/.ai-eos/recovery.json', 'engineering/.ai-eos/findings.json', 'engineering/.ai-eos/touched.json',
   'engineering/.ai-eos/prompts.jsonl', 'engineering/.ai-eos/adhoc.json', 'engineering/.ai-eos/inbox.json',
   'engineering/.ai-eos/session.json', 'engineering/.ai-eos/run.json', 'engineering/.ai-eos/autopilot-intent.json',
+  'engineering/.ai-eos/replan-allowance.json',
   'engineering/.ai-eos/evidence/**', 'engineering/.ai-eos/reports/**', 'engineering/.ai-eos/checkpoints/**',
   'engineering/checks.md', 'engineering/recovery-log.md',
 ];
@@ -276,6 +277,11 @@ export function writeDecision(ctx) {
   // The plan being executed is defined by tasks.json and plan.md (both under the approval hash).
   // Changing them mid-run is a re-plan, not an edit: it must reach a person in every permission mode.
   if (actor.kind === 'main' && PLAN_ACTIVE.includes(state) && PLAN_DEFINITION_FILES.includes(rel)) {
+    // `aieos autopilot replan <TASK>` granted a scoped allowance (guardctx.replanAllowance checks the workflow, the
+    // RECOVERING state, the valid policy and the main session): the plan files are not asked about until plan check --submit.
+    if (ctx.replanAllowance?.task_id && state === 'RECOVERING') {
+      return { decision: 'allow', reason: `re-plan of ${ctx.replanAllowance.task_id} (autopilot replan): ${rel} may change until plan check --submit` };
+    }
     return {
       decision: 'ask', tag: 'replan', category: 'replan',
       reason: `${rel} defines the plan being executed (${state}); changing it now invalidates the approval and returns the workflow to AWAITING_APPROVAL. Confirm this re-plan.`,

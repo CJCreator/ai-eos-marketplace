@@ -8,6 +8,7 @@ import { planCheck, planHash, timeBudgetMinutes } from '../lib/plan.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
 import { autoApprovePlan, renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
 import { autopilotStatus, evaluatePlan, park, taskRecommendation } from '../lib/autopilot.mjs';
+import { clearReplanAllowance } from '../lib/guardctx.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { atomicWriteJson, readJson } from '../lib/io.mjs';
 import { loadDrafts, mergeDrafts } from '../lib/drafts.mjs';
@@ -261,13 +262,14 @@ export async function run({ root, args, flags, out }) {
   }
   if (flags.submit) {
     const state = loadState(root);
-    if (!['PLANNING', 'AWAITING_APPROVAL'].includes(state.state)) {
+    // RECOVERING: a plan re-submitted after `autopilot replan`; it goes through AWAITING_APPROVAL and the envelope again.
+    if (!['PLANNING', 'AWAITING_APPROVAL', 'RECOVERING'].includes(state.state)) {
       throw new RuleError(`Workflow is ${state.state}; plans are submitted from PLANNING (run \`aieos state set PLANNING --reason ...\` first)`);
     }
     // Open questions with requirement_ids block the tasks that trace to those requirements (all configs).
     linkQuestions(root, check.plan?.tasks || []);
     if (config.require_plan_approval) {
-      if (state.state === 'PLANNING') setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'plan submitted for approval' });
+      if (state.state === 'PLANNING' || state.state === 'RECOVERING') setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'plan submitted for approval' });
       const ap = autopilotStatus(root);
       if (ap.valid) {
         // Autopilot: a plan with no plan-level reason is approved with source "autopilot", and its tasks with a
@@ -306,10 +308,12 @@ export async function run({ root, args, flags, out }) {
         data.next = 'AWAITING_APPROVAL: the developer must type /ai-eos:decide approve plan';
       }
     } else {
+      if (state.state === 'RECOVERING') throw new RuleError('A re-submitted plan needs approval: set require_plan_approval or approve it with /ai-eos:decide approve plan');
       setWorkflowState(root, 'READY', { actor: 'engine:plan', reason: 'plan valid; approval not required by config' });
       data.next = 'READY (require_plan_approval is false)';
     }
   }
+  if (flags.submit) clearReplanAllowance(root);
   out.print(`${report}${data.next ? `\n→ ${data.next}` : ''}`, data);
   return 0;
 }

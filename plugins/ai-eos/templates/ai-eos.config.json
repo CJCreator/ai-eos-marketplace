@@ -7,7 +7,7 @@
   "verification": "rolling",
   "impact": { "enabled": true },
   "parallel_checks": "auto",
-  "stale_lock_minutes": 45,
+  "stale_lock_minutes": 15,
   "estimates": { "XS": 5, "S": 10, "M": 20, "L": 35, "XL": 60, "verify_minutes": 2 },
   "time_budget_minutes": 480,
   "packet_delivery": "pointer",

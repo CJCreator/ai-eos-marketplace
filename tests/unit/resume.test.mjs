@@ -77,7 +77,8 @@ test('RES-3: previous-session lock and never-bound old lock are orphaned; curren
   const before = new Date(started - 5 * 60000).toISOString();
   const later = new Date(started + 1000).toISOString();
   write(dir, LOCKS, { locks: [
-    { ...lock('BE-001', 'agent-old', 1), acquired_at: before },
+    // Stale (idle 120 minutes): a previous session's lock is orphaned only once it is stale or its process is gone.
+    { ...lock('BE-001', 'agent-old', 120), acquired_at: before },
     { ...lock('BE-002', 'agent-new', 1), acquired_at: later },
     { ...lock('BE-003', null, 1), acquired_at: before },
     { ...lock('BE-004', null, 1), acquired_at: later },
@@ -196,7 +197,9 @@ test('RES-7: /clear and compaction keep the process: agents of the earlier sessi
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(r.json.orphans, [], JSON.stringify(r.json.orphans));
   assert.ok(r.json.kept.some((k) => k.task_id === 'BE-001' && /same process/.test(k.reason)), JSON.stringify(r.json.kept));
-  // A real restart (startup or `claude --resume`) starts a new process: now they are orphans.
+  // A real restart (startup or `claude --resume`) starts a new process: now they are orphans, once they are stale
+  // (the test process recorded as their pid is still alive, so staleness is what decides).
+  write(dir, LOCKS, { locks: [lock('BE-001', 'agent-a', 120), lock('BE-002', 'agent-b', 120), { ...lock('BE-003', null, 1), acquired_at: s.started_at }] });
   sessionStart(dir, 'sess-d', 'resume');
   const after = aieos(dir, ['resume', '--json']);
   assert.deepEqual(after.json.orphans.map((o) => o.task_id).sort(), ['BE-001', 'BE-002', 'BE-003']);

@@ -34,7 +34,7 @@ export const ENGINE_PROTECTED = [
   'engineering/.ai-eos/approvals.json', 'engineering/.ai-eos/state.json', 'engineering/.ai-eos/locks.json',
   'engineering/.ai-eos/recovery.json', 'engineering/.ai-eos/findings.json', 'engineering/.ai-eos/touched.json',
   'engineering/.ai-eos/prompts.jsonl', 'engineering/.ai-eos/adhoc.json', 'engineering/.ai-eos/inbox.json',
-  'engineering/.ai-eos/session.json', 'engineering/.ai-eos/autopilot-intent.json',
+  'engineering/.ai-eos/session.json', 'engineering/.ai-eos/run.json', 'engineering/.ai-eos/autopilot-intent.json',
   'engineering/.ai-eos/evidence/**', 'engineering/.ai-eos/reports/**', 'engineering/.ai-eos/checkpoints/**',
   'engineering/checks.md', 'engineering/recovery-log.md',
 ];

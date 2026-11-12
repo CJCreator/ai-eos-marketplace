@@ -125,7 +125,7 @@
       "type": "number", "minimum": 1, "maximum": 20
     },
     "stale_lock_minutes": {
-      "description": "A task lock older than this with no file activity from its agent is reported as stale by `aieos lock list` and released by `aieos lock release --stale`.",
+      "description": "A task lock older than this with no file activity from its agent is reported as stale by `aieos lock list` and released by `aieos lock release --stale` and swept by `aieos tasks dispatch` (unless its agent is known to be alive in this session). Default 15.",
       "type": "integer", "minimum": 5, "maximum": 1440
     },
     "commit_on_ship": {
@@ -326,6 +326,17 @@
         "scoped_command": {
           "description": "Command that runs only the given files: `{files}` is replaced by the quoted paths of `aieos check run <CHK> --files a,b`.",
           "type": "string", "minLength": 1, "pattern": "\\{files\\}"
+        },
+        "baseline": {
+          "description": "Known failures that predate the workflow, recorded by `aieos check baseline <CHK>` from a FAIL run that named its failing tests. A FAIL whose failing tests are all listed opens no recovery item and blocks no task. It never makes the check pass: the verdict stays FAIL and the gates still require a PASS.",
+          "type": "object",
+          "required": ["evidence_id", "failing_tests", "recorded_at"],
+          "additionalProperties": false,
+          "properties": {
+            "evidence_id": { "type": "string", "pattern": "^EV-[0-9]{4,}$" },
+            "failing_tests": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "recorded_at": { "type": "string", "format": "date-time" }
+          }
         }
       }
     }

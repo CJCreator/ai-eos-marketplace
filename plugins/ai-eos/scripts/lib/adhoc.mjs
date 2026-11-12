@@ -9,7 +9,7 @@
 // full family). `aieos lock reserve` admits or queues it (cmd/lock.mjs, lib/capacity.mjs); a record without a
 // `model` (older ones) counts as its agent's default model.
 //
-// engineering/.ai-eos/adhoc.json: { "reservations": [ { id, agent, agent_type, reserved_at, agent_id, bound_at, model?, spilled_from? } ] }
+// engineering/.ai-eos/adhoc.json: { "reservations": [ { id, agent, agent_type, reserved_at, expires_at, agent_id, bound_at, model?, spilled_from? } ] }
 import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
@@ -62,9 +62,20 @@ export function reservationProblem(id, agentType) {
   return null;
 }
 
+/** A reservation nobody claims lapses this long after it is made (`expires_at`, swept by sweepExpiredReservations). */
+export const RESERVATION_TTL_MS = 10 * 60 * 1000;
+
+/** When an unclaimed reservation lapses (ms since epoch): its `expires_at`, else ten minutes after `reserved_at`. NaN if unknown. */
+function expiryOf(r) {
+  const explicit = Date.parse(r.expires_at);
+  return Number.isFinite(explicit) ? explicit : Date.parse(r.reserved_at) + RESERVATION_TTL_MS;
+}
+
 function newReservation(id, agent, { model = null, spilledFrom = null } = {}) {
+  const reservedAt = nowIso();
   return {
-    id, agent, agent_type: `${PLUGIN_PREFIX}${agent}`, reserved_at: nowIso(), agent_id: null, bound_at: null,
+    id, agent, agent_type: `${PLUGIN_PREFIX}${agent}`, reserved_at: reservedAt, expires_at: new Date(Date.parse(reservedAt) + RESERVATION_TTL_MS).toISOString(),
+    agent_id: null, bound_at: null,
     ...(model ? { model } : {}),
     ...(model && spilledFrom ? { spilled_from: spilledFrom } : {}),
   };
@@ -142,6 +153,17 @@ export function releaseReservation(root, id, { action = 'released' } = {}) {
     try { appendEvent(root, 'reservation', { id, action, agent_id: agentId }); } catch { /* observer only */ }
   }
   return removed;
+}
+
+/**
+ * Release the reservations nobody claimed in time: unclaimed (no agent bound) and past their `expires_at` at `now`
+ * (default: the current time). A claimed reservation is never swept. Returns the released IDs.
+ */
+export function sweepExpiredReservations(root, { now = Date.now() } = {}) {
+  const expired = loadReservations(root)
+    .filter((r) => !r.agent_id && Number.isFinite(expiryOf(r)) && expiryOf(r) <= now)
+    .map((r) => r.id);
+  return expired.filter((id) => releaseReservation(root, id, { action: 'expired' }));
 }
 
 /** Release every reservation bound to an agent instance (SubagentStop). Returns the released IDs. */

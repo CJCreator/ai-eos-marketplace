@@ -53,7 +53,9 @@ export function validateReport(report, agentType) {
   return errors;
 }
 
-const STATUS_TO_TASK = { completed: 'REPORTED', partial: 'REPORTED', blocked: 'BLOCKED', failed: 'FAILED' };
+// A partial report means "not finished, try again": the task goes back to READY and the next attempt is told what
+// this one covered (state extra `previous_report`, rendered into the packet by lib/packet.mjs). The report stays in history.
+const STATUS_TO_TASK = { completed: 'REPORTED', partial: 'READY', blocked: 'BLOCKED', failed: 'FAILED' };
 
 /** A copy of `value` with every string passed through redact (agent prose may quote tokens it saw). */
 export function redactDeep(value) {
@@ -64,7 +66,7 @@ export function redactDeep(value) {
 }
 
 /**
- * Persist a validated report, move the task to REPORTED/BLOCKED/FAILED and release its
+ * Persist a validated report, move the task to REPORTED/BLOCKED/FAILED (READY again for a partial report) and release its
  * lock. Returns a summary of what changed.
  *
  * Order matters for crash safety (a re-run of the same capture converges): the history copy first (always), then
@@ -115,10 +117,12 @@ export function storeReport(root, input, { agentId = null, agentType = null } = 
     const from = taskState(state, task.task_id);
     const to = STATUS_TO_TASK[report.status];
     if (from === 'IN_PROGRESS' && to) {
+      const extra = { report_captured_at: capturedAt, report_invalid: false };
+      if (report.status === 'partial') extra.previous_report = { status: 'partial', covered: String(report.implementation_summary ?? '').slice(0, 800) };
       setTaskState(root, task.task_id, to, {
         actor: `hook:subagent-stop`,
         reason: `report status ${report.status}`,
-        extra: { report_captured_at: capturedAt, report_invalid: false },
+        extra,
       });
       result.transition = `${from} -> ${to}`;
     }

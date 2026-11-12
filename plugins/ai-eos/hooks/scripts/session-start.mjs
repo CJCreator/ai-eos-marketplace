@@ -6,10 +6,28 @@ import { belowMinimum, hostVersion, oldHostMessage } from '../../scripts/lib/hos
 import { aieosScript, hasWorkspace } from '../../scripts/lib/paths.mjs';
 import { loadConfig } from '../../scripts/lib/config.mjs';
 import { recordSessionStart, resumeReport } from '../../scripts/lib/resume.mjs';
+import { readRunState } from '../../scripts/lib/runstate.mjs';
 import { installSettingsStatus } from '../../scripts/lib/settings-check.mjs';
+import { loadState } from '../../scripts/lib/state.mjs';
 import { buildStatus, renderStatus } from '../../scripts/lib/status.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+
+/**
+ * After a compaction or a resume: tell the orchestrator which command, stage and step it was in, so it reloads the
+ * stage skill and continues there. Null when no run is recorded or the workflow is DRAFT or COMPLETED.
+ */
+function runStateLine(root) {
+  const run = readRunState(root);
+  if (!run || !run.stage) return null;
+  let workflow = null;
+  try { workflow = loadState(root)?.state ?? null; } catch { workflow = null; }
+  if (!workflow || workflow === 'DRAFT' || workflow === 'COMPLETED') return null;
+  const command = [run.command ? `/ai-eos:${run.command}` : null, run.args || null].filter(Boolean).join(' ') || '(command not recorded)';
+  const flags = run.flags && typeof run.flags === 'object' && Object.keys(run.flags).length ? JSON.stringify(run.flags) : 'none';
+  return `You are the AI-EOS orchestrator inside ${command} (flags ${flags}), stage ${run.stage}${run.step ? `, step ${run.step}` : ''}. ` +
+    `Reload the Skill ai-eos:${run.stage} and continue at that step, then run \`aieos state get\`.`;
+}
 
 runHook('session-start', async (input) => {
   const root = hookRoot(input);
@@ -38,11 +56,18 @@ runHook('session-start', async (input) => {
   const parts = ['## AI-EOS workflow context (engineering/)'];
   if (hostNote) parts.push(hostNote);
   let orphanNote = null;
+  let otherNote = null;
   try {
-    if (typeof input.session_id === 'string' && input.session_id) recordSessionStart(root, input.session_id, { source: typeof input.source === 'string' ? input.source : null, hostVersion: host?.version ?? null });
+    // The Claude Code process is this hook's parent: its pid lets a later resume see that this session died.
+    if (typeof input.session_id === 'string' && input.session_id) {
+      recordSessionStart(root, input.session_id, { source: typeof input.source === 'string' ? input.source : null, hostVersion: host?.version ?? null, pid: process.ppid });
+    }
     let config = null;
     try { config = loadConfig(root).config; } catch { config = null; }
-    const r = resumeReport(root, { staleMinutes: config?.stale_lock_minutes ?? 45, config });
+    const r = resumeReport(root, { staleMinutes: config?.stale_lock_minutes ?? 15, config });
+    if (r.other_sessions.length) {
+      otherNote = `Another session (${r.other_sessions[0].session_id}) is driving this workflow: this session can answer decisions but should not run /ai-eos:go.`;
+    }
     if (r.actions.length) {
       const what = [
         r.orphans.length ? `locks ${r.orphans.map((o) => o.task_id).join(', ')}` : '',
@@ -59,9 +84,12 @@ runHook('session-start', async (input) => {
     parts.push(`The AI-EOS workspace exists but its state could not be read: ${err.message}. Do not proceed with workflow actions until this is fixed.`);
   }
   if (orphanNote) parts.push(orphanNote);
+  if (otherNote) parts.push(otherNote);
   if (input.source === 'compact' || input.source === 'resume') {
     const cp = latestCheckpoint(root);
     if (cp) parts.push(`Last checkpoint: ${cp.at}${cp.trigger ? ` (${cp.trigger})` : ''}. See engineering/progress.md.`);
+    const runLine = runStateLine(root);
+    if (runLine) parts.push(runLine);
   }
   parts.push(
     'Rules: check verdicts come only from `aieos check run`; agents edit only files of their claimed task; ' +

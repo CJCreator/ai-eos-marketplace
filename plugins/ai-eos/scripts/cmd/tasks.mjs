@@ -1,4 +1,4 @@
-import { loadReservations } from '../lib/adhoc.mjs';
+import { loadReservations, sweepExpiredReservations } from '../lib/adhoc.mjs';
 import { budgetGate } from '../lib/budget.mjs';
 import { agentFamily, canSpill, familyOf } from '../lib/capacity.mjs';
 import { loadConfig } from '../lib/config.mjs';
@@ -7,7 +7,7 @@ import { appendEvent } from '../lib/events.mjs';
 import { taskEstimateMs, taskMinutes } from '../lib/estimate.mjs';
 import { annotateLocks, loadLocks } from '../lib/locks.mjs';
 import { dispatchPrompt } from '../lib/packet.mjs';
-import { acquireLock, sweepZombieLocks, unclaimedLocks } from './lock.mjs';
+import { acquireLock, sweepStaleLocks, sweepZombieLocks, unclaimedLocks } from './lock.mjs';
 import { recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { taskById } from '../lib/plan.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
@@ -102,7 +102,7 @@ export async function run({ root, args, flags, out }) {
   syncApprovalState(root);
   const { config } = loadConfig(root);
   const check = planCheck(root, config);
-  const state = loadState(root);
+  let state = loadState(root);
   if (sub === 'waves') {
     const data = {
       ok: check.ok,
@@ -151,6 +151,13 @@ export async function run({ root, args, flags, out }) {
     // A lock whose task is REPORTED, VERIFIED, FAILED or BLOCKED is a zombie (a crash between the state change and the
     // lock release): drop it first, it would hold a slot and its files for nothing.
     const zombies = sweepZombieLocks(root);
+    // Reservations nobody claimed within ten minutes, and locks of agents that are gone (never one known to be alive in
+    // this session), would hold slots and files for nothing: free them before selecting.
+    let releasedStale = [];
+    try {
+      releasedStale = [...sweepExpiredReservations(root), ...sweepStaleLocks(root, config).map((r) => r.task_id)];
+    } catch { /* the sweep is housekeeping: a failure must not stop dispatch */ }
+    if (releasedStale.length) state = loadState(root);
     const locks = loadLocks(root);
     if (locks.locks.length) {
       try { notifyOverdue(root, config, state, annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config, plan: check.plan })); } catch { /* notifications are best effort */ }
@@ -222,8 +229,8 @@ export async function run({ root, args, flags, out }) {
       ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.prompt}`).join('\n\n')
       : `${relaunch.length ? '' : 'Nothing to dispatch '}${relaunch.length ? '' : `(ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${heldText(sel.held_by_model)}${parkedText(sel.parked)}.`}`;
     const budgetNote = budget.text ? `\n\n${budget.text}` : '';
-    out.print(`${relaunchText}${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${zombieNote}${budgetNote}`, {
-      state: loadState(root).state, dispatches, relaunch, zombies, errors, ready, free_slots: freeSlots,
+    out.print(`${relaunchText}${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${zombieNote}${releasedStale.length ? `\n\nReleased stale locks and expired reservations: ${releasedStale.join(', ')}.` : ''}${budgetNote}`, {
+      state: loadState(root).state, dispatches, relaunch, zombies, released_stale: releasedStale, errors, ready, free_slots: freeSlots,
       scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked,
       held_by_model: sel.held_by_model, spilled,
       ...(budget.status && budget.status.level !== 'off' ? { budget: budget.status } : {}),

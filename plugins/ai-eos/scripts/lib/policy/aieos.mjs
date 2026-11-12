@@ -49,7 +49,9 @@ export function strictAieosArgs(seg, aieosPath) {
 // Subcommands any actor may run (read-only, or the per-task claim).
 export const SUBAGENT_AIEOS = (p, args) => {
   const [a, b] = p;
-  if (['claim', 'detect', 'trace', 'scan', 'help', 'version'].includes(a) || a === undefined) return true;
+  if (['claim', 'detect', 'trace', 'help', 'version'].includes(a) || a === undefined) return true;
+  // `scan secrets` only reads; `--baseline` writes the list of accepted findings, which is the developer's decision.
+  if (a === 'scan') return !args.some((x) => x === '--baseline' || String(x).startsWith('--baseline='));
   // Read-only: `doctor` without --repair, `migrate --dry-run`.
   if (a === 'doctor') return !args.some((x) => x === '--repair' || String(x).startsWith('--repair='));
   if (a === 'migrate') return args.includes('--dry-run');
@@ -72,7 +74,7 @@ export const ORCHESTRATOR_AIEOS = (p) => {
     // `tasks settle` runs the checks of low-risk REPORTED tasks and marks them done: main session only (SUBAGENT_AIEOS
     // does not list it, so subagents are denied). It runs only checks whose command the guard finds clean (lib/settle.mjs
     // asks the same guard `check run` goes through); `lock reserve --ids A,B --agent T` is the same `lock reserve`.
-    analyze: ['shards', 'merge', 'needs'], state: ['set'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch', 'settle'], lock: ['acquire', 'release', 'reserve', 'sweep'], check: ['record', 'add'], worktree: ['new'],
+    analyze: ['shards', 'merge', 'needs'], state: ['set', 'run'], plan: ['check', 'render', 'hash', 'merge'], task: ['done', 'set'], tasks: ['dispatch', 'settle'], lock: ['acquire', 'release', 'reserve', 'sweep'], check: ['record', 'add'], worktree: ['new'],
     recovery: ['open', 'note', 'attempt'], finding: ['add', 'resolve'], release: ['prepare', 'mark-deployed', 'mark-validated'], gate: [undefined], integrate: [undefined, 'check'], review: ['mark', 'clock'],
     autopilot: ['propose', 'replan'], inbox: ['park'], notify: ['detect', 'test'],
   };

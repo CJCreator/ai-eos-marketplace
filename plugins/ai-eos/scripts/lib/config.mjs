@@ -28,7 +28,7 @@ export const DEFAULTS = Object.freeze({
   // Checks `aieos check run-many` runs at the same time: "auto" = max(2, min(8, cpus - 1)); a number wins.
   parallel_checks: 'auto',
   // A lock older than this with no file activity from its agent counts as stale (agent died silently).
-  stale_lock_minutes: 45,
+  stale_lock_minutes: 15,
   // Minutes of agent work per task complexity when fewer than 3 earlier durations are recorded for it,
   // plus a fixed verification cost per task (scripts/lib/estimate.mjs).
   estimates: { XS: 5, S: 10, M: 20, L: 35, XL: 60, verify_minutes: 2 },

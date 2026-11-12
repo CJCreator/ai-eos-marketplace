@@ -4,12 +4,13 @@ import { admit, agentFamily, countInUse, familyOf } from '../lib/capacity.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
+import { freeBlockedTasks, loadInbox, parkedTasks, REFUSALS } from '../lib/inbox.mjs';
 import { addLock, annotateLocks, loadLocks, removeLock } from '../lib/locks.mjs';
 import { modelCaps, recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
 import { syncApprovalState } from '../lib/preconditions.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
-import { loadSession } from '../lib/resume.mjs';
+import { liveCurrentAgents, loadSession } from '../lib/resume.mjs';
 import { speculativeDeps } from '../lib/schedule.mjs';
 import { dropSnapshot, latestSnapshot, noteAndLogPartial, partialWorkNote, recordTaskSnapshot } from '../lib/snapshot.mjs';
 import { cancelSpeculativeTask, reconcileSpeculative, recordSpeculative, runningSpeculative, supersedeSpeculative } from '../lib/speculative.mjs';
@@ -38,6 +39,26 @@ export function sweepZombieLocks(root) {
     if (removeLock(root, l.task_id, { action: 'zombie' })) dropped.push({ task_id: l.task_id, state: st, partial_work: ['FAILED', 'BLOCKED'].includes(st) ? partialWorkNote(root, l.task_id) : null });
   }
   return dropped;
+}
+
+/**
+ * Release the stale locks (no activity from the agent for `stale_lock_minutes`, as annotateLocks measures it) before a
+ * dispatch, the way `lock release --stale` does: the lock goes through removeLock, an IN_PROGRESS task goes back to READY.
+ * A lock whose agent is known to be alive in the current session (started in it, not stopped) is never released here,
+ * however quiet: `aieos resume` and the agent's own report settle that one. Returns [{ task_id, idle_minutes, partial_work }].
+ */
+export function sweepStaleLocks(root, config, { now = Date.now() } = {}) {
+  const alive = liveCurrentAgents(root);
+  const stale = annotateLocks(root, { staleMinutes: config.stale_lock_minutes, now, config }).filter((l) => l.stale && !(l.agent_id && alive.has(l.agent_id)));
+  const released = [];
+  for (const l of stale) {
+    if (!removeLock(root, l.task_id, { action: 'stale' })) continue;
+    if (taskState(loadState(root), l.task_id) === 'IN_PROGRESS') {
+      setTaskState(root, l.task_id, 'READY', { actor: 'orchestrator', reason: `stale lock released after ${l.idle_minutes} minutes without activity` });
+    }
+    released.push({ task_id: l.task_id, idle_minutes: l.idle_minutes, partial_work: noteAndLogPartial(root, l.task_id, 'stale lock released') ?? null });
+  }
+  return released;
 }
 
 /**
@@ -225,6 +246,15 @@ export async function run({ root, args, flags, out }) {
   const task = taskById(plan, taskId);
   if (!task) throw new RuleError(`Unknown task ${taskId}`);
 
+  // A BLOCKED task whose blocking item is already answered (and not refused) goes back to READY.
+  if (sub === 'release' && taskState(loadState(root), taskId) === 'BLOCKED' && !parkedTasks(root)[taskId]) {
+    const answered = loadInbox(root).items.filter((i) => i.status === 'answered' && (i.blocks || []).includes(taskId) && !REFUSALS.has(String(i.answer?.option || '').toLowerCase()));
+    const freed = answered.length ? freeBlockedTasks(root, answered.at(-1)).freed : [];
+    if (freed.length) {
+      out.print(`Released ${taskId}: its blocking item ${answered.at(-1).id} is answered; back to READY`, { ok: true, removed: false, freed });
+      return 0;
+    }
+  }
   if (sub === 'release' && flags.reason === 'speculative') {
     const r = cancelSpeculativeTask(root, taskId, { reason: 'speculative start cancelled by the orchestrator' });
     if (!r) throw new RuleError(`${taskId} has no running speculative start (\`aieos lock release ${taskId}\` releases an ordinary lock)`);

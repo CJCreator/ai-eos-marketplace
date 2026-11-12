@@ -16,7 +16,7 @@ import { restoreBaseWorkspace } from './worktree.mjs';
 const KEPT_MARKDOWN = new Set(['requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md']);
 const RUNTIME_JSON = ['approvals', 'locks', 'recovery', 'findings', 'touched'];
 // Workflow records without a workspace() key (incremental code review).
-const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json', 'verify-clock.json', 'speculative.json', 'snapshots.json', 'integration.json'];
+const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json', 'verify-clock.json', 'speculative.json', 'snapshots.json', 'integration.json', 'run.json'];
 // Runtime directories (copies of user files made for rollback): removed on reset and never copied to the archive.
 const RUNTIME_DOT_DIRS = ['speculative', 'snapshots'];
 // Names under .ai-eos/ the archive never copies: rollback snapshots hold raw copies of user files (possibly .env

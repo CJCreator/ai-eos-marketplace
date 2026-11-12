@@ -75,6 +75,22 @@
       "type": "object", "required": ["files"], "additionalProperties": false,
       "properties": { "files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } }
     },
+    "failure_signature": {
+      "description": "Which tests and files a failing run named, and a hash that is stable across re-runs of the same failures. Empty (hash null) for a PASS or for output that names no test.",
+      "type": "object", "required": ["tests", "files", "hash"], "additionalProperties": false,
+      "properties": {
+        "tests": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "hash": { "type": ["string", "null"] }
+      }
+    },
+    "baseline": {
+      "description": "The check has a known-failure baseline and this FAIL named tests: which baseline was compared. The verdict stays FAIL; known_failures / new_failures split the failing tests.",
+      "type": "object", "required": ["evidence_id", "recorded_at"], "additionalProperties": false,
+      "properties": { "evidence_id": { "type": "string", "pattern": "^EV-[0-9]{4,}$" }, "recorded_at": { "type": "string" } }
+    },
+    "known_failures": { "description": "Failing tests that are in the baseline.", "type": "array", "items": { "type": "string" } },
+    "new_failures": { "description": "Failing tests that are not in the baseline (empty: only known failures, which opens no recovery item).", "type": "array", "items": { "type": "string" } },
     "concurrent": {
       "description": "A non-PASS taken while other tasks were running: re-run after they report; never a recovery attempt.",
       "type": "boolean"

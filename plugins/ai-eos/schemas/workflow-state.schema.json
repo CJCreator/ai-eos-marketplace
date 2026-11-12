@@ -37,6 +37,10 @@
           "updated_at": { "type": "string", "format": "date-time" },
           "report_captured_at": { "type": ["string", "null"] },
           "report_invalid": { "type": "boolean" },
+          "previous_report": {
+            "type": "object", "required": ["status", "covered"], "additionalProperties": false,
+            "properties": { "status": { "enum": ["partial"] }, "covered": { "type": "string" } }
+          },
           "history": {
             "type": "array",
             "items": {

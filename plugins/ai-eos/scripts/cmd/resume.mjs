@@ -4,13 +4,14 @@ import { loadConfig } from '../lib/config.mjs';
 import { UsageError } from '../lib/errors.mjs';
 import { applyResume, resumeReport } from '../lib/resume.mjs';
 
-const USAGE = 'Usage: aieos resume [--apply] [--json]';
+const USAGE = 'Usage: aieos resume [--apply] [--force] [--json]';
 
 export async function run({ root, args, flags, out }) {
   if (args.length) throw new UsageError(USAGE);
   let config;
   try { config = loadConfig(root).config; } catch { config = null; }
-  const opts = { staleMinutes: config?.stale_lock_minutes ?? 45, config };
+  // --force also releases locks of a previous session that are not stale yet (the operator has checked that session is gone).
+  const opts = { staleMinutes: config?.stale_lock_minutes ?? 15, config, force: Boolean(flags.force) };
   const apply = Boolean(flags.apply);
   const result = apply ? applyResume(root, opts) : { ...resumeReport(root, opts), applied: false };
 
@@ -21,6 +22,10 @@ export async function run({ root, args, flags, out }) {
   if (result.orphans.length) {
     lines.push(`${apply ? 'Released' : 'Orphaned'} locks:`);
     for (const o of result.orphans) lines.push(`  ${o.task_id}${o.agent_id ? ` (agent ${o.agent_id})` : ''}: ${o.reason}`);
+  }
+  if (result.other_sessions.length) {
+    const ids = [...new Set(result.other_sessions.map((o) => o.session_id))].join(', ');
+    lines.push(`Kept (not stale; agents of session ${ids} may still be running): ${result.other_sessions.map((o) => o.task_id).join(', ')}. \`aieos resume --apply --force\` releases them if that session is gone.`);
   }
   if (result.reservations.length) lines.push(`${apply ? 'Released' : 'Orphaned'} reservations: ${result.reservations.join(', ')}`);
   if (result.tasks_in_progress_unlocked.length) lines.push(`IN_PROGRESS without a lock${apply ? ' (set back to READY)' : ''}: ${result.tasks_in_progress_unlocked.join(', ')}`);

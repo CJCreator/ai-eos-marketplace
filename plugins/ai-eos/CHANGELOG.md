@@ -37,7 +37,8 @@ migration is needed beyond `aieos migrate` if it reports a pending schema change
 - **Stop hook on unfinished work**, run state (`aieos state run`, `run.json`), a second-session guard for resume
   (`--force` to override), partial reports (READY with `previous_report`), expiring ad-hoc reservations, and a sweep of
   stale locks and zombie locks at dispatch. `stale_lock_minutes` is now 15.
-- **Re-plan allowance.** `aieos autopilot replan` grants a scoped allowance that `plan submit` clears.
+- **Re-plan allowance.** `aieos autopilot replan` keeps the workflow RECOVERING and grants a scoped allowance that
+  `plan check --submit` clears; see Deviations for the limits.
 
 ### Deviations from the old branch
 
@@ -46,8 +47,10 @@ migration is needed beyond `aieos migrate` if it reports a pending schema change
 - The dispatch hold releases itself instead of waiting for a manual release.
 - A second invalid report still FAILs the task (2.0.0 behaviour); the "third report blocks" rule is not ported.
 - Write-time freshness applies to `task done` / settle only; the gates keep whole-tree freshness.
-- The re-plan allowance is currently inert: `recordAutoReplan` moves the workflow to AWAITING_APPROVAL rather than
-  RECOVERING. Whether to keep RECOVERING after an auto re-plan is an open decision.
+- An automatic re-plan keeps the workflow RECOVERING (the old branch went to AWAITING_APPROVAL, which made the allowance
+  inert) within limits: the re-submitted plan may change only the replanned task and tasks split out of it (same file
+  ownership, no higher permission level), at most 3 automatic re-plans per workflow, and the autopilot envelope still
+  applies at `plan check --submit`. Anything outside parks the plan for the developer.
 
 ### Not ported
 

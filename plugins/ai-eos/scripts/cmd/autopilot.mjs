@@ -5,6 +5,7 @@ import { loadConfig } from '../lib/config.mjs';
 import { planEstimate, taskMinutes } from '../lib/estimate.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { grantReplanAllowance } from '../lib/guardctx.mjs';
+import { captureReplanScope } from '../lib/replanscope.mjs';
 import { loadPlan } from '../lib/plan.mjs';
 import { loadRecovery, recordAutoReplan } from '../lib/recovery.mjs';
 
@@ -131,7 +132,7 @@ export async function run({ root, args, flags, out }) {
       out.print(`✗ Auto re-plan refused: ${r.reason}${r.parked ? ` (parked as ${r.parked})` : ''}`, { ...r, budget: allowed });
       return 1;
     }
-    const allowance = awaiting && !errors.length ? grantReplanAllowance(root, { taskId, reason: String(flags.reason) }) : null;
+    const allowance = awaiting && !errors.length ? grantReplanAllowance(root, { taskId, reason: String(flags.reason), scope: captureReplanScope(root, taskId) }) : null;
     const scope = allowance ? ' tasks.json and plan.md may change for this task without a question until plan check --submit.' : '';
     out.print(`✓ ${r.reason}. Edit ${taskId} in tasks.json (split or narrow it), then run \`aieos plan check --submit\`.${scope}`, { ...r, budget: allowed, allowance });
     return 0;

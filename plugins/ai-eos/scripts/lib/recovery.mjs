@@ -386,8 +386,9 @@ export function reopen(root, recId, reason) {
 /**
  * Autopilot re-plan of one task (the orchestrator calls `aieos autopilot replan <TASK> --reason ...`).
  * Allowed only under a valid policy with auto_replan budget left for the task. Records the use, marks the
- * task's BLOCKED recovery items REPLANNED, puts the task back to READY, and moves the workflow to
- * AWAITING_APPROVAL so the changed plan is re-submitted through the envelope (`plan check --submit`).
+ * task's BLOCKED recovery items REPLANNED, puts the task back to READY, and keeps the workflow
+ * RECOVERING (VERIFYING moves to it; IN_PROGRESS/INTEGRATING/READY go to AWAITING_APPROVAL) so the changed plan is
+ * re-submitted through the envelope (`plan check --submit`) within the limits of lib/replanscope.mjs.
  * Over budget: the items stay BLOCKED, the workflow goes BLOCKED, and an inbox item is parked.
  */
 export function recordAutoReplan(root, taskId, reason) {
@@ -430,7 +431,11 @@ export function recordAutoReplan(root, taskId, reason) {
   if (['BLOCKED', 'FAILED'].includes(taskState(states, taskId))) {
     try { setTaskState(root, taskId, 'READY', { actor: 'autopilot', reason: `re-planned: ${reason}` }); } catch { /* ignore */ }
   }
-  if (['RECOVERING', 'VERIFYING', 'IN_PROGRESS', 'INTEGRATING', 'READY'].includes(states.state)) {
+  // Within the limits (lib/replanscope.mjs, checked at plan check --submit) the workflow stays RECOVERING and the
+  // re-submitted plan goes through the envelope; from any other state it needs the developer's approval again.
+  if (['RECOVERING', 'VERIFYING'].includes(states.state)) {
+    if (states.state === 'VERIFYING') setWorkflowState(root, 'RECOVERING', { actor: 'autopilot', reason: `re-plan of ${taskId}: ${reason}` });
+  } else if (['IN_PROGRESS', 'INTEGRATING', 'READY'].includes(states.state)) {
     setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'autopilot', reason: `re-plan of ${taskId}: ${reason}` });
   }
   log(root, `#### autopilot re-plan of ${taskId} (${allowed.used + 1}/${allowed.budget}) · ${at}\n- Reason: ${reason}\n- Items: ${items.join(', ') || '—'}. Re-submit with \`aieos plan check --submit\`.`);

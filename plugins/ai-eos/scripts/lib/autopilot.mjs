@@ -36,6 +36,8 @@ export const QUESTION_CATEGORIES = ['security', 'data_loss', 'scope_conflict'];
 export const ALWAYS_PARKED_CATEGORIES = ['waiver'];
 export const PARKABLE_CATEGORIES = [...QUESTION_CATEGORIES, ...ALWAYS_PARKED_CATEGORIES];
 export const RECOVERY_DEFAULTS = Object.freeze({ auto_reopen: 1, auto_replan: 1 });
+/** Automatic re-plans of all tasks together in one workflow; more go to the developer. */
+export const MAX_AUTO_REPLANS_PER_WORKFLOW = 3;
 
 // Forbidden by default, grouped for the summary. Root-anchored globs.
 export const FORBIDDEN_GROUPS = Object.freeze([
@@ -328,6 +330,8 @@ export function autoReplanAllowed(root, taskId) {
   const budget = recoveryBudget(root);
   const used = replansUsed(root, taskId);
   if (!budget) return { allowed: false, used, budget: 0, reason: 'No valid autopilot policy; a re-plan needs the developer' };
+  const total = (readJson(workspace(root).recovery, { items: [] }).replans || []).length;
+  if (total >= MAX_AUTO_REPLANS_PER_WORKFLOW) return { allowed: false, used, budget: budget.auto_replan, reason: `The workflow used its ${MAX_AUTO_REPLANS_PER_WORKFLOW} automatic re-plans; a further one needs the developer` };
   if (used >= budget.auto_replan) return { allowed: false, used, budget: budget.auto_replan, reason: `${taskId} used its auto re-plan budget (${used}/${budget.auto_replan})` };
   return { allowed: true, used, budget: budget.auto_replan, reason: `${taskId} may be re-planned (${used}/${budget.auto_replan} used)` };
 }

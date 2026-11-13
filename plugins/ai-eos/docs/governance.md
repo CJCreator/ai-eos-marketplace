@@ -187,3 +187,10 @@ waiver, `aieos integrate accept`, `aieos task revert`, a plan, budget or unblock
 (`plan-task:<id>`): those stay the developer's own decisions. Tasks listed in `review.required_for` (default P2 and
 `critical`) need a code-review record before the completion gate passes. The final and release gates keep whole-tree
 freshness; write-time freshness applies to `task done` and settle only.
+
+### Automatic re-plan limits (2.1)
+
+`aieos autopilot replan <TASK>` keeps the workflow RECOVERING. The re-submitted plan is auto-approved only if it stays
+inside the envelope and changes nothing but the replanned task and tasks split out of it (their files inside the
+original task's `files_owned`, no higher permission level). It is limited to the per-task `auto_replan` budget and to 3
+automatic re-plans per workflow. Otherwise the plan is parked for the developer.

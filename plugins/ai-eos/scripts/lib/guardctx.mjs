@@ -460,10 +460,10 @@ export function replanAllowance(root) {
  * Grant the re-plan allowance for one task: the main session may then edit tasks.json and plan.md without the
  * `replan` question, until plan check --submit clears it. Returns null (nothing written) when there is no workflow.
  */
-export function grantReplanAllowance(root, { taskId, reason = '' }) {
+export function grantReplanAllowance(root, { taskId, reason = '', scope = null }) {
   const workflowId = safe(workspace(root).state, null)?.workflow_id;
   if (!workflowId) return null;
-  const rec = { task_id: String(taskId), workflow_id: workflowId, granted_at: nowIso(), reason: redact(String(reason)).slice(0, 300) };
+  const rec = { task_id: String(taskId), workflow_id: workflowId, granted_at: nowIso(), reason: redact(String(reason)).slice(0, 300), ...(scope ? { scope } : {}) };
   atomicWriteJson(replanAllowancePath(root), rec);
   return rec;
 }

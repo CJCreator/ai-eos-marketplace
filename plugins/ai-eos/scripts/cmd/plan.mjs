@@ -8,7 +8,8 @@ import { planCheck, planHash, timeBudgetMinutes } from '../lib/plan.mjs';
 import { sensitiveKind } from '../lib/policy.mjs';
 import { autoApprovePlan, renderApprovalSection, syncApprovalState } from '../lib/preconditions.mjs';
 import { autopilotStatus, evaluatePlan, park, taskRecommendation } from '../lib/autopilot.mjs';
-import { clearReplanAllowance } from '../lib/guardctx.mjs';
+import { clearReplanAllowance, replanAllowance } from '../lib/guardctx.mjs';
+import { replanScopeViolations } from '../lib/replanscope.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { atomicWriteJson, readJson } from '../lib/io.mjs';
 import { loadDrafts, mergeDrafts } from '../lib/drafts.mjs';
@@ -268,6 +269,8 @@ export async function run({ root, args, flags, out }) {
     }
     // Open questions with requirement_ids block the tasks that trace to those requirements (all configs).
     linkQuestions(root, check.plan?.tasks || []);
+    // An automatic re-plan may change only the replanned task and tasks split out of it; anything else is parked.
+    const scopeViolations = state.state === 'RECOVERING' ? replanScopeViolations(root, replanAllowance(root)) : [];
     if (config.require_plan_approval) {
       if (state.state === 'PLANNING' || state.state === 'RECOVERING') setWorkflowState(root, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'plan submitted for approval' });
       const ap = autopilotStatus(root);
@@ -276,6 +279,8 @@ export async function run({ root, args, flags, out }) {
         // task-level reason wait for the developer's permission. A plan-level reason (including an open waiver
         // question) parks the whole plan.
         const verdict = evaluatePlan(root, config, data.estimate);
+        verdict.plan_reasons.push(...scopeViolations);
+        verdict.reasons.push(...scopeViolations);
         const planInside = verdict.plan_reasons.length === 0;
         data.autopilot = {
           valid: true, inside: planInside, reasons: verdict.reasons, plan_reasons: verdict.plan_reasons,

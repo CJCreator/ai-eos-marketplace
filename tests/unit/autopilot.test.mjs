@@ -486,7 +486,7 @@ describe('AP-6: recovery budgets', () => {
     assert.equal(rp.code, 0, rp.stdout + rp.stderr);
     assert.equal(recovery(dir).items[0].status, 'REPLANNED');
     assert.equal(recovery(dir).replans[0].actor, 'autopilot');
-    assert.equal(state(dir).state, 'AWAITING_APPROVAL');
+    assert.equal(state(dir).state, 'RECOVERING', 'an automatic re-plan keeps the workflow RECOVERING');
     assert.equal(autoReplanAllowed(dir, 'BE-001').allowed, false);
     assert.match(aieos(dir, ['plan', 'check', '--submit', '--json']).json.next, /^READY: auto-approved/);
 

@@ -19,12 +19,14 @@
 import { loadConfig, reviewRequired } from './config.mjs';
 import { readEvents } from './events.mjs';
 import { loadFindings } from './findings.mjs';
+import { attributionOf } from './attribution.mjs';
 import { matchAny } from './glob.mjs';
 import { RuleError } from './errors.mjs';
 import { loadPlan } from './plan.mjs';
 import { loadRecovery } from './recovery.mjs';
 import { validateReport } from './reports.mjs';
 import { loadState, taskState } from './state.mjs';
+import { testsFor as mapTests } from './testmap.mjs';
 import { loadTouched } from './touched.mjs';
 import { loadReport } from './trace.mjs';
 
@@ -166,7 +168,7 @@ export function dependencyOrder(tasks) {
  * `inputs`: { tasks, catalog, impact, reusable(id), filesOf(task), exists(file), scopedGuard(check, files), normalizeFiles(files) }.
  * Returns { full: [ids], scoped: [{ check_id, files, task_ids }] }.
  */
-export function planCheckRuns({ tasks, catalog, impact, reusable, filesOf, exists, scopedGuard = () => null, normalizeFiles = (f) => f }) {
+export function planCheckRuns({ root, tasks, catalog, impact, reusable, filesOf, exists, scopedGuard = () => null, normalizeFiles = (f) => f, testsFor = mapTests }) {
   const users = new Map();
   for (const t of tasks) for (const v of t.validation || []) users.set(v.check_id, [...(users.get(v.check_id) || []), t]);
   const full = [];
@@ -177,18 +179,10 @@ export function planCheckRuns({ tasks, catalog, impact, reusable, filesOf, exist
       full.push(id);
       continue;
     }
-    let files = new Set();
-    let ok = true;
-    for (const t of using) {
-      const changed = filesOf(t);
-      if (!changed.length) {
-        ok = false;
-        break;
-      }
-      for (const f of check.paths?.length ? changed.filter((x) => matchAny(x, check.paths, ANCHORED)) : changed) files.add(f);
-    }
-    files = [...files].sort();
-    if (ok && files.length && files.length <= MAX_SCOPED_FILES && files.every((f) => !f.includes(',') && exists(f))) {
+    const scope = scopeFiles(root, check, using, { filesOf, exists, testsFor });
+    let files = scope ? [...scope].sort() : [];
+    if (files.length && files.length <= MAX_SCOPED_FILES && files.every((f) => !f.includes(',') && exists(f))) {
+      let ok = true;
       try {
         files = normalizeFiles(files);
       } catch {
@@ -204,15 +198,46 @@ export function planCheckRuns({ tasks, catalog, impact, reusable, filesOf, exist
   return { full, scoped };
 }
 
-/** The reason a failed check keeps a task from being settled, and what the orchestrator does next. */
-function failureReason(checkId, r) {
-  if (!r) return { text: `${checkId} was not run`, next: 'run it: aieos check run' };
-  if (r.verdict === 'SKIPPED') return { text: `${checkId} was skipped (${String(r.error || 'open recovery item; its fix task has not reported yet').replace(/^skipped:\s*/, '')})`, next: 'failure-recovery' };
-  if (r.concurrent) {
-    return { text: `${checkId} FAIL (concurrent) ${r.evidence_id}: it ran while other tasks held locks; re-run after they report (no recovery attempt counted)`, next: 'rerun after the running tasks report' };
+/**
+ * The files a check's scoped run covers for the tasks using it, or null when it must run in full. Without `test_glob`:
+ * every changed file under the check's `paths`. With `test_glob`: the test files `testsFor` maps those changes to; an
+ * uncovered change, a deleted file or a task that maps to no test runs the check in full.
+ */
+function scopeFiles(root, check, using, { filesOf, exists, testsFor }) {
+  const files = new Set();
+  for (const t of using) {
+    const changed = filesOf(t);
+    if (!changed.length) return null;
+    const under = check.paths?.length ? changed.filter((x) => matchAny(x, check.paths, ANCHORED)) : changed;
+    if (!check.test_glob?.length) {
+      for (const f of under) files.add(f);
+      continue;
+    }
+    if (under.some((f) => !exists(f))) return null;
+    if (!under.length) continue;
+    const mapped = testsFor(root, check, under, { exists });
+    if (!mapped || mapped.uncovered?.length || !mapped.tests?.length) return null;
+    for (const f of mapped.tests) files.add(f);
   }
-  if (r.verdict === 'ERROR') return { text: `${checkId} could not run: ${r.error || 'unknown error'}`, next: 'aieos check run' };
-  return { text: `${checkId} ${r.verdict} ${r.evidence_id}${r.scoped ? ' (scoped run)' : ''}`, next: 'failure-recovery' };
+  return files;
+}
+
+/**
+ * The reason a non-PASS check keeps a task from being settled, what the orchestrator does next, and whether it blocks
+ * (`blocking: false` = the task is skipped for this pass: a concurrent FAIL, see lib/attribution.mjs).
+ */
+function failureReason(checkId, r) {
+  if (!r) return { text: `${checkId} was not run`, next: 'run it: aieos check run', blocking: true };
+  if (r.verdict === 'SKIPPED') return { text: `${checkId} was skipped (${String(r.error || 'open recovery item; its fix task has not reported yet').replace(/^skipped:\s*/, '')})`, next: 'failure-recovery', blocking: true };
+  if (r.verdict === 'ERROR') return { text: `${checkId} could not run: ${r.error || 'unknown error'}`, next: 'aieos check run', blocking: true };
+  const attribution = attributionOf({ verdict: r.verdict, concurrent: r.concurrent, attribution: r.attribution, attribution_reason: r.attribution_reason });
+  const why = r.attribution_reason ? ` (${r.attribution_reason})` : '';
+  if (attribution === 'concurrent') {
+    return { text: `${checkId} FAIL (concurrent) ${r.evidence_id}: it ran while other tasks held locks; re-run after they report (no recovery attempt counted)`, next: 'rerun after the running tasks report', blocking: false };
+  }
+  if (attribution === 'environment') return { text: `${checkId} FAIL (environment) ${r.evidence_id}: the failure comes from the environment, not the change${why}`, next: 'environment', blocking: true };
+  if (attribution === 'flaky') return { text: `${checkId} FAIL (flaky) ${r.evidence_id}: the check failed intermittently${why}`, next: 'rerun', blocking: true };
+  return { text: `${checkId} ${r.verdict} ${r.evidence_id}${r.scoped ? ' (scoped run)' : ''}`, next: 'failure-recovery', blocking: true };
 }
 
 const DEPENDENCY_LINE = /^Dependency \S+ is /;
@@ -332,10 +357,15 @@ export async function settleTasks(root, io, { dryRun = false, plan = null, confi
     const failed = (task.validation || []).map((v) => [v.check_id, results.get(v.check_id)]).filter(([, r]) => !r || r.verdict !== 'PASS');
     if (failed.length) {
       const why = failed.map(([id, r]) => failureReason(id, r));
-      needs(task, why.map((w) => w.text), {
-        next: why[0].next,
-        failed_checks: failed.map(([id, r]) => ({ check_id: id, verdict: r?.verdict ?? 'NOT RUN', evidence_id: r?.evidence_id ?? null, concurrent: Boolean(r?.concurrent) })),
-      });
+      const blocking = why.filter((w) => w.blocking);
+      if (blocking.length) {
+        needs(task, blocking.map((w) => w.text), {
+          next: blocking[0].next,
+          failed_checks: failed.map(([id, r]) => ({ check_id: id, verdict: r?.verdict ?? 'NOT RUN', evidence_id: r?.evidence_id ?? null, concurrent: Boolean(r?.concurrent) })),
+        });
+      } else {
+        for (const w of why) result.skipped.push({ task_id: task.task_id, reason: w.text });
+      }
       continue;
     }
     // Dependencies: an earlier task of this pass that was not settled leaves its dependents waiting.

@@ -188,7 +188,7 @@ export async function run({ root, args, flags, out }) {
     });
     const ok = results.filter((r) => !r.skipped).every((r) => r.json?.evidence?.verdict === 'PASS') && !results.some((r) => r.skipped);
     out.print(`${lines.join('\n')}\n${ok ? 'All PASS' : 'NOT ALL PASS'} (${results.length} checks, ${limit > 1 ? `up to ${limit} in parallel` : 'serial'}${serialIds.length ? `, ${serialIds.length} serial` : ''}, ${Math.round((Date.now() - t0) / 100) / 10}s)`, {
-      ok, parallel: limit, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), concurrent: Boolean(r.json?.evidence?.concurrent), recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
+      ok, parallel: limit, results: results.map((r) => ({ check_id: r.id, verdict: r.skipped ? 'SKIPPED' : (r.json?.evidence?.verdict ?? 'ERROR'), evidence_id: r.json?.evidence?.evidence_id ?? null, reused: Boolean(r.json?.reused), concurrent: Boolean(r.json?.evidence?.concurrent), attribution: r.json?.evidence?.attribution ?? null, attribution_reason: r.json?.evidence?.attribution_reason ?? null, recovery: r.json?.recovery ?? null, error: r.json?.evidence ? null : (r.json?.error || (r.stderr || r.stdout || '').trim().slice(-500)) })),
     });
     return ok ? 0 : 1;
   }

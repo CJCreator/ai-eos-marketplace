@@ -74,7 +74,7 @@ async function runChecks(root, { full, scoped }, { config, catalog }) {
       for (const id of full) results.set(id, { verdict: 'ERROR', error: err.message });
     }
     for (const r of data?.results || []) {
-      results.set(r.check_id, { verdict: r.verdict, evidence_id: r.evidence_id, reused: r.reused, concurrent: r.concurrent, error: r.error, scoped: false });
+      results.set(r.check_id, { verdict: r.verdict, evidence_id: r.evidence_id, reused: r.reused, concurrent: r.concurrent, attribution: r.attribution, attribution_reason: r.attribution_reason, error: r.error, scoped: false });
     }
   }
   if (scoped.length) {
@@ -82,7 +82,7 @@ async function runChecks(root, { full, scoped }, { config, catalog }) {
       const r = await spawnJson(root, ['check', 'run', s.check_id, '--files', s.files.join(',')]);
       const e = r.json?.evidence;
       results.set(s.check_id, e
-        ? { verdict: e.verdict, evidence_id: e.evidence_id, reused: false, concurrent: Boolean(e.concurrent), scoped: true }
+        ? { verdict: e.verdict, evidence_id: e.evidence_id, reused: false, concurrent: Boolean(e.concurrent), attribution: e.attribution, attribution_reason: e.attribution_reason, scoped: true }
         : { verdict: 'ERROR', error: r.json?.error || (r.stderr || r.stdout || '').trim().slice(-300), scoped: true });
     };
     const parallel = scoped.filter((s) => !catalog.get(s.check_id)?.serial);
@@ -138,6 +138,7 @@ export async function settleNow(root, { dryRun = false, plan = null, shouldStop 
       const ctx = {};
       let changed;
       return planCheckRuns({
+        root,
         tasks,
         catalog,
         impact: impactEnabled(root),

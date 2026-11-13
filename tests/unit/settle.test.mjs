@@ -288,9 +288,9 @@ describe('settle: check failures stay with the orchestrator', () => {
     write(dir, 'src/b/f.js', 'BAD\n');
     const r = settle(dir);
     assert.deepEqual(r.json.settled, ['FE-001'], 'a PASS taken with another task running is accepted (its files were left out of the fingerprint)');
-    const a = attention(r, 'BE-002');
-    assert.match(a.reasons[0], /^CHK-BE002 FAIL \(concurrent\) EV-\d+: it ran while other tasks held locks/);
-    assert.equal(a.failed_checks[0].concurrent, true);
+    assert.equal(attention(r, 'BE-002'), undefined, 'a concurrent FAIL is skipped, not needs_attention');
+    const skip = r.json.skipped.find((s) => s.task_id === 'BE-002');
+    assert.match(skip.reason, /^CHK-BE002 FAIL \(concurrent\) EV-\d+: it ran while other tasks held locks/);
     assert.equal(taskStateOf(dir, 'BE-002'), 'REPORTED');
     assert.deepEqual(recoveryItems(dir), []);
   });
@@ -396,6 +396,17 @@ describe('pure decisions', () => {
     const t = (id, ...deps) => ({ task_id: id, depends_on: deps });
     assert.deepEqual(dependencyOrder([t('C', 'B'), t('B', 'A'), t('A'), t('D')]).map((x) => x.task_id), ['A', 'B', 'C', 'D']);
     assert.deepEqual(dependencyOrder([t('A', 'Z')]).map((x) => x.task_id), ['A']);
+  });
+
+  test('planCheckRuns: a check with test_glob is scoped to the mapped tests, or runs in full when a change has none', () => {
+    const catalog = new Map([['CHK-A', { check_id: 'CHK-A', scoped_command: 'run {files}', test_glob: ['test/**'] }]]);
+    const tasks = [{ task_id: 'T-1', validation: [{ check_id: 'CHK-A' }] }];
+    const base = { root: '/x', tasks, catalog, impact: true, reusable: () => false, filesOf: () => ['src/a.js'], exists: () => true };
+    const mapped = planCheckRuns({ ...base, testsFor: () => ({ tests: ['test/a.test.js'], uncovered: [] }) });
+    assert.deepEqual(mapped, { full: [], scoped: [{ check_id: 'CHK-A', files: ['test/a.test.js'], task_ids: ['T-1'] }] });
+    assert.deepEqual(planCheckRuns({ ...base, testsFor: () => ({ tests: ['test/a.test.js'], uncovered: ['src/a.js'] }) }).full, ['CHK-A'], 'an uncovered change runs the full check');
+    assert.deepEqual(planCheckRuns({ ...base, testsFor: () => ({ tests: [], uncovered: [] }) }).full, ['CHK-A'], 'no mapped test runs the full check');
+    assert.deepEqual(planCheckRuns({ ...base, exists: () => false, testsFor: () => ({ tests: ['t'], uncovered: [] }) }).full, ['CHK-A'], 'a deleted file is not coverable');
   });
 
   test('planCheckRuns: scoped only when every task is coverable', () => {

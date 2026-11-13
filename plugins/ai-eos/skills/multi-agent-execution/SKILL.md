@@ -37,7 +37,7 @@ Follow [references/dispatch-protocol.md](references/dispatch-protocol.md). In su
    validates each report and moves the task to `REPORTED`, `BLOCKED` or `FAILED`, then releases the lock.
 5. **Once per wake**, however many agents finished: `aieos tasks settle --json`. It verifies the low-risk REPORTED tasks
    in one pass (one shared check run, then `task done` for each whose checks pass) and returns `settled`,
-   `needs_attention` (with reasons) and `skipped`. Each `needs_attention` task gets the usual orchestrator
+   `needs_attention` (with reasons) and `skipped`; it runs in the background and returns a batch id (`--wait` blocks). Each `needs_attention` task gets the usual orchestrator
    procedure: read its report (`aieos task show <TASK>`), **inspect the actual diff** of its files, run its checks
    (see the protocol), then `aieos task done <TASK>`; check failures go to recovery. A task is verified only by
    `task done` (settle calls the same core); an agent's "completed" is a claim, not proof. A PASS taken while other

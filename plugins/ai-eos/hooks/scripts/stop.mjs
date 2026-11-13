@@ -1,11 +1,31 @@
-// Stop: completion validation. Blocks (once) when the workflow claims COMPLETED while gates
-// fail, or when a failed mandatory check has no recovery record (failures must not be hidden).
+// Stop: completion validation and actionable work. Blocks (once) when the workflow claims COMPLETED while gates
+// fail, when a failed mandatory check has no recovery record (failures must not be hidden), or when the workflow is
+// active (READY, IN_PROGRESS, INTEGRATING, VERIFYING, RECOVERING) and work is left to dispatch or settle.
+// When it does not block and agents are still running, it records a `stall` event.
+import { actionableWork } from '../../scripts/lib/actionable.mjs';
 import { buildCatalog, latestByCheck, listEvidence } from '../../scripts/lib/checks.mjs';
+import { notifyStuck } from '../../scripts/lib/bulkapprove.mjs';
+import { appendEvent } from '../../scripts/lib/events.mjs';
 import { evaluateGate } from '../../scripts/lib/gate.mjs';
 import { emit, hookRoot, runHook } from '../../scripts/lib/hookio.mjs';
+import { loadLocks } from '../../scripts/lib/locks.mjs';
 import { hasWorkspace } from '../../scripts/lib/paths.mjs';
 import { loadRecovery } from '../../scripts/lib/recovery.mjs';
+import { activeBatch } from '../../scripts/lib/settle-batch.mjs';
 import { loadState, setWorkflowState } from '../../scripts/lib/state.mjs';
+
+const ACTIVE = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
+
+/** A turn ends without a block in an active workflow: announce stuck approvals, and leave a `stall` event when agents still hold locks (a live view and the report show it). Never throws. */
+function recordStall(root, workflowState) {
+  try {
+    if (!ACTIVE.includes(workflowState)) return;
+    // Approvals that have waited 30+ minutes: one notification with a one-time code (never throws, never blocks).
+    try { notifyStuck(root); } catch { /* a notification must not change the hook's result */ }
+    const running = loadLocks(root).locks;
+    if (running.length) appendEvent(root, 'stall', { state: workflowState, locks: running.map((l) => l.task_id) });
+  } catch { /* observer only */ }
+}
 
 runHook('stop', async (input) => {
   const root = hookRoot(input);
@@ -21,6 +41,7 @@ runHook('stop', async (input) => {
           emit({ systemMessage: `AI-EOS: the workflow is no longer COMPLETED (back to VERIFYING): ${gate.unmet[0]}.` });
         }
       }
+      recordStall(root, loadState(root).state);
     } catch { /* the second stop never fails the session */ }
     return;
   }
@@ -43,11 +64,28 @@ runHook('stop', async (input) => {
       }
     }
   }
+  if (ACTIVE.includes(state.state)) {
+    const work = actionableWork(root);
+    const named = (id) => unmet.some((u) => u.startsWith(`${id} FAILED`));
+    if (work.dispatchable.length) unmet.push(`Tasks ready but not dispatched: ${work.dispatchable.join(', ')} (aieos tasks dispatch)`);
+    if (work.settle.length) {
+      // A background settle batch is already verifying them: wait for it instead of starting another settle.
+      let batch = null;
+      try { batch = activeBatch(root); } catch { /* a broken batch file never fails the hook */ }
+      unmet.push(batch
+        ? `Reported tasks not yet settled: ${work.settle.join(', ')} (settle batch ${batch.id} is ${batch.status}: wait for it with aieos tasks settle --wait)`
+        : `Reported tasks not yet settled: ${work.settle.join(', ')} (aieos tasks settle)`);
+    }
+    for (const id of work.failing.filter((c) => !named(c))) unmet.push(`${id} FAILED and has no recovery record`);
+  }
   if (unmet.length) {
     emit({
       decision: 'block',
       reason: `AI-EOS completion validation: unresolved items must be recorded, not hidden:\n- ${unmet.join('\n- ')}\n` +
-        'Open a recovery item (aieos recovery open --check <CHK> --category <c>), fix and re-run (a concurrent FAIL: just re-run it), or report the workflow as not complete. Do not claim success.',
+        'Dispatch or settle the listed tasks, open a recovery item (aieos recovery open --check <CHK> --category <c>), ' +
+        'fix and re-run (a concurrent FAIL: just re-run it), or report the workflow as not complete. Do not claim success.',
     });
+    return;
   }
+  recordStall(root, state.state);
 });

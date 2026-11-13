@@ -1,7 +1,9 @@
-import { loadConfig } from '../lib/config.mjs';
+import { loadConfig, reviewRequired } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
+import { openItem } from '../lib/inbox.mjs';
 import { describeSlices, markReviewed, pendingScope, REVIEW_KINDS, reviewMinPending, reviewStatus, securityReviewNeeded, sliceScope } from '../lib/review.mjs';
+import { loadPlan } from '../lib/plan.mjs';
 import { loadState } from '../lib/state.mjs';
 import { clockStatus, loadClock, parkClock, startClock, verifyBudgetMinutes } from '../lib/verifyclock.mjs';
 
@@ -25,9 +27,11 @@ function clockCommand({ root, flags, out }) {
     if (!reason) throw new UsageError(`--park needs --reason "<what is still open>"\n${USAGE}`);
     const parked = parkClock(root, reason);
     if (!parked) throw new RuleError('There is no running verify clock to park (start it with `aieos review clock --start`, or it is already parked).');
-    appendEvent(root, 'clock', { action: 'parked', reason: parked.park_reason, attempt: parked.attempt || 1 });
-    const data = { ok: true, parked: true, reason: parked.park_reason, ...clockStatus({ record: parked, budgetMinutes: budget }) };
-    out.print(`Verify clock parked (${parked.park_reason}). Report what is open and the command to continue (\`/ai-eos:go\` starts a fresh window).`, data);
+    // The developer sees the park in the inbox; answering `continue` is what starts the fresh window.
+    const item = openItem(root, { kind: 'other', summary: `verify clock expired: ${parked.park_reason}`.slice(0, 400), detail: { attempt: parked.attempt || 1, budget_minutes: parked.budget_minutes }, options: ['continue'], blocks: [] });
+    appendEvent(root, 'clock', { action: 'parked', reason: parked.park_reason, attempt: parked.attempt || 1, item: item.id });
+    const data = { ok: true, parked: true, reason: parked.park_reason, item: item.id, ...clockStatus({ record: parked, budgetMinutes: budget }) };
+    out.print(`Verify clock parked (${parked.park_reason}) as ${item.id}. Report what is open and the command to continue (\`/ai-eos:go\` starts a fresh window).`, data);
     return 0;
   }
   if (flags.start && budget) {
@@ -43,6 +47,15 @@ function clockCommand({ root, flags, out }) {
   return 0;
 }
 export const SKIP_REASON = 'skipped-low-risk';
+
+/** Pending code-review tasks that carry the review-required flag (P2, critical or review_required): the review is due for them at once. */
+function reviewRequiredPending(root, config, pending) {
+  if (!pending.length) return [];
+  const { plan } = loadPlan(root);
+  const state = loadState(root);
+  const required = new Set((plan?.tasks || []).filter((t) => reviewRequired(t, config, state.tasks?.[t.task_id])).map((t) => t.task_id));
+  return pending.filter((p) => required.has(p.task_id)).map((p) => p.task_id);
+}
 
 function kindOf(flags) {
   if (flags.kind === undefined) return 'code';
@@ -77,12 +90,15 @@ export async function run({ root, args, flags, out }) {
     const s = reviewStatus(root, { kind, final });
     const minPending = reviewMinPending(config);
     const empty = s.pending.length === 0 && s.unowned.length === 0;
+    const flagged = kind === 'code' ? reviewRequiredPending(root, config, s.pending) : [];
     const data = {
       kind, stage, pending: s.pending, unowned: s.unowned,
-      min_pending: minPending, due: s.pending.length >= minPending,
+      min_pending: minPending, due: flagged.length > 0 || s.pending.length >= minPending,
+      review_required: flagged,
       needed: !empty, reason: empty ? 'nothing to review' : null,
     };
     const lines = [];
+    if (flagged.length) lines.push(`Review required (P2, critical or review_required): ${flagged.join(', ')}`);
     for (const p of s.pending) lines.push(`${p.task_id} ${p.agent} (${p.reason}): ${p.files.join(', ') || 'no files'}`);
     if (s.unowned.length) lines.push(`Unowned changes: ${s.unowned.join(', ')}`);
     if (!s.git) lines.push('(not a git repository: only report files are considered)');

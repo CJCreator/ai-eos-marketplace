@@ -36,6 +36,8 @@ export const QUESTION_CATEGORIES = ['security', 'data_loss', 'scope_conflict'];
 export const ALWAYS_PARKED_CATEGORIES = ['waiver'];
 export const PARKABLE_CATEGORIES = [...QUESTION_CATEGORIES, ...ALWAYS_PARKED_CATEGORIES];
 export const RECOVERY_DEFAULTS = Object.freeze({ auto_reopen: 1, auto_replan: 1 });
+/** Automatic re-plans of all tasks together in one workflow; more go to the developer. */
+export const MAX_AUTO_REPLANS_PER_WORKFLOW = 3;
 
 // Forbidden by default, grouped for the summary. Root-anchored globs.
 export const FORBIDDEN_GROUPS = Object.freeze([
@@ -221,66 +223,88 @@ export function globTouches(glob, forbidden) {
   return forbidden.find((f) => matchGlob(glob, f, ANCHORED) || matchGlob(f, glob, ANCHORED) || (dir && matchGlob(`${dir}x`, f, ANCHORED))) || null;
 }
 
-function openBlockingQuestions(root, ask) {
+/** Open questions that always hold the whole plan (a waiver request); other questions park only their tasks. */
+function openPlanBlockingQuestions(root) {
   let inbox;
   try {
     inbox = readJson(path.join(workspace(root).dot, 'inbox.json'), null);
   } catch {
     return [];
   }
-  return (inbox?.items || []).filter((i) => i.status === 'open' && i.kind === 'question' && (!i.category || ALWAYS_PARKED_CATEGORIES.includes(i.category) || ask.includes(i.category)));
+  return (inbox?.items || []).filter((i) => i.status === 'open' && i.kind === 'question' && ALWAYS_PARKED_CATEGORIES.includes(i.category));
 }
 
 /**
  * Is a plan inside the envelope? `planOrRoot` is a plan object or a project root (tasks.json is loaded);
  * `config` is the project config (its .autopilot is used) or the autopilot block itself; `estimate` is the
- * plan estimate from estimate.mjs (rolling_ms) or null. Open blocking questions are read from the inbox
- * when a root is known (pass { root } with a plan object).
- * @returns {{ inside: boolean, reasons: string[] }}
+ * plan estimate from estimate.mjs (rolling_ms) or null.
+ *
+ * The reasons are split: `plan_reasons` (max_tasks, the estimate, an open waiver question: anything not tied to one
+ * task) and `task_reasons` ({ [taskId]: string[] }: a governance, forbidden or P2 glob, outside allowed_paths, a
+ * deleted file the task does not own). A plan-level reason parks the whole plan; task-level reasons park only their
+ * task, for the developer's permission (plan submit). Other open questions are no reason at all: they park the tasks of
+ * their requirements instead. A `waiver` question always holds the whole plan, whatever `questions.ask` lists (it is
+ * read from the inbox when a root is known: pass { root } with a plan object). `reasons` is both lists together;
+ * `inside` is true when it is empty.
+ * @returns {{ inside: boolean, reasons: string[], plan_reasons: string[], task_reasons: Record<string, string[]> }}
  */
 export function evaluatePlan(planOrRoot, config, estimate = null, { root = null } = {}) {
   const projectRoot = typeof planOrRoot === 'string' ? planOrRoot : root;
   const plan = isPlanObject(planOrRoot) ? planOrRoot : loadPlan(planOrRoot).plan;
   const policy = config?.autopilot ?? (config && Array.isArray(config.allowed_paths) ? config : null);
-  const reasons = [];
-  if (!policy) return { inside: false, reasons: ['No autopilot envelope'] };
-  if (!isPlanObject(plan)) return { inside: false, reasons: ['No plan (tasks.json) to evaluate'] };
+  const planReasons = [];
+  const taskReasons = {};
+  const verdict = (inside, why) => ({ inside, reasons: why, plan_reasons: why, task_reasons: {} });
+  if (!policy) return verdict(false, ['No autopilot envelope']);
+  if (!isPlanObject(plan)) return verdict(false, ['No plan (tasks.json) to evaluate']);
   const allowed = policy.allowed_paths || [];
   const forbidden = policy.forbidden_paths || [];
   const p2 = policy.p2 || {};
   const extra = config?.guards?.extra_sensitive_paths || [];
   const tasks = plan.tasks.filter((t) => t && typeof t.task_id === 'string');
+  const onTask = (id, msg) => { (taskReasons[id] ||= []).push(msg); };
 
-  if (tasks.length > policy.max_tasks) reasons.push(`${tasks.length} tasks exceed max_tasks ${policy.max_tasks}`);
+  if (tasks.length > policy.max_tasks) planReasons.push(`${tasks.length} tasks exceed max_tasks ${policy.max_tasks}`);
   if (estimate && Number.isFinite(estimate.rolling_ms)) {
     const minutes = Math.ceil(estimate.rolling_ms / 60000);
-    if (minutes > policy.max_estimate_minutes) reasons.push(`estimate ${minutes} min exceeds max_estimate_minutes ${policy.max_estimate_minutes}`);
+    if (minutes > policy.max_estimate_minutes) planReasons.push(`estimate ${minutes} min exceeds max_estimate_minutes ${policy.max_estimate_minutes}`);
   }
   for (const t of tasks) {
     const owned = t.files_owned || [];
     for (const g of owned) {
       const gov = globTouches(g, GOVERNANCE_GLOBS);
-      if (gov) { reasons.push(`${t.task_id} owns ${g}, a governance/engine file (${gov})`); continue; }
+      if (gov) { onTask(t.task_id, `${t.task_id} owns ${g}, a governance/engine file (${gov})`); continue; }
       const bad = globTouches(g, forbidden);
-      if (bad) { reasons.push(`${t.task_id} owns ${g}, which overlaps forbidden_paths ${bad}`); continue; }
+      if (bad) { onTask(t.task_id, `${t.task_id} owns ${g}, which overlaps forbidden_paths ${bad}`); continue; }
       const kind = p2Kind(g, extra);
       if (kind?.ecosystem) {
-        if (!(p2.allow || []).includes('dependency_add')) reasons.push(`${t.task_id} changes ${g} (dependency manifest): P2 dependency_add is not allowed`);
-        else if (!(p2.ecosystems || []).includes(kind.ecosystem)) reasons.push(`${t.task_id} changes ${g}: ecosystem ${kind.ecosystem} is not in p2.ecosystems (${(p2.ecosystems || []).join(', ') || 'none'})`);
+        if (!(p2.allow || []).includes('dependency_add')) onTask(t.task_id, `${t.task_id} changes ${g} (dependency manifest): P2 dependency_add is not allowed`);
+        else if (!(p2.ecosystems || []).includes(kind.ecosystem)) onTask(t.task_id, `${t.task_id} changes ${g}: ecosystem ${kind.ecosystem} is not in p2.ecosystems (${(p2.ecosystems || []).join(', ') || 'none'})`);
         continue;
       }
-      if (kind) { reasons.push(`${t.task_id} owns ${g}: P2 kind "${kind.kind}" is not allowed inside the envelope`); continue; }
-      if (!globInside(g, allowed)) reasons.push(`${t.task_id} owns ${g}, outside allowed_paths (${allowed.join(', ') || 'none'})`);
+      if (kind) { onTask(t.task_id, `${t.task_id} owns ${g}: P2 kind "${kind.kind}" is not allowed inside the envelope`); continue; }
+      if (!globInside(g, allowed)) onTask(t.task_id, `${t.task_id} owns ${g}, outside allowed_paths (${allowed.join(', ') || 'none'})`);
     }
     for (const d of t.files_deleted || []) {
-      if (!owned.some((o) => matchGlob(d, o, ANCHORED))) reasons.push(`${t.task_id} deletes ${d}, which it does not own`);
+      if (!owned.some((o) => matchGlob(d, o, ANCHORED))) onTask(t.task_id, `${t.task_id} deletes ${d}, which it does not own`);
     }
   }
   if (projectRoot) {
-    const ask = policy.questions?.ask || QUESTION_CATEGORIES;
-    for (const q of openBlockingQuestions(projectRoot, ask)) reasons.push(`open blocking question ${q.id}${q.category ? ` (${q.category})` : ''}: ${q.summary}`);
+    for (const q of openPlanBlockingQuestions(projectRoot)) planReasons.push(`open blocking question ${q.id}${q.category ? ` (${q.category})` : ''}: ${q.summary}`);
   }
-  return { inside: reasons.length === 0, reasons: [...new Set(reasons)] };
+  for (const id of Object.keys(taskReasons)) taskReasons[id] = [...new Set(taskReasons[id])];
+  const plan_reasons = [...new Set(planReasons)];
+  const reasons = [...new Set([...plan_reasons, ...Object.values(taskReasons).flat()])];
+  return { inside: reasons.length === 0, reasons, plan_reasons, task_reasons: taskReasons };
+}
+
+/**
+ * The recommended answer of a task-level permission item: allow when the task's only reason is "outside
+ * allowed_paths"; deny when any reason is forbidden, governance, P2 or a deletion it does not own.
+ */
+export function taskRecommendation(reasons) {
+  const list = Array.isArray(reasons) ? reasons : [];
+  return list.length && list.every((r) => /outside allowed_paths/.test(r)) ? 'allow' : 'deny';
 }
 
 // ---------------------------------------------------------------- recovery budgets
@@ -306,6 +330,8 @@ export function autoReplanAllowed(root, taskId) {
   const budget = recoveryBudget(root);
   const used = replansUsed(root, taskId);
   if (!budget) return { allowed: false, used, budget: 0, reason: 'No valid autopilot policy; a re-plan needs the developer' };
+  const total = (readJson(workspace(root).recovery, { items: [] }).replans || []).length;
+  if (total >= MAX_AUTO_REPLANS_PER_WORKFLOW) return { allowed: false, used, budget: budget.auto_replan, reason: `The workflow used its ${MAX_AUTO_REPLANS_PER_WORKFLOW} automatic re-plans; a further one needs the developer` };
   if (used >= budget.auto_replan) return { allowed: false, used, budget: budget.auto_replan, reason: `${taskId} used its auto re-plan budget (${used}/${budget.auto_replan})` };
   return { allowed: true, used, budget: budget.auto_replan, reason: `${taskId} may be re-planned (${used}/${budget.auto_replan} used)` };
 }

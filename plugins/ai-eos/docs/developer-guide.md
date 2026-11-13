@@ -352,7 +352,7 @@ What decides how long a plan takes, and where to turn it:
 |---|---|---|
 | Per-model caps | `models.max_concurrent` (fable, opus, sonnet 5; haiku none) | Bounds spend per family across every phase; the ceiling is `max_parallel_agents` (50) |
 | Spill-down | `models.spill` (`enabled`, `floor_by_complexity`, `floor_by_agent`) | A full family hands eligible work to the next cheaper one instead of queueing; `report timing` counts it. Turn it off to wait for the stronger model |
-| Batch verification | `aieos tasks settle` | One shared check run and `task done` for low-risk REPORTED tasks; the orchestrator reads diffs only for `needs_attention` |
+| Batch verification | `aieos tasks settle` | One shared check run and `task done` for low-risk REPORTED tasks, in a background batch by default (`settle.*`); checks with `test_glob` run only the mapped tests; the orchestrator reads diffs only for `needs_attention` |
 | Pointer prompts | `packet_delivery` | The orchestrator emits a few lines per dispatch instead of the whole packet |
 | Scoped checks | `paths` and `scoped_command` on every check | Integration, gate and recovery reuse path-fresh PASSes instead of rerunning the whole command |
 | Task shape | planner guidance, `plan check` warnings | Fewer, S–M, independent tasks; narrow `files_owned`; no XL on the critical path |

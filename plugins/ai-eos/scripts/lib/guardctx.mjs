@@ -9,7 +9,7 @@ import { autopilotStatus, NEVER_TAGS } from './autopilot.mjs';
 import { DEFAULTS, loadGuardConfig } from './config.mjs';
 import { matchAny } from './glob.mjs';
 import { consumeGrant, openItem, SIMILAR_OPTION, similarOf, useFeatureGrants } from './inbox.mjs';
-import { nowIso, readJson } from './io.mjs';
+import { atomicWriteJson, nowIso, readJson } from './io.mjs';
 import { redact } from './secrets.mjs';
 import { siblingWorktreeOf } from './worktree.mjs';
 import { aieosScript, hasWorkspace, relToRoot, workspace } from './paths.mjs';
@@ -143,9 +143,11 @@ export function guardContext(root, { actor, toolName = 'Bash' }) {
     return branch;
   };
 
+  // The re-plan allowance applies to the main session only, never under an invalid config, and only with a valid autopilot policy.
+  const replan = ws && actor.kind === 'main' && !configInvalid ? replanAllowance(root) : null;
   const writeCheck = (rel, abs = `${root}/${rel}`, unc = false) => writeDecision({
     rel, abs, actor, hasWorkspace: ws, config, workflowState, planApprovalValid: planCovered, locks, reservations, planFiles, ownedFiles, autoAllow, allowMode, unc,
-    sibling: rel === null ? siblingWorktreeOf(root, abs) : null,
+    sibling: rel === null ? siblingWorktreeOf(root, abs) : null, replanAllowance: replan,
   });
 
   return {
@@ -432,6 +434,43 @@ export function applyAutopilot(root, result, { context, actor, toolName = 'Bash'
   return isCommand
     ? { ...result, decision: 'deny', reasons: [message], parked: item.id, autopilot: 'park' }
     : { ...result, decision: 'deny', reason: message, parked: item.id, autopilot: 'park' };
+}
+
+// ---------------------------------------------------------------- re-plan allowance
+
+/** engineering/.ai-eos/replan-allowance.json: the re-plan `autopilot replan <TASK>` granted, or absent (git-ignored, engine-written). */
+export function replanAllowancePath(root) {
+  return `${workspace(root).dot}/replan-allowance.json`;
+}
+
+/**
+ * The re-plan allowance in force, or null: { task_id, workflow_id, granted_at, reason }. It is valid only for the
+ * workflow that granted it, only while that workflow is RECOVERING, and only with a valid approved autopilot policy.
+ * Callers add the actor (main session only) and the config (valid) conditions. Pure apart from the reads.
+ */
+export function replanAllowance(root) {
+  const rec = safe(replanAllowancePath(root), null);
+  if (!rec || typeof rec.task_id !== 'string' || !rec.task_id || typeof rec.workflow_id !== 'string' || !rec.workflow_id) return null;
+  const state = safe(workspace(root).state, null);
+  if (state?.state !== 'RECOVERING' || state.workflow_id !== rec.workflow_id) return null;
+  return safeStatus(root).valid ? rec : null;
+}
+
+/**
+ * Grant the re-plan allowance for one task: the main session may then edit tasks.json and plan.md without the
+ * `replan` question, until plan check --submit clears it. Returns null (nothing written) when there is no workflow.
+ */
+export function grantReplanAllowance(root, { taskId, reason = '', scope = null }) {
+  const workflowId = safe(workspace(root).state, null)?.workflow_id;
+  if (!workflowId) return null;
+  const rec = { task_id: String(taskId), workflow_id: workflowId, granted_at: nowIso(), reason: redact(String(reason)).slice(0, 300), ...(scope ? { scope } : {}) };
+  atomicWriteJson(replanAllowancePath(root), rec);
+  return rec;
+}
+
+/** Clear the re-plan allowance (plan check --submit). Idempotent. */
+export function clearReplanAllowance(root) {
+  try { fs.rmSync(replanAllowancePath(root), { force: true }); } catch { /* best effort: it is also void outside RECOVERING */ }
 }
 
 // ---------------------------------------------------------------- prompts.jsonl

@@ -48,7 +48,7 @@ Files you are expected to read: {{files_read}}
 
 Other agents may be editing other files **at the same time**, so run only the tests for your own files (for example
 `node --test test/x.test.js`, `npx vitest run src/x`, `pytest tests/test_x.py`) and record their real results in
-`tests_executed`. The orchestrator runs the full validation commands after the whole wave has finished; running them
+`tests_executed` (an L task settles only when this lists passing tests). The orchestrator runs the full validation commands after the whole wave has finished; running them
 yourself while others still edit wastes time and produces failures that are not yours. If a failure is in a file
 outside your ownership, do not debug it: report it under `risks`. Never list a test you did not run; put ideas for
 further tests in `tests_proposed`.

@@ -56,7 +56,12 @@ together (`run-many --if-stale`; a check with a `scoped_command` gets one scoped
 changed files; a check whose command the guard would ask about is not run). Each task whose checks all PASS goes
 through the same code as `task done`. Everything else comes back in `needs_attention` with its reasons (and
 `failed_checks`) for the diff review and recovery steps above; settle never opens a recovery item and never marks a
-`FAIL (concurrent)` done. `skipped` tasks wait for a dependency.
+`FAIL (concurrent)` done. `skipped` tasks wait for a dependency, for a recovery item (`waits for REC-N on CHK`) or for
+the running tasks to report (a concurrent FAIL). Settle is asynchronous by default: it returns a batch id at once;
+`--wait [--timeout-s N]` blocks, `--sync` verifies inline, and the completion gate refuses while a batch runs. An L task,
+or an M task on a spilled-down model, settles only when its report's `tests_executed` is non-empty and every entry
+passed. A settled P2 or `critical` task (`review.required_for`) still needs a code-review record
+(`aieos review mark <TASK> --reviewer REVIEW-N`); `aieos review pending` lists it as `review_required`.
 
 `blocked_by_overlap` in `tasks ready --json` names ready tasks held back because a running task owns overlapping
 files. Frequent entries mean the plan's ownership is too broad.

@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import { atomicWrite } from './io.mjs';
 
-export const IGNORED = ['checkpoints/', '*.lock', '*.tmp', 'locks.json', 'touched.json', 'integration.json', 'prompts.jsonl', 'evidence/logs/', 'events.jsonl', 'events.1.jsonl', 'events.*.jsonl', 'verify-clock.json', 'usage.json', 'worktree.json', 'worktrees.json', 'session.json', 'notify.jsonl', 'notify.1.jsonl', 'prompts-paired.json', 'speculative.json', 'speculative/', 'snapshots.json', 'snapshots/', 'state.json.bak', 'state.json.corrupt-*', '*.lock.stale.*', '*.lock.break', 'migrations/'];
+export const IGNORED = ['checkpoints/', '*.lock', '*.tmp', 'locks.json', 'touched.json', 'integration.json', 'prompts.jsonl', 'evidence/logs/', 'events.jsonl', 'events.1.jsonl', 'events.*.jsonl', 'verify-clock.json', 'usage.json', 'worktree.json', 'worktrees.json', 'session.json', 'run.json', 'dispatch-hold.json', 'replan-allowance.json', 'notify.jsonl', 'notify.1.jsonl', 'prompts-paired.json', 'speculative.json', 'speculative/', 'snapshots.json', 'snapshots/', 'settle/', 'state.json.bak', 'state.json.corrupt-*', '*.lock.stale.*', '*.lock.break', 'migrations/'];
 
 export const HEADER = '# Local-only AI-EOS files (evidence/*.json and reports/ stay committed)';
 

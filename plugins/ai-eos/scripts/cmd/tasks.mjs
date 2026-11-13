@@ -1,5 +1,6 @@
-import { loadReservations } from '../lib/adhoc.mjs';
+import { loadReservations, sweepExpiredReservations } from '../lib/adhoc.mjs';
 import { budgetGate } from '../lib/budget.mjs';
+import { activeHold } from '../lib/checks.mjs';
 import { agentFamily, canSpill, familyOf } from '../lib/capacity.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { UsageError } from '../lib/errors.mjs';
@@ -7,7 +8,7 @@ import { appendEvent } from '../lib/events.mjs';
 import { taskEstimateMs, taskMinutes } from '../lib/estimate.mjs';
 import { annotateLocks, loadLocks } from '../lib/locks.mjs';
 import { dispatchPrompt } from '../lib/packet.mjs';
-import { acquireLock, sweepZombieLocks, unclaimedLocks } from './lock.mjs';
+import { acquireLock, sweepStaleLocks, sweepZombieLocks, unclaimedLocks } from './lock.mjs';
 import { recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { taskById } from '../lib/plan.mjs';
 import { loadRecovery } from '../lib/recovery.mjs';
@@ -44,16 +45,18 @@ function schedule({ root, check, state, locks, config, max, parked = null, recov
   const est = taskMinutes(root, config);
   const minutesOf = (task) => taskEstimateMs(task, est) / 60000 + est.verify_minutes;
   const reserved = loadReservations(root).map((r) => familyOf(r.model) ?? agentFamily(config, r.agent));
-  const sel = selectDispatchable({ plan: check.plan, state, locks, config, max: scheduling !== 'waves' ? max : undefined, parked, modelOf, spillOf, minutesOf, reserved });
+  // A check whose concurrent FAILs repeated holds the tasks that overlap it; activeHold drops the hold once no running task can explain it.
+  const settleHold = activeHold(root, locks);
+  const sel = selectDispatchable({ plan: check.plan, state, locks, config, max: scheduling !== 'waves' ? max : undefined, parked, modelOf, spillOf, minutesOf, reserved, settleHold });
   if (scheduling !== 'waves') return { scheduling, est, ...sel };
   const ready = readyTasks(check.plan, state, locks);
   const freeSlots = Math.max(0, config.max_parallel_agents - locks.locks.length - reserved.length);
   const waveIndex = check.waves.findIndex((w) => w.some((id) => ready.includes(id)));
   const firstWave = waveIndex === -1 ? [] : check.waves[waveIndex];
   const limit = max === undefined ? freeSlots : Math.min(freeSlots, max);
-  const dispatchable = firstWave.filter((id) => ready.includes(id) && !sel.parked.some((p) => p.task_id === id)).slice(0, limit);
+  const dispatchable = firstWave.filter((id) => ready.includes(id) && !sel.parked.some((p) => p.task_id === id) && !sel.held_by_settle.some((h) => h.task_id === id)).slice(0, limit);
   // "waves" is the 1.5.0 path: first-wave order, no per-model caps or spill-down.
-  return { scheduling, est, dispatchable, ready, blocked_by_overlap: [], parked: sel.parked, free_slots: freeSlots, rank: sel.rank, critical_path: sel.critical_path, held_by_model: [], spilled: [], models: {} };
+  return { scheduling, est, dispatchable, ready, blocked_by_overlap: [], parked: sel.parked, free_slots: freeSlots, rank: sel.rank, critical_path: sel.critical_path, held_by_model: [], spilled: [], models: {}, held_by_settle: sel.held_by_settle };
 }
 
 /**
@@ -74,6 +77,9 @@ const overlapText = (blocked) => blocked.length
   : '';
 const heldText = (held = []) => held.length
   ? `. Held back by model cap: ${held.map((h) => `${h.task_id} (${h.model} ${h.cap}/${h.cap})`).join(', ')}`
+  : '';
+const settleText = (held = []) => held.length
+  ? `. Held after repeated concurrent FAILs (released when the overlapping running tasks finish or the check passes): ${held.map((h) => `${h.task_id} (${h.check_id})`).join(', ')}`
   : '';
 const spilledText = (spilled = []) => spilled.length
   ? `. Spilled down (family full): ${spilled.map((x) => `${x.task_id} ${x.from}→${x.to} (cap ${x.cap})`).join(', ')}`
@@ -102,7 +108,7 @@ export async function run({ root, args, flags, out }) {
   syncApprovalState(root);
   const { config } = loadConfig(root);
   const check = planCheck(root, config);
-  const state = loadState(root);
+  let state = loadState(root);
   if (sub === 'waves') {
     const data = {
       ok: check.ok,
@@ -134,11 +140,11 @@ export async function run({ root, args, flags, out }) {
       ? `. OVERDUE: ${annotated.filter((l) => l.overdue).map((l) => `${l.task_id} (running ${l.elapsed_minutes}m, estimate ${Math.round(l.estimate_ms / 60000)}m)`).join(', ')}`
       : '';
     out.print(
-      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots, ${sel.scheduling}): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}${spilledText(sel.spilled)}${heldText(sel.held_by_model)}${overlapText(sel.blocked_by_overlap)}${parkedText(sel.parked)}${overdueText}${budgetSuffix(budget)}`,
+      `Workflow ${state.state}. Ready: ${ready.join(', ') || 'none'}. Running: ${locks.locks.length}. Dispatch now (${freeSlots} free of ${config.max_parallel_agents} slots, ${sel.scheduling}): ${dispatchable.join(', ') || 'none'}${routing ? `. Models: ${routing}` : ''}${spilledText(sel.spilled)}${heldText(sel.held_by_model)}${settleText(sel.held_by_settle)}${overlapText(sel.blocked_by_overlap)}${parkedText(sel.parked)}${overdueText}${budgetSuffix(budget)}`,
       {
         state: state.state, ready, running: locks.locks.map((l) => l.task_id), free_slots: freeSlots, dispatchable, models, max_parallel_agents: config.max_parallel_agents,
         scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked, overdue,
-        held_by_model: sel.held_by_model, spilled: sel.spilled,
+        held_by_model: sel.held_by_model, held_by_settle: sel.held_by_settle, spilled: sel.spilled,
         ...(budget.status && budget.status.level !== 'off' ? { budget: budget.status } : {}),
         ...(budget.refuse ? { reason: budget.reason } : {}),
       },
@@ -151,6 +157,13 @@ export async function run({ root, args, flags, out }) {
     // A lock whose task is REPORTED, VERIFIED, FAILED or BLOCKED is a zombie (a crash between the state change and the
     // lock release): drop it first, it would hold a slot and its files for nothing.
     const zombies = sweepZombieLocks(root);
+    // Reservations nobody claimed within ten minutes, and locks of agents that are gone (never one known to be alive in
+    // this session), would hold slots and files for nothing: free them before selecting.
+    let releasedStale = [];
+    try {
+      releasedStale = [...sweepExpiredReservations(root), ...sweepStaleLocks(root, config).map((r) => r.task_id)];
+    } catch { /* the sweep is housekeeping: a failure must not stop dispatch */ }
+    if (releasedStale.length) state = loadState(root);
     const locks = loadLocks(root);
     if (locks.locks.length) {
       try { notifyOverdue(root, config, state, annotateLocks(root, { staleMinutes: config.stale_lock_minutes, config, plan: check.plan })); } catch { /* notifications are best effort */ }
@@ -220,12 +233,12 @@ export async function run({ root, args, flags, out }) {
     const zombieNote = zombies.length ? `\n\n${zombies.map((z) => `Dropped the lock of ${z.task_id} (${z.state}: its agent is done)${z.partial_work ? `. ${z.partial_work}` : ''}`).join('\n')}` : '';
     const text = dispatches.length
       ? dispatches.map((d) => `=== ${d.task_id} → Agent(subagent_type: "${d.subagent_type}", description: "${d.description}"${d.model !== 'inherit' ? `, model: "${d.model}"` : ''})\n${d.prompt}`).join('\n\n')
-      : `${relaunch.length ? '' : 'Nothing to dispatch '}${relaunch.length ? '' : `(ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${heldText(sel.held_by_model)}${parkedText(sel.parked)}.`}`;
+      : `${relaunch.length ? '' : 'Nothing to dispatch '}${relaunch.length ? '' : `(ready: ${ready.join(', ') || 'none'}; running: ${locks.locks.length})${overlapText(sel.blocked_by_overlap)}${heldText(sel.held_by_model)}${settleText(sel.held_by_settle)}${parkedText(sel.parked)}.`}`;
     const budgetNote = budget.text ? `\n\n${budget.text}` : '';
-    out.print(`${relaunchText}${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${zombieNote}${budgetNote}`, {
-      state: loadState(root).state, dispatches, relaunch, zombies, errors, ready, free_slots: freeSlots,
+    out.print(`${relaunchText}${text}${dispatches.length ? notes : ''}${errors.length ? `\n\nNot locked: ${errors.join('; ')}` : ''}${zombieNote}${releasedStale.length ? `\n\nReleased stale locks and expired reservations: ${releasedStale.join(', ')}.` : ''}${budgetNote}`, {
+      state: loadState(root).state, dispatches, relaunch, zombies, released_stale: releasedStale, errors, ready, free_slots: freeSlots,
       scheduling: sel.scheduling, critical_path: sel.critical_path, blocked_by_overlap: sel.blocked_by_overlap, parked: sel.parked,
-      held_by_model: sel.held_by_model, spilled,
+      held_by_model: sel.held_by_model, held_by_settle: sel.held_by_settle, spilled,
       ...(budget.status && budget.status.level !== 'off' ? { budget: budget.status } : {}),
     });
     return errors.length && !dispatches.length && !relaunch.length ? 1 : 0;

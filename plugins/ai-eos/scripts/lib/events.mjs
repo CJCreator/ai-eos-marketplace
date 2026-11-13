@@ -10,7 +10,8 @@
 //   report    { task_id, agent_id, agent_type, status, valid, transition, superseded }
 //   lock      { task_id, action: 'acquired'|'bound'|'released'|'stale'|'orphaned'|'zombie'|'speculative'|'confirmed', agent_id }  ('orphaned': freed by `aieos resume --apply`; 'zombie': the lock of a REPORTED/VERIFIED/FAILED/BLOCKED task dropped by `lock sweep` or a dispatch; 'speculative'/'confirmed': a speculative start cancelled / confirmed)
 //   agent     { action: 'start'|'stop', agent_type, agent_id, task_id, session_id }  (AI-EOS subagent began/ended; SubagentStart/SubagentStop hooks; task_id on stop only, when known; session_id on start only: the parent Claude Code session)
-//   reservation { id, action: 'reserved'|'bound'|'released'|'orphaned', agent_type, agent_id }  (ad-hoc IDs, lib/adhoc.mjs)
+//   reservation { id, action: 'reserved'|'bound'|'released'|'orphaned'|'expired', agent_type, agent_id }  (ad-hoc IDs, lib/adhoc.mjs)
+//   stall     { state, locks }  (the Stop hook let a turn end while agents were still running: lock task_ids; lib/actionable.mjs)
 //   resume    { session_id, released, reservations, tasks_ready }  (`aieos resume --apply` freed what a dead session left: lock task_ids, reservation ids, tasks set back to READY)
 //   check     { check_id, verdict, evidence_id, reused, duration_ms, recovery_id, attempt, concurrent, concurrent_tasks }
 //   recovery  { id, check_id, action: 'opened'|'attempt'|'resolved'|'blocked'|'reopened'|'note', attempts, max_attempts }
@@ -28,7 +29,8 @@
 //   speculative { task_id, action: 'cancelled'|'confirmed', dep, lost_ms, saved_ms, restored, deleted, refused }  (speculative starts, lib/speculative.mjs)
 //   integration { action: 'unattributed-write', task_id, agent_id, files, suspects }  (tree changes no report or hook record explains, lib/integration.mjs)
 //   inbox_open { id, kind, summary, blocks }  /  inbox_answer { id, kind, option, by, grant_id }  /  grant_used { grant_id, from_item, category, scope, uses, key }  (decision inbox, lib/inbox.mjs)
-//   settle    { settled, needs_attention, skipped, checks }                       (`aieos tasks settle`: counts and task ids of one batch verification)
+//   unblock   { item, tasks }                                                      (an answered inbox item moved its BLOCKED tasks back to READY, lib/inbox.mjs)
+//   settle    { settled, needs_attention, skipped, checks, review_required, batch, mode }                       (`aieos tasks settle`: counts and task ids of one batch verification)
 //   clock     { action: 'started'|'parked', budget_minutes, attempt, reason }     (`aieos review clock`: the final review and verification window, lib/verifyclock.mjs)
 // dispatch and the lock `acquired` event also carry `model` (the family the task actually runs on) and `spilled_from`.
 //

@@ -28,7 +28,7 @@ export const DEFAULTS = Object.freeze({
   // Checks `aieos check run-many` runs at the same time: "auto" = max(2, min(8, cpus - 1)); a number wins.
   parallel_checks: 'auto',
   // A lock older than this with no file activity from its agent counts as stale (agent died silently).
-  stale_lock_minutes: 45,
+  stale_lock_minutes: 15,
   // Minutes of agent work per task complexity when fewer than 3 earlier durations are recorded for it,
   // plus a fixed verification cost per task (scripts/lib/estimate.mjs).
   estimates: { XS: 5, S: 10, M: 20, L: 35, XL: 60, verify_minutes: 2 },
@@ -39,7 +39,14 @@ export const DEFAULTS = Object.freeze({
   // (the orchestrator re-emits a few lines, not ~3 KB). "inline": the full packet is the prompt, as before.
   packet_delivery: 'pointer',
   // Review cadence: an incremental review is due once this many verified tasks are pending review (review.mjs).
-  review: { min_pending: 8 },
+  // required_for: tasks with one of these permission levels, priorities or complexities need a code-review record
+  // before the gate passes (reviewRequired below); a task can also carry review_required: true.
+  review: { min_pending: 8, required_for: ['P2', 'critical'] },
+  // Batch verification (`aieos tasks settle`, lib/settle.mjs). async: an eligible settle runs in a detached background
+  // batch (lib/settle-batch.mjs). debounce_s: wait this long after the last report before a batch starts while tasks
+  // still run. max_complexity: the largest complexity settled without an agent review. agent_tests_from: from this
+  // complexity (and for an M task on a spilled-down model) a passing agent test run is needed.
+  settle: { async: true, debounce_s: 20, max_complexity: 'L', agent_tests_from: 'L', concurrent_fail_limit: 3 },
   // Minutes allowed for the whole final review and verification (reviews, mandatory checks, corrections, re-verification,
   // delta review, gate), counted from the end of implementation (lib/verifyclock.mjs). 0 = no deadline.
   verify_budget_minutes: 20,
@@ -92,6 +99,17 @@ export const DEFAULTS = Object.freeze({
   notify: { channels: [], on: ['decision', 'blocked', 'completed', 'overdue', 'budget'], max_per_hour: 30, code_ttl_minutes: 1440 },
   // `autopilot` has no default: absent means 1.7.0 behaviour. `aieos autopilot propose` writes it (lib/autopilot.mjs).
 });
+
+/**
+ * Whether a task needs a code-review record before the gate passes: the task carries review_required (on the plan
+ * task or its workflow-state entry), or its permission level, priority or complexity is listed in review.required_for.
+ */
+export function reviewRequired(task, config = DEFAULTS, stateEntry = null) {
+  if (!task) return false;
+  if (task.review_required === true || stateEntry?.review_required === true) return true;
+  const listed = new Set(config?.review?.required_for || DEFAULTS.review.required_for);
+  return [task.permission_level, task.priority, task.complexity].some((v) => v !== undefined && listed.has(v));
+}
 
 // Keys of the autopilot block that are not part of its approval hash (provenance and explanation only).
 export const AUTOPILOT_UNHASHED = ['proposed_from', 'summary'];
@@ -175,7 +193,7 @@ export function loadConfig(root) {
   const config = structuredClone(DEFAULTS);
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') continue;
-    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates', 'impact', 'notify', 'integration'].includes(key)) {
+    if (['guards', 'format', 'deploy', 'models', 'live', 'estimates', 'impact', 'notify', 'integration', 'review', 'settle'].includes(key)) {
       config[key] = { ...config[key], ...value };
     } else {
       config[key] = value;

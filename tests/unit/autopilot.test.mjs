@@ -411,8 +411,13 @@ describe('AP-3: plan auto-approval', () => {
     assert.ok(v.reasons.includes('BE-001 deletes public/app.js, which it does not own'), v.reasons.join('\n'));
     write(dir, 'engineering/.ai-eos/inbox.json', { items: [{ id: 'D-001', kind: 'question', category: 'security', summary: 'Who may delete tasks?', status: 'open', options: [], blocks: [] }] });
     const q = evaluatePlan({ tasks: [task('BE-001')] }, config, { rolling_ms: 60000 }, { root: dir });
-    assert.deepEqual(q.reasons, ['open blocking question D-001 (security): Who may delete tasks?']);
-    assert.deepEqual(evaluatePlan({ tasks: [task('BE-001')] }, config.autopilot, null), { inside: true, reasons: [] });
+    assert.equal(q.inside, true, 'an ordinary open question parks its tasks, not the plan');
+    assert.deepEqual(q.reasons, []);
+    const none = evaluatePlan({ tasks: [task('BE-001')] }, config.autopilot, null);
+    assert.equal(none.inside, true);
+    assert.deepEqual(none.reasons, []);
+    assert.deepEqual(none.plan_reasons, []);
+    assert.deepEqual(none.task_reasons, {});
   });
 
   test('no policy ⇒ 1.7.0 behaviour exactly (absent or unapproved envelope)', () => {
@@ -481,7 +486,7 @@ describe('AP-6: recovery budgets', () => {
     assert.equal(rp.code, 0, rp.stdout + rp.stderr);
     assert.equal(recovery(dir).items[0].status, 'REPLANNED');
     assert.equal(recovery(dir).replans[0].actor, 'autopilot');
-    assert.equal(state(dir).state, 'AWAITING_APPROVAL');
+    assert.equal(state(dir).state, 'RECOVERING', 'an automatic re-plan keeps the workflow RECOVERING');
     assert.equal(autoReplanAllowed(dir, 'BE-001').allowed, false);
     assert.match(aieos(dir, ['plan', 'check', '--submit', '--json']).json.next, /^READY: auto-approved/);
 

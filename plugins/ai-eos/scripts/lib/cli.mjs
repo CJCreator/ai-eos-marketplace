@@ -6,7 +6,7 @@ import { RuleError, UsageError } from './errors.mjs';
 import { hasWorkspace, resolveProjectRoot } from './paths.mjs';
 
 const BOOLEAN_FLAGS = new Set([
-  'json', 'submit', 'complete', 'dry-run', 'repair', 'undo', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'since-pass', 'apply-suggested', 'apply', 'all-features',
+  'json', 'submit', 'complete', 'dry-run', 'repair', 'undo', 'fail-on-findings', 'all', 'mandatory', 'force', 'help', 'if-stale', 'serial', 'review', 'stale', 'auto', 'local', 'write-files', 'tokens', 'waits', 'since-pass', 'apply-suggested', 'apply', 'all-features', 'baseline', 'sync', 'wait',
 ]);
 
 // Flags that are boolean only for one command (elsewhere they take a value: `recovery open --check CHK`,
@@ -18,10 +18,10 @@ const COMMAND_BOOLEAN_FLAGS = { config: new Set(['check']), notify: new Set(['wr
 // An unknown flag is a usage error with a "did you mean" hint: a typo such as --verdit must not run silently without it.
 // When a command starts reading a new flag, add it here (tests/unit/cli-flags.test.mjs scans the code for gaps).
 export const VALUE_FLAGS = new Set([
-  'add-deleted', 'add-files', 'agent', 'agent-type', 'base', 'blocks', 'category', 'check', 'command', 'correction', 'evidence', 'file', 'files',
-  'for', 'ids', 'includes', 'kind', 'last', 'line', 'max', 'model', 'name', 'note', 'options', 'paths', 'reason', 'recommendation', 'recommended',
-  'req', 'reviewer', 'root', 'root-cause', 'scope', 'scoped-command', 'severity', 'since', 'slices', 'source', 'stage', 'summary', 'task', 'timeout',
-  'title', 'tool', 'type', 'verdict', 'version',
+  'add-deleted', 'add-files', 'agent', 'agent-type', 'args', 'base', 'blocks', 'category', 'check', 'command', 'correction', 'coverage-map', 'default', 'evidence', 'file', 'files',
+  'flags', 'for', 'for-task', 'ids', 'includes', 'kind', 'last', 'line', 'max', 'model', 'name', 'note', 'options', 'paths', 'reason', 'recommendation', 'recommended',
+  'req', 'reviewer', 'root', 'root-cause', 'scope', 'scoped-command', 'severity', 'since', 'slices', 'source', 'stage', 'step', 'summary', 'task', 'timeout', 'timeout-s',
+  'test-glob', 'title', 'tool', 'type', 'verdict', 'version',
 ]);
 export const KNOWN_FLAGS = new Set([...BOOLEAN_FLAGS, ...VALUE_FLAGS, ...Object.values(COMMAND_BOOLEAN_FLAGS).flatMap((s) => [...s])]);
 
@@ -138,28 +138,29 @@ const NO_WORKSPACE_NEEDED = new Set(['init', 'detect', 'scan', 'config', 'guard'
 export const HELP = `aieos <command> [args] [--root <dir>] [--json]
 
 Workspace   init · doctor [--repair] [--json] (diagnose a workspace that will not load; --repair restores state.json from state.json.bak and removes stale lock/tmp files) · migrate [--dry-run] [--json] (upgrade older schema versions) · version | --version
-            state get | state set <STATE> --reason <text> · archive [--force --reason <text>]
+            state get | state set <STATE> --reason <text> | state run [--stage <s> --step <text> --command <c> --args <a> --flags <json>] (the orchestrator's stage, reloaded after compaction) · archive [--force --reason <text>]
             config validate | config models [--scope <s>] [--kind <k>] [--review [--base <ref>]] | config settings-template | config install-settings [--local] [--auto] | config install-settings --check [--json] (read-only: are the permissions installed?)
-Analysis    detect · trace · scan secrets [--fail-on-findings] · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
+Analysis    detect · trace · scan secrets [--fail-on-findings] · scan secrets --baseline (accept the current findings; the developer's call) · guard explain [--agent <a>] [--task <T>] -- <command...> | --write <path>
             events list [--last N] [--type t1,t2] [--since SEQ] · events tail (last 20)
             analyze shards [--max N] (one repository analyst per shard) · analyze merge [--kind survey|requirements] (fragments → markers) · analyze needs [--kind architecture] [--json] (is the architecture analyst needed? false only when architecture.md is current)
 Planning    plan check [--submit] · plan merge (task-planner drafts → tasks.json, then plan check) · plan render · plan hash · plan amend <TASK> --add-files <glob,…> [--add-deleted <glob,…>] · tasks ready · tasks waves · tasks dispatch [--max N]
 Execution   task packet|show|done <TASK> · task revert <TASK> [--dry-run] [--undo] · integrate accept <file> --reason <text> · task set <TASK> <STATE> --reason <text>
-            tasks settle [--dry-run] [--json] (REPORTED tasks: low-risk ones are verified in one pass, the rest come back as needs_attention)
-            lock acquire|release <TASK> · lock release <TASK> [--reason <text>] · lock release --stale · lock list · lock sweep · lock reserve <ID> --agent <a> [--model <m>] [--scope <s>] | lock reserve --ids a,b --agent <a> · claim <TASK> · report validate <file> · report timing [--tokens] · report prompts [--json] · integrate check
+            tasks settle [--sync] [--wait [--timeout-s N]] [--dry-run] [--json] (REPORTED tasks are verified by a background batch that returns at once; --wait waits for it, --sync verifies inline; what is not eligible comes back as needs_attention)
+            lock acquire|release <TASK> · lock release <TASK> [--reason <text>] · lock release --stale · lock list · lock sweep · lock reserve <ID> --agent <a> [--model <m>] [--scope <s>] | lock reserve --ids a,b --agent <a> · claim <TASK> · report validate <file> · report timing [--tokens] [--waits] · report prompts [--json] · integrate check
 Quality     check list · check run <CHK> [--if-stale] · check run-many <CHK>... [--if-stale] [--serial] (per-check "serial": true runs alone) · check record <CHK> --verdict <V> --reason <text> [--category <c>]
-            check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}']
+            check baseline <CHK> (record the known failing tests of a FAIL; they open no recovery item, the check still FAILS and the gate still needs a PASS; asks the developer)
+            check add <CHK> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,…] [--timeout <s>] [--serial] [--paths a,b] [--scoped-command '<cmd> {files}'] [--test-glob a,b] [--coverage-map '<cmd> {files}']
             check affected [--task T | --files a,b | --since-pass] · check run <CHK> --files a,b (scoped run over those files)
             gate [--for release] [--complete]
             review pending [--kind <k>] [--stage <s>] [--slices <n>] [--json] · review mark <TASK...> [--reviewer REVIEW-NNN] [--kind <k>] [--reason <text>] · review status [--kind <k>] · review clock [--start | --park --reason <text>] [--json] (the verify_budget_minutes window of the final review and checks)
 Recovery    recovery open --check <CHK> [--category <c>] [--note <text>] · recovery note <REC> --root-cause <t> --correction <t>
             recovery attempt <REC> · recovery list · finding add|resolve|list
-            resume [--apply] (locks, reservations and IN_PROGRESS tasks left by a previous session that died; --apply frees them)
+            resume [--apply] [--force] (locks, reservations and IN_PROGRESS tasks left by a previous session that died; --apply frees them; a live lock of another session is kept unless --force)
 Release     release prepare --version <v> · release status · release mark-deployed · release mark-validated
             approval status [plan|release]
 Context     checkpoint · completion-report
 Autopilot   autopilot propose [--json] · autopilot status · autopilot evaluate · autopilot replan --reason <text> · inbox [list] [--all] [--json] (decisions waiting for the developer)
-            inbox park --kind question --category security|data_loss|scope_conflict|waiver --summary <text> [--options a,b] [--recommended a] [--blocks T1,T2]
+            inbox park --kind question --category security|data_loss|scope_conflict|waiver --summary <text> [--options a,b] [--recommended a] [--req REQ-001,REQ-002] [--default <text>] [--blocks T1,T2]
 Notify      notify detect [--write] [--json] (find desktop/webhook channels; --write adds them to notify.channels) · notify test [--json] (send one test notification)
 Features    worktree new <name> [--base <ref>] (git worktree on ai-eos/<name> with its own workflow) · worktree list · worktree remove <name> [--force]
 Human-only  typed by the developer in Claude Code (never available to the model or this CLI):

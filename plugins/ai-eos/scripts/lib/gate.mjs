@@ -1,13 +1,15 @@
 // Completion and release gates: the only path to COMPLETED.
 import { approvalStatus } from './approvals.mjs';
-import { buildCatalog, evidenceProblem, freshness, isHumanWaiver, latestForIntegration, listEvidence } from './checks.mjs';
-import { loadConfig } from './config.mjs';
+import { buildCatalog, evidenceProblem, freshness, isHumanWaiver, latestForIntegration, listEvidence, onlyKnownFailures } from './checks.mjs';
+import { loadConfig, reviewRequired } from './config.mjs';
 import { openBlockers, loadFindings } from './findings.mjs';
 import { evaluateIntegration, integrationUnmet, orchestratorEditsMode } from './integration.mjs';
 import { readText } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { planCheck } from './plan.mjs';
 import { unresolved } from './recovery.mjs';
+import { reviewStatus } from './review.mjs';
+import { activeBatch } from './settle-batch.mjs';
 import { loadState, setWorkflowState, taskState } from './state.mjs';
 
 /** Evaluate every completion condition. Returns { ok, unmet[], notes[], state }. */
@@ -18,6 +20,9 @@ export function evaluateGate(root, { forRelease = false } = {}) {
   if (configErrors.length) unmet.push(`ai-eos.config.json invalid: ${configErrors[0]}`);
   const state = loadState(root);
 
+  // An async settle batch that is still queued or running has not verified its tasks yet.
+  const batch = activeBatch(root);
+  if (batch) unmet.push(`Settle batch ${batch.id} is ${batch.status} (tasks ${(batch.tasks || []).join(', ')}); wait for it (aieos tasks settle --wait)`);
   const plan = planCheck(root, config);
   if (!plan.ok) unmet.push(`Plan check fails: ${plan.errors.slice(0, 3).join('; ')}`);
   if (config.require_plan_approval) {
@@ -27,6 +32,15 @@ export function evaluateGate(root, { forRelease = false } = {}) {
   for (const t of plan.plan?.tasks || []) {
     const s = taskState(state, t.task_id);
     if (s !== 'VERIFIED') unmet.push(`${t.task_id} is ${s}, not VERIFIED`);
+  }
+  // Review-required tasks (P2, critical, or review_required) need a code-review record that matches their current
+  // files: a skipped-low-risk record does not count. `final` lists every VERIFIED task still without a current one.
+  const reviewNeeded = (plan.plan?.tasks || []).filter((t) => reviewRequired(t, config, state.tasks?.[t.task_id]));
+  if (reviewNeeded.length) {
+    const ids = new Set(reviewNeeded.map((t) => t.task_id));
+    for (const p of reviewStatus(root, { kind: 'code', final: true }).pending.filter((x) => ids.has(x.task_id))) {
+      unmet.push(`${p.task_id} needs a code review before the gate passes (${p.reason}); run \`aieos review pending --stage final\``);
+    }
   }
 
   // Integration never accepts scoped (`check run --files`) evidence: the latest full run counts per check.
@@ -44,7 +58,9 @@ export function evaluateGate(root, { forRelease = false } = {}) {
     if (!e) {
       unmet.push(`${c.check_id} (${c.name}) has never run`);
     } else if (e.verdict !== 'PASS') {
-      unmet.push(`${c.check_id} latest verdict is ${e.verdict} (${e.evidence_id})`);
+      // A FAIL that only repeats the failures recorded in the check's baseline is still a FAIL: the developer decides.
+      const known = onlyKnownFailures(e) ? `; known failures only (baseline ${e.baseline.evidence_id}): fix them or have the developer waive the category` : '';
+      unmet.push(`${c.check_id} latest verdict is ${e.verdict} (${e.evidence_id})${known}`);
     } else {
       const problem = evidenceProblem(root, e);
       if (problem) unmet.push(`${c.check_id} PASS ${e.evidence_id} is not accepted: ${problem}; re-run it`);

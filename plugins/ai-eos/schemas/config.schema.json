@@ -117,7 +117,20 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "min_pending": { "description": "An incremental review is due once this many verified tasks are pending review, or when agent slots would otherwise sit idle. Default 8.", "type": "integer", "minimum": 1 }
+        "min_pending": { "description": "An incremental review is due once this many verified tasks are pending review, or when agent slots would otherwise sit idle. Default 8.", "type": "integer", "minimum": 1 },
+        "required_for": { "description": "Tasks whose permission level, priority or complexity is listed (or that carry review_required) need a code-review record before the gate passes. Default [\"P2\", \"critical\"].", "$ref": "#/$defs/stringList" }
+      }
+    },
+    "settle": {
+      "description": "Batch verification of reported tasks (`aieos tasks settle`).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "async": { "description": "true (default): `tasks settle` queues a background batch and returns at once; `--sync` runs inline, `--wait` waits for the batch.", "type": "boolean" },
+        "debounce_s": { "description": "Seconds to wait after the last report before a background batch starts while other tasks still run. Default 20.", "type": "integer", "minimum": 0, "maximum": 600 },
+        "max_complexity": { "description": "Largest task complexity settled without the orchestrator reading the diff. Default L.", "enum": ["XS", "S", "M", "L", "XL"] },
+        "concurrent_fail_limit": { "description": "Concurrent FAILs of one check in a row (since its last PASS) that hold dispatch of the tasks overlapping that check, until the overlapping running tasks finish or the check gives a PASS or a real result. Default 3.", "type": "integer", "minimum": 1, "maximum": 10 },
+        "agent_tests_from": { "description": "From this complexity up (and for an M task dispatched on a spilled-down model) passing agent tests (tests_executed) are required to settle. Default L.", "enum": ["XS", "S", "M", "L", "XL"] }
       }
     },
     "overdue_factor": {
@@ -325,6 +338,14 @@
         },
         "scoped_command": {
           "description": "Command that runs only the given files: `{files}` is replaced by the quoted paths of `aieos check run <CHK> --files a,b`.",
+          "type": "string", "minLength": 1, "pattern": "\\{files\\}"
+        },
+        "test_glob": {
+          "description": "Root-anchored globs of the test files this check runs. `aieos check run <CHK> --for-task <TASK>` treats a changed file matching one as a test, and only maps sources to test files that match.",
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "coverage_map": {
+          "description": "Command that prints the test files covering the given sources (one path per line, exit 0): `{files}` is replaced by the quoted changed source paths. Used by `check run --for-task` when the naming convention finds no test.",
           "type": "string", "minLength": 1, "pattern": "\\{files\\}"
         },
         "baseline": {

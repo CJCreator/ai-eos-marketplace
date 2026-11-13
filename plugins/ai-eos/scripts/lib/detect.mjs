@@ -55,6 +55,15 @@ const base = (f) => f.split('/').pop();
 const dirOf = (f) => (f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '');
 const slug = (s) => s.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 16);
 const inDir = (dir, cmd) => (dir ? `cd "${dir}" && ${cmd}` : cmd);
+// A candidate check covers the code under its directory (the whole tree at the root).
+const pathsFor = (dir) => (dir ? [`${dir}/**`] : ['**']);
+// Which files a test check runs (test_glob), and the scoped command that runs only given test files ({files}).
+const NODE_TEST_GLOB = ['**/*.test.{js,mjs,cjs,jsx,ts,tsx}', '**/*.spec.{js,mjs,cjs,jsx,ts,tsx}', '**/__tests__/**'];
+const NODE_SCOPED = { vitest: 'npx vitest run {files}', jest: 'npx jest --runTestsByPath {files}', 'node:test': 'node --test {files}' };
+const PY_TEST_GLOB = ['**/test_*.py', '**/*_test.py'];
+const GO_TEST_GLOB = ['**/*_test.go'];
+const RUST_TEST_GLOB = ['**/tests/**/*.rs'];
+const DOTNET_TEST_GLOB = ['**/*Tests.cs', '**/*Test.cs', '**/*.Tests/**/*.cs'];
 
 let pythonCmd;
 function python() {
@@ -77,10 +86,11 @@ export function detect(root) {
   const entryPoints = new Set();
   const notes = [];
   const addStack = (name, evidence, extra = {}) => stacks.push({ name, evidence, ...extra });
-  const addCheck = (stack, dir, category, command, source) => {
+  // extra: test_glob and scoped_command where the stack has them (see the constants above).
+  const addCheck = (stack, dir, category, command, source, extra = {}) => {
     const id = `CHK-${slug(stack)}${dir ? `-${slug(dir)}` : ''}-${slug(category)}`.slice(0, 44);
     if (!checks.some((c) => c.check_id === id)) {
-      checks.push({ check_id: id, name: `${stack}${dir ? ` (${dir})` : ''} ${category}`, command, category, source });
+      checks.push({ check_id: id, name: `${stack}${dir ? ` (${dir})` : ''} ${category}`, command, category, source, paths: pathsFor(dir), ...extra });
     }
   };
 
@@ -128,6 +138,9 @@ export function detect(root) {
       if (has(dep)) testFrameworks.add(label);
     }
     if (Object.values(scripts).some((s) => /node\s+(--test|--experimental-test)/.test(String(s)))) testFrameworks.add('node:test');
+    // The runner a scoped command can call directly. Only a package at the root gets one: its file paths are root relative.
+    const usesNodeTest = Object.values(scripts).some((s) => /node\s+(--test|--experimental-test)/.test(String(s)));
+    const runner = has('vitest') ? 'vitest' : has('jest') ? 'jest' : usesNodeTest ? 'node:test' : null;
     const run = (script) => (script === 'test' ? `${pm} test` : `${pm} run ${script}`);
     const SCRIPT_CATEGORY = [
       [/^build$/, 'build'], [/^lint$/, 'lint'], [/^(typecheck|type-check|check-types|tsc|types)$/, 'typecheck'],
@@ -140,7 +153,10 @@ export function detect(root) {
         continue;
       }
       const match = SCRIPT_CATEGORY.find(([re]) => re.test(name));
-      if (match) addCheck('NODE', dir, match[1], inDir(dir, run(name)), `${pkgFile} scripts.${name}`);
+      if (match) {
+        const extra = match[1] === 'unit' ? { test_glob: NODE_TEST_GLOB, ...(runner && !dir ? { scoped_command: NODE_SCOPED[runner] } : {}) } : {};
+        addCheck('NODE', dir, match[1], inDir(dir, run(name)), `${pkgFile} scripts.${name}`, extra);
+      }
     }
     if (ts && !Object.keys(scripts).some((n) => /^(typecheck|type-check|check-types|tsc|types)$/.test(n)) && has('typescript')) {
       addCheck('NODE', dir, 'typecheck', inDir(dir, 'npx --no-install tsc --noEmit'), `${dir || '.'}/tsconfig.json`);
@@ -165,13 +181,13 @@ export function detect(root) {
     const testFiles = pyFiles.filter((f) => /(^|\/)test_[^/]*\.py$|_test\.py$/.test(f));
     if (hasPytest) {
       testFrameworks.add('pytest');
-      addCheck('PY', '', 'unit', `${py} -m pytest -q`, 'pytest configuration');
+      addCheck('PY', '', 'unit', `${py} -m pytest -q`, 'pytest configuration', { test_glob: PY_TEST_GLOB, scoped_command: `${py} -m pytest -q {files}` });
     } else if (testFiles.length) {
       const usesUnittest = testFiles.some((f) => /import unittest|from unittest/.test(readTextSafe(path.join(root, f))));
       if (usesUnittest) {
         testFrameworks.add('unittest');
         const testDir = dirOf(testFiles[0]);
-        addCheck('PY', '', 'unit', `${py} -m unittest discover -s ${testDir || '.'} -t . -v`, testFiles[0]);
+        addCheck('PY', '', 'unit', `${py} -m unittest discover -s ${testDir || '.'} -t . -v`, testFiles[0], { test_glob: PY_TEST_GLOB });
       }
     }
     if (manifestText.includes('ruff')) addCheck('PY', '', 'lint', `${py} -m ruff check .`, 'ruff in manifests');
@@ -213,7 +229,7 @@ export function detect(root) {
     if (/nunit/i.test(text)) testFrameworks.add('NUnit');
     if (/MSTest/i.test(text)) testFrameworks.add('MSTest');
     addCheck('DOTNET', '', 'build', 'dotnet build --nologo', dotnet[0]);
-    addCheck('DOTNET', '', 'unit', 'dotnet test --nologo', dotnet[0]);
+    addCheck('DOTNET', '', 'unit', 'dotnet test --nologo', dotnet[0], { test_glob: DOTNET_TEST_GLOB });
     for (const f of files.filter((x) => base(x) === 'Program.cs')) entryPoints.add(f);
   }
 
@@ -223,7 +239,9 @@ export function detect(root) {
     addStack('Go', [f]);
     addCheck('GO', dir, 'build', inDir(dir, 'go build ./...'), f);
     addCheck('GO', dir, 'lint', inDir(dir, 'go vet ./...'), f);
-    addCheck('GO', dir, 'unit', inDir(dir, 'go test ./...'), f);
+    // No scoped_command: runCheck substitutes {files} only, and `go test` takes package-level arguments, so a scoped Go
+    // run would not match the files it is given. Go runs the full command.
+    addCheck('GO', dir, 'unit', inDir(dir, 'go test ./...'), f, { test_glob: GO_TEST_GLOB });
     testFrameworks.add('go test');
     for (const m of files.filter((x) => base(x) === 'main.go')) entryPoints.add(m);
   }
@@ -281,7 +299,7 @@ export function detect(root) {
     addStack('Rust', [f]);
     addCheck('RUST', dir, 'build', inDir(dir, 'cargo build'), f);
     addCheck('RUST', dir, 'lint', inDir(dir, 'cargo clippy -- -D warnings'), f);
-    addCheck('RUST', dir, 'unit', inDir(dir, 'cargo test'), f);
+    addCheck('RUST', dir, 'unit', inDir(dir, 'cargo test'), f, { test_glob: RUST_TEST_GLOB });
   }
   for (const f of files.filter((x) => base(x) === 'Gemfile')) {
     addStack('Ruby', [f]);

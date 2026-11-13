@@ -13,6 +13,9 @@ import { nowIso, readJson, updateJson } from '../lib/io.mjs';
 import { workspace } from '../lib/paths.mjs';
 import { runCheckWithRecovery } from '../lib/recovery.mjs';
 import { validateWith } from '../lib/schema.mjs';
+import { matchAny } from '../lib/glob.mjs';
+import { lastWriteInfo, loadTouched } from '../lib/touched.mjs';
+import { testSpecFor, testsFor } from '../lib/testmap.mjs';
 
 const ID = /^CHK-[A-Z0-9][A-Z0-9-]{1,40}$/;
 
@@ -39,6 +42,47 @@ export async function run({ root, args, flags, out }) {
     ];
     out.print(lines.join('\n'), data);
     return 0;
+  }
+
+  if (sub === 'run' && flags['for-task'] !== undefined) {
+    // Scoped to one task: the test files that map to the task's changed files (lib/testmap.mjs). Refused with the
+    // uncovered files when any remains; the orchestrator then runs the full command.
+    if (!checkId || flags['for-task'] === true) throw new UsageError('Usage: aieos check run <CHK-ID> --for-task <TASK>');
+    if (flags.files !== undefined) throw new UsageError('--for-task and --files both scope a run: use one');
+    if (flags['if-stale']) throw new UsageError('--if-stale never reuses scoped evidence; drop one of --for-task / --if-stale');
+    const check = buildCatalog(root).get(checkId);
+    if (!check) throw new RuleError(`Unknown check ${checkId}`);
+    if (!check.scoped_command) throw new RuleError(`${checkId} has no scoped_command; a scoped run is refused (run it without --for-task)`);
+    if (loadRecovery(root).items.some((i) => i.check_id === checkId && i.status === 'OPEN')) {
+      throw new RuleError(`${checkId} has an open recovery item: correction attempts run the full command (drop --for-task)`);
+    }
+    const { plan } = loadPlan(root);
+    const task = taskById(plan, String(flags['for-task']));
+    if (!task) throw new RuleError(`Unknown task ${flags['for-task']}`);
+    const changed = taskFiles(root, task, changedFiles(root) || []);
+    const relevant = check.paths?.length ? changed.filter((f) => matchAny(f, check.paths, { anchored: true })) : changed;
+    if (!relevant.length) throw new RuleError(`No changed file of ${task.task_id} falls under ${checkId}; run it without --for-task`);
+    const mapping = testsFor(root, testSpecFor(root, checkId), relevant);
+    if (mapping.uncovered.length) {
+      const shown = mapping.uncovered.slice(0, 5).join(', ');
+      throw new RuleError(`${checkId} cannot run for ${task.task_id} as a scoped run: no test covers ${shown}${mapping.uncovered.length > 5 ? ` (+${mapping.uncovered.length - 5} more)` : ''}. Run it without --for-task (the full command)`, mapping.uncovered);
+    }
+    if (!mapping.tests.length) throw new RuleError(`${checkId} maps no test file for ${task.task_id}; run it without --for-task`);
+    let e;
+    try {
+      e = runCheck(root, checkId, { files: mapping.tests, scopeExtra: { coverage: 'mapped', covers: mapping.covers, mapped_by: mapping.mapped_by } });
+    } catch (err) {
+      throw new RuleError(err.message);
+    }
+    const lines = [
+      `${e.verdict === 'PASS' ? '✓' : '✗'} ${e.check_id} ${e.verdict} (scoped to ${task.task_id}: ${mapping.tests.length} test file${mapping.tests.length === 1 ? '' : 's'})${e.concurrent ? ' (concurrent)' : ''} — ${e.actual_result}`,
+      `  evidence: ${e.evidence_id} · log: ${e.log_path}`,
+      `  mapped by ${mapping.mapped_by}; scoped evidence counts for \`aieos task done\` only; the completion and release gates need the full command`,
+    ];
+    if (e.concurrent) lines.push(`  ${concurrentMessage(e)}`);
+    if (e.verdict !== 'PASS' && e.failure_details) lines.push('  failure (tail):', ...e.failure_details.split('\n').slice(-15).map((l) => `    ${l}`));
+    out.print(lines.join('\n'), { evidence: e, scoped: true, for_task: task.task_id, tests: mapping.tests, covers: mapping.covers, mapped_by: mapping.mapped_by, recovery: null, concurrent: Boolean(e.concurrent) });
+    return e.verdict === 'PASS' ? 0 : 1;
   }
 
   if (sub === 'run' && flags.files !== undefined) {
@@ -68,7 +112,7 @@ export async function run({ root, args, flags, out }) {
   }
 
   if (sub === 'run') {
-    if (!checkId) throw new UsageError('Usage: aieos check run <CHK-ID> [--if-stale | --files a,b]');
+    if (!checkId) throw new UsageError('Usage: aieos check run <CHK-ID> [--if-stale | --files a,b | --for-task T]');
     if (flags['if-stale']) {
       const reuse = reusablePass(root, checkId);
       if (reuse) {
@@ -222,8 +266,10 @@ export async function run({ root, args, flags, out }) {
     if (flags.serial === true || flags.serial === 'true') entry.serial = true;
     if (flags.paths && flags.paths !== true) entry.paths = String(flags.paths).split(',').map((s) => s.trim()).filter(Boolean);
     if (flags['scoped-command'] && flags['scoped-command'] !== true) entry.scoped_command = String(flags['scoped-command']);
+    if (flags['test-glob'] && flags['test-glob'] !== true) entry.test_glob = String(flags['test-glob']).split(',').map((s) => s.trim()).filter(Boolean);
+    if (flags['coverage-map'] && flags['coverage-map'] !== true) entry.coverage_map = String(flags['coverage-map']);
     const errors = validateWith('config', { schema_version: 1, checks: [entry] });
-    if (errors.length) throw new UsageError(`Invalid check: ${errors.join('; ')}\nUsage: aieos check add <CHK-ID> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,REQ-002] [--timeout <s>] [--serial] [--paths <glob,…>] [--scoped-command '<cmd> {files}']`);
+    if (errors.length) throw new UsageError(`Invalid check: ${errors.join('; ')}\nUsage: aieos check add <CHK-ID> --name <n> --command <cmd> --category <c> [--mandatory] [--req REQ-001,REQ-002] [--timeout <s>] [--serial] [--paths <glob,…>] [--scoped-command '<cmd> {files}'] [--test-glob <glob,…>] [--coverage-map '<cmd> {files}']`);
     updateJson(workspace(root).config, { schema_version: 1 }, (config) => {
       config.checks = config.checks || [];
       if (config.checks.some((c) => c.check_id === entry.check_id)) {
@@ -235,15 +281,15 @@ export async function run({ root, args, flags, out }) {
     out.print(`Added ${entry.check_id} (${entry.category}${entry.mandatory ? ', mandatory' : ''}): ${entry.command}`, { ok: true, check: entry });
     return 0;
   }
-  throw new UsageError('Usage: aieos check list | affected [--task T | --files a,b | --since-pass] | run <CHK> [--if-stale | --files a,b] | record <CHK> --verdict <V> --reason <R> | add <CHK> --name --command --category [--mandatory] | baseline <CHK>');
+  throw new UsageError('Usage: aieos check list | affected [--task T | --files a,b | --since-pass] | run <CHK> [--if-stale | --files a,b | --for-task T] | record <CHK> --verdict <V> --reason <R> | add <CHK> --name --command --category [--mandatory] | baseline <CHK>');
 }
 
 /**
  * The latest PASS of a check can stand in for a new run when nothing it attests to has changed:
  * a full (never scoped) run of the same command, fresh by the full-tree fingerprint or, with impact on, by the
  * fingerprint of the check's declared `paths` (never the rolling scoped one: reuse stays strict), no open recovery
- * item for it, and it ran after the reports of the tasks that use it (task verification requires evidence newer
- * than the report). Returns { evidence, fresh: 'full' | 'paths' } or null.
+ * item for it, and it started after the last write of every REPORTED task that uses it (task verification requires
+ * evidence newer than the task's last write, lib/touched.mjs; this reuse is never a gate shortcut). Returns { evidence, fresh: 'full' | 'paths' } or null.
  */
 export function reusablePass(root, checkId, { catalog, evidence, ctx = {}, recovery, state } = {}) {
   const check = (catalog ?? buildCatalog(root)).get(checkId);
@@ -252,9 +298,18 @@ export function reusablePass(root, checkId, { catalog, evidence, ctx = {}, recov
   if (e.command !== check.command || evidenceProblem(root, e)) return null;
   if ((recovery ?? loadRecovery(root)).items.some((i) => i.check_id === checkId && i.status === 'OPEN')) return null;
   const st = state ?? loadState(root);
-  for (const taskId of check.task_ids || []) {
-    const captured = st.tasks?.[taskId]?.report_captured_at;
-    if (captured && e.started_at < captured) return null;
+  // Write-time freshness: the PASS must start after the last write of every REPORTED task that uses the check.
+  const reported = (check.task_ids || []).filter((id) => st.tasks?.[id]?.state === 'REPORTED');
+  if (reported.length) {
+    const { plan } = loadPlan(root);
+    const entries = loadTouched(root).entries || [];
+    const changed = changedFiles(root) || [];
+    for (const id of reported) {
+      const task = taskById(plan, id);
+      if (!task) continue;
+      const lw = lastWriteInfo(root, task, taskFiles(root, task, changed), { entries, state: st }).at;
+      if (lw && Date.parse(e.started_at) < Date.parse(lw)) return null;
+    }
   }
   const fresh = freshness(root, check, e, ctx);
   return fresh ? { evidence: e, fresh } : null;

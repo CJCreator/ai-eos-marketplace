@@ -35,6 +35,14 @@
         "scoped_command": {
           "description": "Command that runs only the given files: `{files}` is replaced by the quoted paths of `aieos check run <CHK> --files a,b`.",
           "type": "string", "minLength": 1, "pattern": "\\{files\\}"
+        },
+        "test_glob": {
+          "description": "Root-anchored globs of the test files this check runs. `aieos check run <CHK> --for-task <TASK>` treats a changed file matching one as a test, and only maps sources to test files that match.",
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "coverage_map": {
+          "description": "Command that prints the test files covering the given sources (one path per line, exit 0): `{files}` is replaced by the quoted changed source paths. Used by `check run --for-task` when the naming convention finds no test.",
+          "type": "string", "minLength": 1, "pattern": "\\{files\\}"
         }
       }
     },

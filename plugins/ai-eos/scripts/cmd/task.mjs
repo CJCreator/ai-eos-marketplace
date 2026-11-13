@@ -15,7 +15,8 @@ import { reconcileSpeculative } from '../lib/speculative.mjs';
 import { loadLocks } from '../lib/locks.mjs';
 import { appendEvent } from '../lib/events.mjs';
 import { latestSnapshot, restoreTaskSnapshot, undoRevert, updateSnapshot } from '../lib/snapshot.mjs';
-import { loadTouched } from '../lib/touched.mjs';
+import { lastWriteInfo, loadTouched } from '../lib/touched.mjs';
+import { testSpecFor, testsFor } from '../lib/testmap.mjs';
 import { noteAndLogPartial } from './lock.mjs';
 
 // States the orchestrator may set by hand. VERIFIED only via `task done`; REPORTED only via report capture.
@@ -74,7 +75,7 @@ export async function run({ root, args, flags, out }) {
  * The core of `aieos task done`: verify a REPORTED task against its captured report and fresh PASS evidence, then set it
  * VERIFIED. Throws the same RuleError (`<id> cannot be verified` with the unmet conditions as details) as the CLI.
  * `aieos tasks settle` (lib/settle.mjs) calls it for every task whose checks passed, so every precondition stays
- * identical: dependencies VERIFIED, report valid and `completed`, evidence newer than the report and fresh.
+ * identical: dependencies VERIFIED, report valid and `completed`, evidence that started after the task's last write (lib/touched.mjs) and fresh.
  *
  * `task` and `state` may be passed when the caller already loaded them (settle reloads state per task: an earlier
  * done in the same pass can satisfy a later task's dependency). `reasonPrefix` is put before the recorded reason
@@ -105,7 +106,6 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
     if (errors.length) unmet.push(`Report invalid: ${errors.slice(0, 3).join('; ')}`);
     if (body.status !== 'completed') unmet.push(`Report status is "${body.status}"; only "completed" can be verified`);
   }
-  const capturedAt = state.tasks[taskId]?.report_captured_at || report?._captured?.at || null;
   const latest = latestByCheck(listEvidence(root));
   const catalog = buildCatalog(root);
   const ctx = {};
@@ -113,6 +113,11 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
   let touched;
   // The task's changed files: its report's created/modified files plus changed files inside its ownership.
   const taskChanged = () => (touched ??= taskFiles(root, task, changedFiles(root) || []));
+  // Write-time freshness (task verification only; the completion and release gates keep whole-tree evidence): a PASS must
+  // start after the task's last write, not after its report was captured. Writes are those attributed to the task
+  // (lib/touched.mjs: never a check command's); when the touched log may have dropped some, the report time stands in.
+  let lastWrite;
+  const lastWriteOf = () => (lastWrite ??= lastWriteInfo(root, task, taskChanged(), { entries: loadTouched(root).entries || [], state, report }));
   const rolling = verificationMode(root) === 'rolling';
   const scopedCache = new Map();
   // Rolling verification: a PASS taken while other tasks held locks attests to everything outside their owned
@@ -128,12 +133,21 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
   };
   // A scoped PASS (`check run --files`) counts when its files cover every changed file of the task that the
   // check's paths match (all of the task's changed files when the check declares no paths).
+  // A mapped scope (`check run --for-task`) covers a changed file when the run recorded it in scope.covers, or when one of
+  // the scoped test files is a test for it by the same naming convention (the coverage_map command is not re-run here).
+  const specs = new Map();
+  const mappedCovers = (check, e, file) => {
+    if ((e.scope.covers || []).includes(file)) return true;
+    if (!specs.has(check.check_id)) specs.set(check.check_id, testSpecFor(root, check.check_id));
+    const scoped = e.scope.files || [];
+    return testsFor(root, specs.get(check.check_id), [file], { coverage: false }).tests.some((t) => scoped.includes(t));
+  };
   const scopeGap = (check, e) => {
     if (!impact) return 'impact checks are disabled (impact.enabled false); run it without --files';
     const files = taskChanged();
     if (!files.length) return `the changed files of ${taskId} are unknown (no report files, no git changes); run it without --files`;
     const relevant = check?.paths?.length ? files.filter((f) => matchAny(f, check.paths, { anchored: true })) : files;
-    const missing = relevant.filter((f) => !scopeCovers(e.scope.files || [], f));
+    const missing = e.scope.coverage === 'mapped' ? relevant.filter((f) => !mappedCovers(check, e, f)) : relevant.filter((f) => !scopeCovers(e.scope.files || [], f));
     return missing.length ? `its files do not cover ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` (+${missing.length - 5} more)` : ''}` : null;
   };
   const evidence = [];
@@ -147,8 +161,9 @@ export function markTaskDone(root, taskId, { actor = 'orchestrator', task = null
       unmet.push(`${v.check_id} has not been run (aieos check run ${v.check_id})`);
     } else if (e.verdict !== 'PASS') {
       unmet.push(`${v.check_id} latest verdict is ${e.verdict} (${e.evidence_id})`);
-    } else if (capturedAt && e.started_at < capturedAt) {
-      unmet.push(`${v.check_id} PASS ${e.evidence_id} predates the agent's report; re-run it`);
+    } else if (lastWriteOf().at && Date.parse(e.started_at) < Date.parse(lastWriteOf().at)) {
+      const w = lastWriteOf();
+      unmet.push(`${v.check_id} PASS ${e.evidence_id} started before ${w.fallback ? `the report of ${taskId} (${w.at}; its write times are ${{ cap: 'unreliable: the touched log is at its size cap and may have dropped entries', missing: 'incomplete: a changed file no longer exists and no write records its removal', unknown: 'unknown' }[w.fallback]}, so the report time is used)` : `the last change to ${taskId}'s files (${w.at})`}; re-run it`);
     } else {
       const gap = e.scope ? scopeGap(check, e) : null;
       const problem = evidenceProblem(root, e);

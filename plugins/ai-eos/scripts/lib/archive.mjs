@@ -8,6 +8,7 @@ import { appendEvent, rotatedEventFiles } from './events.mjs';
 import { ENGINEERING_FILES, initWorkspace } from './init.mjs';
 import { atomicWrite, atomicWriteJson, ensureDir, exists, nowIso, readText } from './io.mjs';
 import { pluginRoot, workspace } from './paths.mjs';
+import { stopActiveBatches } from './settle-batch.mjs';
 import { stripNonContent } from './requirements.mjs';
 import { loadState, newState } from './state.mjs';
 import { restoreBaseWorkspace } from './worktree.mjs';
@@ -16,9 +17,10 @@ import { restoreBaseWorkspace } from './worktree.mjs';
 const KEPT_MARKDOWN = new Set(['requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md']);
 const RUNTIME_JSON = ['approvals', 'locks', 'recovery', 'findings', 'touched'];
 // Workflow records without a workspace() key (incremental code review).
-const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json', 'verify-clock.json', 'speculative.json', 'snapshots.json', 'integration.json', 'run.json'];
+const RUNTIME_DOT_FILES = ['review.json', 'adhoc.json', 'verify-clock.json', 'speculative.json', 'snapshots.json', 'integration.json', 'run.json', 'dispatch-hold.json', 'replan-allowance.json'];
 // Runtime directories (copies of user files made for rollback): removed on reset and never copied to the archive.
-const RUNTIME_DOT_DIRS = ['speculative', 'snapshots'];
+// settle/ holds the batch files and logs of `tasks settle` workers (lib/settle-batch.mjs).
+const RUNTIME_DOT_DIRS = ['speculative', 'snapshots', 'settle'];
 // Names under .ai-eos/ the archive never copies: rollback snapshots hold raw copies of user files (possibly .env
 // files), and lock/tmp files are process churn.
 const NOT_ARCHIVED = new Set([...RUNTIME_DOT_DIRS, 'speculative.json', 'snapshots.json']);
@@ -123,6 +125,8 @@ export function archiveWorkflow(root, { reason = '' } = {}) {
   const ws = workspace(root);
   const state = loadState(root);
   const id = state.workflow_id || `WF-${nowIso().slice(0, 10)}`;
+  // A settle worker must not keep verifying into a workflow that is being archived (it would also notice the change).
+  stopActiveBatches(root, 'workflow archived');
   const stamp = nowIso().replace(/[:.]/g, '-');
   let dir = path.join(ws.eng, 'archive', id);
   // A re-run after a crash (the live workspace is only replaced at the very end): reuse the finished copy of this

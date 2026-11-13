@@ -105,3 +105,18 @@ claude --debug --plugin-dir ./plugins/ai-eos   # hook execution details
 ```
 
 The CLI path appears in the AI-EOS context at session start (`aieos CLI: node "…/scripts/aieos.mjs"`).
+
+## Settle, attribution and stuck work (2.1)
+
+- **`tasks settle` returned a batch id and nothing else.** Settle is asynchronous by default. `aieos tasks settle --wait`
+  blocks, `--sync` verifies inline. `aieos doctor` reports `dead-settle-worker` when a batch's worker died; `--repair`
+  marks it failed. The completion gate refuses while a batch runs.
+- **A check FAILed but nobody changed that code.** Read the attribution on the evidence: `concurrent` (other tasks held
+  locks), `environment` (a pattern such as a missing tool or network error), `flaky` (retried once) or `real`. Only a
+  `real` failure opens recovery. Three concurrent FAILs in a row hold dispatch until the running tasks report.
+- **"known failures only" on the gate.** A baseline (`aieos check baseline`) never makes a FAIL pass. Fix the failures
+  or have the developer waive the category (`/ai-eos:decide waive`).
+- **The session was told to continue but the workflow is unfinished.** The Stop hook blocks on unfinished work and on a
+  stalled run; `aieos state run` shows the run state. A second live session on the same workflow is refused unless
+  `aieos resume --force`.
+- **Stale locks.** `stale_lock_minutes` is 15; dispatch sweeps stale and zombie locks and expired reservations.

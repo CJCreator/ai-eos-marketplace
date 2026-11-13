@@ -4,6 +4,57 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [2.1.0] - 2026-11-13
+
+Ports the features of the abandoned 1.11/1.12 branch onto 2.0.0. Each one was re-implemented against the 2.0.0 code and
+rules (content-based fingerprint, whole-tree final gate, snapshots, integration gate, `withLock`), not merged. No
+migration is needed beyond `aieos migrate` if it reports a pending schema change.
+
+### Added
+
+- **Waiting time report.** `aieos report --waits` shows where the run waited (verification clock, settle, inbox).
+  A verification-clock park opens an inbox item.
+- **Inbox.** Items link to requirements (`--req`), carry a default answer (`--default`), and tasks they block are
+  freed when answered. `/ai-eos:decide approve-all [CODE]` answers the stuck, safe items in one step. It never covers
+  waivers, `integrate accept`, `task revert`, plan, budget or unblock items, or per-task plan items (`plan-task:<id>`).
+- **Per-task recovery and known-failure baselines.** A failure is attributed to its task; a workflow settles after a
+  block. `aieos check baseline` records the known failures of a check (failure signatures); `aieos scan secrets
+  --baseline` writes `secrets-baseline.json` (commit it). A baseline never turns a FAIL into a PASS: the check still
+  fails and the gate says "known failures only".
+- **Failure attribution.** A FAIL is labelled `real`, `concurrent`, `environment` or `flaky`. A flaky check is retried
+  once; an environment failure parks an inbox item under autopilot. After `settle.concurrent_fail_limit` (3) concurrent
+  FAILs, dispatch is held until the running tasks report (the hold releases itself).
+- **Asynchronous settle.** `aieos tasks settle` returns at once with a batch id (`--wait [--timeout-s N]` blocks,
+  `--sync` verifies inline). The completion gate refuses while a batch runs. Config: `settle.async`,
+  `settle.debounce_s`, `settle.max_complexity` (L), `settle.agent_tests_from` (L). L tasks, and M tasks on a
+  spilled-down model, settle only when the report's `tests_executed` is non-empty and all passed.
+  Concurrent FAILs are skipped, not sent to review, and checks that declare `test_glob` run only the mapped tests.
+- **Review tier.** `review.required_for` (default `["P2","critical"]`) or `review_required: true` makes the gate need a
+  code-review record for the task. `aieos review pending` lists them as `review_required`.
+- **Write-time freshness and test map.** `task done` accepts a check scoped to the task's files (`aieos check run
+  --for-task <T>`); checks may declare `test_glob` and `coverage_map`. The final gate and release gate still need
+  whole-tree freshness.
+- **Stop hook on unfinished work**, run state (`aieos state run`, `run.json`), a second-session guard for resume
+  (`--force` to override), partial reports (READY with `previous_report`), expiring ad-hoc reservations, and a sweep of
+  stale locks and zombie locks at dispatch. `stale_lock_minutes` is now 15.
+- **Re-plan allowance.** `aieos autopilot replan` grants a scoped allowance that `plan submit` clears.
+
+### Deviations from the old branch
+
+- A baseline never lets a FAIL pass (the old branch allowed the check to settle).
+- Environment signals are narrower (a short list of patterns) so a real failure is not hidden.
+- The dispatch hold releases itself instead of waiting for a manual release.
+- A second invalid report still FAILs the task (2.0.0 behaviour); the "third report blocks" rule is not ported.
+- Write-time freshness applies to `task done` / settle only; the gates keep whole-tree freshness.
+- The re-plan allowance is currently inert: `recordAutoReplan` moves the workflow to AWAITING_APPROVAL rather than
+  RECOVERING. Whether to keep RECOVERING after an auto re-plan is an open decision.
+
+### Not ported
+
+- The widening of the script-run envelope.
+- The third-invalid-report block.
+- The unblock item for a blocked report without a D-NNN.
+
 ## [2.0.0] - 2026-11-12
 
 A stricter gate, a safer engine and a smaller prompt surface. The workflow commands are unchanged. Breaking changes are

@@ -98,3 +98,9 @@ claude --debug --plugin-dir ./plugins/ai-eos        # watch hook execution live
 
 The command policy is covered by a 160+ case corpus in `tests/unit/policy-commands.test.mjs`. Add a case for every
 new rule, including benign look-alikes.
+
+## Stop hook and unfinished work (2.1)
+
+The Stop hook blocks the end of a turn while the workflow has unfinished work and the run state shows progress is
+possible, records a `stall` event when it is not, and notifies the developer about stuck inbox items. It still
+returns a COMPLETED workflow with a failing gate to VERIFYING. `aieos state run` prints the run state (`run.json`).

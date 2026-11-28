@@ -14,6 +14,15 @@
       "license": "MIT",
       "category": "development",
       "tags": ["workflow", "multi-agent", "quality-gates", "governance", "sdlc"]
+    },
+    {
+      "name": "swarm-orchestrator",
+      "source": "./plugins/swarm-orchestrator",
+      "description": "Run a written plan to completion with one command: parallel author agents in isolated copies, independent verifiers, a model picked per item, and a ledger that proves every item is done",
+      "version": "2.2.0",
+      "license": "MIT",
+      "category": "development",
+      "tags": ["multi-agent", "orchestration", "verification", "worktree", "plan"]
     }
   ]
 }

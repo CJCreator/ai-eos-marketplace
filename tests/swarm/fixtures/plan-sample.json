@@ -1,0 +1,27 @@
+{
+  "goal": { "title": "Email and webhook notifications", "line": "Format emails, dispatch webhooks, document them" },
+  "final_check": "npm test",
+  "items": [
+    {
+      "id": "email-format",
+      "title": "Email formatter",
+      "files": ["src/email"],
+      "check": "node --test src/email",
+      "difficulty": "routine"
+    },
+    {
+      "id": "webhook-dispatch",
+      "title": "Webhook dispatcher",
+      "files": ["src/webhooks/dispatch.ts"],
+      "check": "node --test src/webhooks",
+      "difficulty": "hard"
+    },
+    {
+      "id": "docs-page",
+      "title": "Webhook docs page",
+      "files": ["docs/webhooks.md"],
+      "check": "grep -c webhook docs/webhooks.md",
+      "difficulty": "lookup"
+    }
+  ]
+}

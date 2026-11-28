@@ -1,0 +1,24 @@
+{
+  "name": "swarm-orchestrator",
+  "version": "2.2.0",
+  "description": "Run a plan to completion with one command: parallel author agents in isolated copies, independent verifiers, a model picked per item, and a ledger that proves every plan item is done before the run can end.",
+  "author": {
+    "name": "Swarm Architecture Contributors"
+  },
+  "license": "MIT",
+  "keywords": [
+    "swarm",
+    "multi-agent",
+    "orchestration",
+    "subagents",
+    "verification",
+    "worktree"
+  ],
+  "skills": "./skills",
+  "agents": [
+    "./agents/swarm-worker.md",
+    "./agents/swarm-verifier.md"
+  ],
+  "commands": "./commands",
+  "hooks": "./hooks/hooks.json"
+}

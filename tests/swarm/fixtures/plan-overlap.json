@@ -1,0 +1,25 @@
+{
+  "goal": { "title": "Email core and templates", "line": "Templates live inside the email folder" },
+  "final_check": "npm test",
+  "items": [
+    {
+      "id": "email-core",
+      "title": "Email core",
+      "files": ["src/email"],
+      "check": "node --test src/email"
+    },
+    {
+      "id": "email-templates",
+      "title": "Welcome template",
+      "files": ["src/email/templates/welcome.ts"],
+      "check": "node --test src/email/templates"
+    },
+    {
+      "id": "notify-docs",
+      "title": "Notification docs",
+      "files": ["docs/notify.md"],
+      "check": "grep -c notify docs/notify.md",
+      "needs": ["email-templates"]
+    }
+  ]
+}

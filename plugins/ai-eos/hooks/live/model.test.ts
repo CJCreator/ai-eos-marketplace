@@ -33,7 +33,7 @@ test('dispatch → lock bound → tool → report → VERIFIED yields the row an
   expect(board.state_since).toBe(T0)
   expect(board.last_event_seq).toBe(9)
   expect(board.tasks).toHaveLength(1)
-  const row = board.tasks[0]
+  const row = board.tasks[0]!
   expect(row.task_id).toBe('BE-002')
   expect(row.title).toBe('Add refresh-token endpoint')
   expect(row.agent).toBe('backend-engineer')
@@ -54,8 +54,8 @@ test('dispatch → lock bound → tool → report → VERIFIED yields the row an
   expect(board.progress.changed_at).toBe(NOW)
   expect(board.wave).toEqual({ current: 2, total: 3 })
   expect(board.pending_cards.map((c) => c.kind)).toEqual(['dispatch', 'verified'])
-  expect(board.pending_cards[0].id).toBe('dispatch:2:BE-002')
-  expect(board.pending_cards[1].text).toMatch(/BE-002 verified in 00:06 · CHK-UNIT PASS/)
+  expect(board.pending_cards[0]!.id).toBe('dispatch:2:BE-002')
+  expect(board.pending_cards[1]!.text).toMatch(/BE-002 verified in 00:06 · CHK-UNIT PASS/)
   // The input board is untouched.
   expect(ws.tasks).toHaveLength(0)
 })
@@ -106,9 +106,9 @@ test('BLOCKED names the recovery to reopen; agent status merges by id and by des
     { id: 'agent-1', type: 'ai-eos:backend-engineer', description: 'BE-001: Migrations', status: 'completed' },
     { id: 'agent-2', type: 'ai-eos:backend-engineer', description: 'BE-002: Endpoint', status: 'running' },
   ], NOW)
-  expect(merged.tasks[0].live).toBe('completed')
-  expect(merged.tasks[1].live).toBe('running')
-  expect(merged.tasks[1].agent_id).toBe('agent-2')
+  expect(merged.tasks[0]!.live).toBe('completed')
+  expect(merged.tasks[1]!.live).toBe('running')
+  expect(merged.tasks[1]!.agent_id).toBe('agent-2')
   expect(wave(merged)).toEqual({ current: 1, total: 1 })
   expect(nextCommand({ ...ws, state: 'AWAITING_APPROVAL' })).toBe('/ai-eos:decide approve plan')
   expect(nextCommand({ ...ws, state: 'READY' })).toBe('/ai-eos:go')
@@ -145,13 +145,13 @@ test('a concurrent FAIL counts as a fail, is marked, and clears on the next verd
   ], NOW)
   expect(failed.checks).toEqual({ pass: 0, fail: 2, total: 2, concurrent: 1 })
   expect(failed.concurrent_checks).toEqual(['CHK-UNIT'])
-  expect(failed.tasks[0].checks).toEqual([
+  expect(failed.tasks[0]!.checks).toEqual([
     { check_id: 'CHK-UNIT', verdict: 'FAIL', concurrent: true },
     { check_id: 'CHK-LINT', verdict: 'FAIL' },
   ])
   const rerun = applyEvents(failed, [ev('check', { check_id: 'CHK-UNIT', verdict: 'PASS' })], NOW)
   expect(rerun.checks).toEqual({ pass: 1, fail: 1, total: 2, concurrent: 0 })
-  expect(rerun.tasks[0].checks[0]).toEqual({ check_id: 'CHK-UNIT', verdict: 'PASS' })
+  expect(rerun.tasks[0]!.checks[0]).toEqual({ check_id: 'CHK-UNIT', verdict: 'PASS' })
 })
 
 test('a review event marks tasks reviewed until their next dispatch; reviewer agents are counted', async () => {
@@ -168,7 +168,7 @@ test('a review event marks tasks reviewed until their next dispatch; reviewer ag
   expect(board.review).toEqual({ events: 1, reviewer: 'code-reviewer', at: T0 + 9000, security_events: 0 })
   expect(reviewCounts(board)).toEqual({ reviewed: 1, pending: 1, security: 0 })
   const again = applyEvents(board, [ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1 })], NOW)
-  expect(again.tasks[0].reviewed).toBe(false)
+  expect(again.tasks[0]!.reviewed).toBe(false)
   const merged = mergeAgentStatus(again, [
     { id: 'r-1', type: 'ai-eos:code-reviewer', description: 'incremental review', status: 'running' },
     { id: 'x-1', type: 'ai-eos:backend-engineer', description: 'other', status: 'running' },
@@ -236,15 +236,15 @@ test('a running task past overdue_factor × estimate_ms is overdue; security rev
     ev('task', { task_id: 'BE-003', to: 'VERIFIED' }),
   ], NOW)
   expect(b.tasks.map((t) => t.estimate_ms)).toEqual([20 * 60_000, null, 20 * 60_000])
-  expect(b.pending_cards[0].detail).toContain('est 20m')
+  expect(b.pending_cards[0]!.detail).toContain('est 20m')
   const late = T0 + 41 * 60_000
-  expect(isOverdue(b.tasks[0], T0 + 39 * 60_000)).toBe(false)
-  expect(isOverdue(b.tasks[0], late)).toBe(true)
-  expect(isOverdue(b.tasks[0], late, 3)).toBe(false)
-  expect(isOverdue(b.tasks[1], late)).toBe(false)
-  expect(isOverdue(b.tasks[2], late)).toBe(false)
+  expect(isOverdue(b.tasks[0]!, T0 + 39 * 60_000)).toBe(false)
+  expect(isOverdue(b.tasks[0]!, late)).toBe(true)
+  expect(isOverdue(b.tasks[0]!, late, 3)).toBe(false)
+  expect(isOverdue(b.tasks[1]!, late)).toBe(false)
+  expect(isOverdue(b.tasks[2]!, late)).toBe(false)
   expect(overdueTasks(b, late).map((t) => t.task_id)).toEqual(['BE-001'])
-  expect(isOverdue({ ...b.tasks[0], live: 'completed' }, late)).toBe(false)
+  expect(isOverdue({ ...b.tasks[0]!, live: 'completed' }, late)).toBe(false)
 
   const reviewed = applyEvents(b, [
     ev('review', { task_ids: ['BE-003'], reviewer: 'code-reviewer' }),
@@ -254,8 +254,8 @@ test('a running task past overdue_factor × estimate_ms is overdue; security rev
   expect(reviewed.review).toEqual({ events: 2, reviewer: 'security-engineer', at: T0, security_events: 1 })
   expect(reviewCounts(reviewed)).toEqual({ reviewed: 1, pending: 0, security: 2 })
   const again = applyEvents(reviewed, [ev('dispatch', { task_id: 'BE-001', agent: 'backend-engineer', wave: 1 })], NOW)
-  expect(again.tasks[0].security_reviewed).toBe(false)
-  expect(again.tasks[0].estimate_ms).toBeNull()
+  expect(again.tasks[0]!.security_reviewed).toBe(false)
+  expect(again.tasks[0]!.estimate_ms).toBeNull()
 })
 
 test('overdue_factor is read from the top level of the config, defaulting to 2', async () => {

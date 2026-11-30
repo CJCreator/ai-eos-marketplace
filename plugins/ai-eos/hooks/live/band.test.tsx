@@ -10,7 +10,7 @@ function bandProps(bodyColumns: number) {
   return {
     plugin: 'ai-eos',
     component: 'AbovePrompt',
-    props: { hasSurvey: false, isWorking: true, maxRows: 4, bodyColumns, scroll: { offset: 0, bodyRows: 3 }, view: {} },
+    props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns, scroll: { offset: 0, bodyRows: 3 }, view: {} },
   } as const
 }
 
@@ -66,10 +66,12 @@ test('the band collapses to its first 40 columns under 80 and yields without a w
   })
   for (const surface of ['terminal', 'desktop'] as const) {
     const narrow = await $.ui.mount({ ...bandProps(60), surface })
-    const rows = await narrow.findAll({ type: 'Text' })
+    // Newer hosts draw the engine's own row beside the band, so count the band's rows only.
+    const rows = (await narrow.findAll({ type: 'Text' })).filter(r => r.text !== 'engine')
     expect(rows.length).toBe(1)
-    expect([...rows[0].text].length <= 40).toBe(true)
-    expect(rows[0].text).toMatch(/IN_PROGRESS/)
+    const text = rows[0]?.text ?? ''
+    expect([...text].length <= 40).toBe(true)
+    expect(text).toMatch(/IN_PROGRESS/)
     expect(await narrow.find({ type: 'Text', text: /tok/ })).toBeUndefined()
     await narrow.unmount()
   }
@@ -79,6 +81,21 @@ test('the band collapses to its first 40 columns under 80 and yields without a w
     expect((await quiet.find({ type: 'Text' }))?.text).toBe('engine')
     await quiet.unmount()
   }
+})
+
+test('a collapsed band yields to the engine', async ($, on) => {
+  on('state.get', (_, e) => ({
+    value: e.key === 'board' ? { value: { shape: 'board-1', value: board() }, version: 1 } : { value: undefined, version: 0 },
+  }))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  const base = bandProps(160)
+  const ui = await $.ui.mount({ ...base, props: { ...base.props, isCollapsed: true }, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /IN_PROGRESS/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
+  await ui.unmount()
 })
 
 test('in rolling mode the band shows the slots over max and the wave span of the running tasks', async ($, on) => {

@@ -13,8 +13,8 @@ test('addTurnUsage sums per agent and keys the main loop as main', async () => {
     input_tokens: 1500, output_tokens: 300, cache_read_input_tokens: 50, cache_creation_input_tokens: 25,
     cost_usd: 0, turns: 2, model: 'claude-sonnet-4-5',
   })
-  expect(record.main.turns).toBe(1)
-  expect(record.main.model).toBe('claude-opus-4-1')
+  expect(record.main!.turns).toBe(1)
+  expect(record.main!.model).toBe('claude-opus-4-1')
 })
 
 test('attributeUsage distributes the session cost by token share and books the delta to the phase', async () => {
@@ -38,26 +38,26 @@ test('attributeUsage distributes the session cost by token share and books the d
   expect(out.usage.workflow.output_tokens).toBe(1000)
   expect(out.usage.workflow.turns).toBe(6)
   expect(out.usage.workflow.cost_usd).toBe(1.0)
-  expect(out.tasks[0].usage.input_tokens).toBe(3000)
-  expect(out.tasks[0].usage.cost_usd).toBe(0.6)
-  expect(out.tasks[1].usage.cost_usd).toBe(0.2)
-  expect(out.tasks[2].usage.cost_usd).toBe(0)
-  expect(out.usage.by_phase.IN_PROGRESS.input_tokens).toBe(4000)
-  expect(out.usage.by_phase.IN_PROGRESS.cost_usd).toBe(1.0)
+  expect(out.tasks[0]!.usage.input_tokens).toBe(3000)
+  expect(out.tasks[0]!.usage.cost_usd).toBe(0.6)
+  expect(out.tasks[1]!.usage.cost_usd).toBe(0.2)
+  expect(out.tasks[2]!.usage.cost_usd).toBe(0)
+  expect(out.usage.by_phase.IN_PROGRESS!.input_tokens).toBe(4000)
+  expect(out.usage.by_phase.IN_PROGRESS!.cost_usd).toBe(1.0)
   expect(out.context_percent).toBe(31)
   expect(out.rate_limits).toEqual([{ name: 'five_hour', used_percent: 12, resets_at: null }])
 
   // A later attribution in another phase books only the delta there.
   const more = addTurnUsage(record, 'agent-2', { input_tokens: 1000, output_tokens: 0 }, null)
   const later = attributeUsage({ ...out, state: 'VERIFYING' }, more, { costUsd: 1.5, contextPercent: 40, rateLimits: [] })
-  expect(later.usage.by_phase.IN_PROGRESS.input_tokens).toBe(4000)
-  expect(later.usage.by_phase.VERIFYING.input_tokens).toBe(1000)
-  expect(later.usage.by_phase.VERIFYING.cost_usd).toBe(0.5)
+  expect(later.usage.by_phase.IN_PROGRESS!.input_tokens).toBe(4000)
+  expect(later.usage.by_phase.VERIFYING!.input_tokens).toBe(1000)
+  expect(later.usage.by_phase.VERIFYING!.cost_usd).toBe(0.5)
   expect(later.usage.workflow.input_tokens).toBe(5000)
 
   const file = JSON.parse(usageFileText(later, more)) as { workflow: { input_tokens: number }; by_task: Record<string, { input_tokens: number }>; by_agent: Record<string, unknown>; by_phase: Record<string, unknown>; updated_at: string }
   expect(file.workflow.input_tokens).toBe(5000)
-  expect(file.by_task['FE-001'].input_tokens).toBe(2000)
+  expect(file.by_task['FE-001']!.input_tokens).toBe(2000)
   expect(Object.keys(file.by_agent).sort()).toEqual(['agent-1', 'agent-2', 'main'])
   expect(Object.keys(file.by_phase).sort()).toEqual(['IN_PROGRESS', 'VERIFYING'])
   expect(file.updated_at).toBe('2023-11-14T22:13:20.000Z')

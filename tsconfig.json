@@ -5,6 +5,7 @@
     "moduleResolution": "Bundler",
     "jsx": "preserve",
     "strict": true,
+    "noUncheckedIndexedAccess": true,
     "noImplicitAny": false,
     "noEmit": true,
     "skipLibCheck": true,

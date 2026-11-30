@@ -91,8 +91,10 @@ test('release removes the lock file only while it still carries the holder token
   dirs.push(dir);
   const lock = path.join(dir, 'w.lock');
   io.withLock(lock, () => {
-    fs.unlinkSync(lock);
-    fs.writeFileSync(lock, `${process.pid} ${HOST} ${'c'.repeat(16)} ${new Date().toISOString()}`); // somebody else's lock
+    // Moved aside, not deleted: withLock still holds the file open, and on Windows with Node 20 a deleted open file
+    // keeps its name until it is closed, so a new file could not be created there (EPERM).
+    fs.renameSync(lock, `${lock}.moved`);
+    fs.writeFileSync(lock,`${process.pid} ${HOST} ${'c'.repeat(16)} ${new Date().toISOString()}`); // somebody else's lock
   });
   assert.ok(fs.existsSync(lock), "another holder's lock survives our release");
 });

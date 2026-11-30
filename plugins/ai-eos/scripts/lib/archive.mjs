@@ -57,9 +57,12 @@ export function markRequirementsImplemented(text, ids) {
 
 function copyInto(src, dest, keep = null) {
   if (!exists(src)) return false;
+  // Node 20 on Windows hands the filter namespaced paths (\\?\C:\...), Node 22 and later plain ones. Compare both in
+  // the namespaced form: against a plain src, path.relative returns the whole namespaced path and nothing is skipped.
+  const base = path.toNamespacedPath(path.resolve(src));
   fs.cpSync(src, dest, {
     recursive: true,
-    filter: keep ? (from) => { const rel = path.relative(src, from).split(path.sep).join('/'); return !rel || keep(rel); } : undefined,
+    filter: keep ? (from) => { const rel = path.relative(base, path.toNamespacedPath(from)).split(path.sep).join('/'); return !rel || keep(rel); } : undefined,
   });
   return true;
 }

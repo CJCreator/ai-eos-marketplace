@@ -14,6 +14,14 @@ versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **
   offered, `--repair` did not restore it, a schema-version mismatch was not reported, and none of those files was
   checked against its schema. Doctor now handles them on Windows as it does on macOS and Linux. Not yet in a
   released version.
+- **Archive on Windows with Node 20.** `aieos archive` copied the `snapshots/`, `speculative/` and `settle/`
+  directories and `snapshots.json` / `speculative.json` into `engineering/archive/<id>/.ai-eos/`, although the archive
+  must never hold them: rollback snapshots are raw copies of user files, possibly `.env` files. Node 20 on Windows
+  hands the copy filter namespaced paths (`\\?\C:\...`), which the filter did not recognise, so it skipped nothing.
+  Node 22 and later, macOS and Linux were not affected. The workspace `.gitignore` is copied along and, when it is
+  current, keeps those names out of git. If you archived on Windows with Node 20, check
+  `engineering/archive/*/.ai-eos/` for those directories, above all when the workspace was created by an older plugin
+  version or the folder is shared some other way. Not yet in a released version.
 
 ## [2.1.0] - 2026-11-13
 

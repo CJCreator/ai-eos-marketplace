@@ -15,11 +15,12 @@
     "test:structure": "node tests/run-all.mjs structure",
     "test:integration": "node tests/run-all.mjs integration",
     "test:install": "node tests/run-all.mjs install",
+    "test:swarm": "node tests/run-all.mjs swarm",
     "test:live": "claude plugin test plugins/ai-eos",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:e2e": "node tests/e2e/run-scenarios.mjs",
-    "validate": "claude plugin validate ./plugins/ai-eos --strict && claude plugin validate . --strict"
+    "validate": "claude plugin validate ./plugins/ai-eos --strict && claude plugin validate ./plugins/swarm-orchestrator --strict && claude plugin validate . --strict"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -45,8 +45,8 @@ jobs:
         run: |
           git config --global user.name "ai-eos-ci"
           git config --global user.email "ci@example.com"
-      - name: Unit, hook, structure and integration tests
-        run: node tests/run-all.mjs unit hooks structure integration
+      - name: Unit, hook, structure, integration and swarm tests
+        run: node tests/run-all.mjs unit hooks structure integration swarm
 
   validate:
     runs-on: ubuntu-latest
@@ -61,6 +61,7 @@ jobs:
       - name: Validate plugin and marketplace manifests
         run: |
           claude plugin validate ./plugins/ai-eos --strict
+          claude plugin validate ./plugins/swarm-orchestrator --strict
           claude plugin validate . --strict
       - name: Live view tests (claude plugin test)
         run: claude plugin test plugins/ai-eos
@@ -74,6 +75,9 @@ jobs:
             const tpl = JSON.parse(fs.readFileSync("plugins/ai-eos/templates/claude-settings.project.json", "utf8"));
             const ref = tpl.extraKnownMarketplaces["ai-eos-marketplace"].source.ref;
             const errors = [];
+            const swarm = JSON.parse(fs.readFileSync("plugins/swarm-orchestrator/.claude-plugin/plugin.json", "utf8")).version;
+            const swarmEntry = market.plugins.find((p) => p.name === "swarm-orchestrator");
+            if (!swarmEntry || swarmEntry.version !== swarm) errors.push("marketplace.json swarm-orchestrator version " + (swarmEntry && swarmEntry.version) + " != plugin.json " + swarm);
             if (entry.version !== plugin) errors.push("marketplace.json version " + entry.version + " != plugin.json " + plugin);
             if (ref !== "v" + plugin) errors.push("settings template ref " + ref + " != v" + plugin);
             if (errors.length) { console.error(errors.join("\n")); process.exit(1); }

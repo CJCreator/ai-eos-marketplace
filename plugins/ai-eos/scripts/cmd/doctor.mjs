@@ -8,7 +8,7 @@ import path from 'node:path';
 import { atomicWrite, lockStaleReason, nowIso, readJson, withLock } from '../lib/io.mjs';
 import { addMissingIgnoreEntries, missingIgnoreEntries } from '../lib/gitignore.mjs';
 import { checkVersion } from '../lib/migrate.mjs';
-import { pluginRoot, workspace } from '../lib/paths.mjs';
+import { pluginRoot, toPosix, workspace } from '../lib/paths.mjs';
 import { validateWith } from '../lib/schema.mjs';
 import { deadBatches, repairDeadBatches } from '../lib/settle-batch.mjs';
 
@@ -28,7 +28,8 @@ function walk(dir, visit, { skip = () => false, recursive = true } = {}) {
     return;
   }
   for (const e of entries) {
-    const full = path.join(dir, e.name);
+    // Forward slashes, like every path in workspace(): callers compare these with ws.state, ws.logs and the rest.
+    const full = toPosix(path.join(dir, e.name));
     if (e.isDirectory()) {
       if (recursive && !skip(full)) walk(full, visit, { skip, recursive });
     } else visit(full, e.name);
@@ -92,7 +93,7 @@ export function runDoctor(root, { repair = false } = {}) {
   const jsonFiles = [];
   walk(ws.dot, (full, name) => {
     if (name.endsWith('.json')) jsonFiles.push(full);
-  }, { skip: (d) => d === ws.logs || d.endsWith(`${path.sep}migrations`) });
+  }, { skip: (d) => d === ws.logs || d.endsWith('/migrations') });
   if (fs.existsSync(ws.config)) jsonFiles.push(ws.config);
   if (!fs.existsSync(ws.state)) stateProblem = `${relOf(ws, ws.state)} is missing`;
 

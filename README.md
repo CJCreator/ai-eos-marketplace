@@ -14,7 +14,8 @@ claude plugin install ai-eos@ai-eos-marketplace --scope user
 |---|---|
 | `.claude-plugin/marketplace.json` | Marketplace catalog |
 | `plugins/ai-eos/` | The plugin: [README](plugins/ai-eos/README.md), [docs](plugins/ai-eos/docs/), [changelog](plugins/ai-eos/CHANGELOG.md) |
-| `tests/` | Self-tests: unit, hook contracts, structure, integration (two stacks), installation, live scenarios |
+| `plugins/swarm-orchestrator/` | A second, separate plugin: [README](plugins/swarm-orchestrator/README.md), [changelog](plugins/swarm-orchestrator/CHANGELOG.md). See [below](#swarm-orchestrator) |
+| `tests/` | Self-tests: unit, hook contracts, structure, integration (two stacks), installation, live scenarios; `tests/swarm/` holds the Swarm Orchestrator suite |
 | `engineering/` | This plugin's own build plan, progress, decisions and validation reports |
 
 ## Parallel execution
@@ -79,15 +80,39 @@ with each agent's task, progress, tokens and cost:
 `/ai-eos-live open|close|toggle` controls the pane; `live.*` in `engineering/ai-eos.config.json` tunes motion, cards
 and notifications. Details: [plugins/ai-eos/docs/hooks-guide.md](plugins/ai-eos/docs/hooks-guide.md#hooks-module-live-view).
 
+## Swarm Orchestrator
+
+A second plugin in this marketplace, independent of AI-EOS. It takes a written plan and runs it to the end with one
+command: independent items in parallel, each author in its own git worktree, a separate verifier for every item, a
+model chosen per item, and a ledger that accepts "done" only with a verifier's evidence. It asks once before merging
+and never pushes.
+
+```bash
+claude plugin install swarm-orchestrator@ai-eos-marketplace --scope user
+```
+
+```text
+/swarm-orchestrator:preview <plan>   # what the plan would launch and a rough cost; starts nothing
+/swarm-orchestrator:swarm <plan>     # run it
+/swarm-orchestrator:status           # where the run stands, with the proof for each item
+/swarm-orchestrator:cleanup          # afterwards: remove merged branches and worktrees
+```
+
+It is much smaller than AI-EOS: no requirement analysis, no quality-gate registry, no release stage. Use AI-EOS for a
+governed feature workflow, and the swarm when you already have a plan and want it carried out and checked. Both
+plugins guard shell commands and the end of a turn through their own hooks, and they have not been run together in
+one workflow, so use one at a time in a project. Details: [plugins/swarm-orchestrator/README.md](plugins/swarm-orchestrator/README.md).
+
 ## Development
 
 Requirements: Node.js 20+, git, Claude Code 2.1.314+. There are no npm dependencies to install.
 
 ```bash
-npm test               # unit, hooks, structure, integration, install suites
+npm test               # unit, hooks, structure, integration, install suites, plus the swarm suite
+npm run test:swarm     # only the Swarm Orchestrator suite (tests/swarm)
 npm run lint           # ESLint over the plugin, tests and live view
 npm run typecheck      # tsc over the live view module
-npm run validate       # claude plugin validate --strict for the plugin and the marketplace
+npm run validate       # claude plugin validate --strict for both plugins and the marketplace
 npm run test:e2e       # live scenarios A–G and P (spends model tokens; budget-capped per run); AIEOS_E2E_MODE=auto runs P in auto mode
 claude --plugin-dir ./plugins/ai-eos   # try the working copy in any project
 claude plugin test plugins/ai-eos      # the live view module against the engine's test kit (npm run test:live)
@@ -100,5 +125,6 @@ Releasing a new plugin version: [plugins/ai-eos/docs/release-management.md](plug
 
 ## License
 
-[MIT](LICENSE) © 2026 Techgramam Engineering. The plugin folder carries its own copy
-([plugins/ai-eos/LICENSE](plugins/ai-eos/LICENSE)), so installed copies include the license.
+[MIT](LICENSE) © 2026 Techgramam Engineering. Each plugin folder carries its own copy
+([plugins/ai-eos/LICENSE](plugins/ai-eos/LICENSE),
+[plugins/swarm-orchestrator/LICENSE](plugins/swarm-orchestrator/LICENSE)), so installed copies include the license.

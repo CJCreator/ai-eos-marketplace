@@ -1,4 +1,6 @@
-// Run AI-EOS's own test suites with node:test. Usage: node tests/run-all.mjs [unit|hooks|structure|integration|install]
+// Run this repository's test suites with node:test.
+// Usage: node tests/run-all.mjs [unit|hooks|structure|integration|install|swarm]
+// The first five are AI-EOS's own suites; "swarm" is the Swarm Orchestrator plugin's suite (tests/swarm).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SUITES = ['unit', 'hooks', 'structure', 'integration', 'install'];
+const SUITES = ['unit', 'hooks', 'structure', 'integration', 'install', 'swarm'];
 const selected = process.argv.slice(2).filter((a) => SUITES.includes(a));
 const suites = selected.length ? selected : SUITES;
 

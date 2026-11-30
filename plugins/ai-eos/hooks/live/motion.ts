@@ -29,7 +29,7 @@ const GLYPHS = {
 /** The spinner glyph for a frame counter (any integer). */
 export function spinner(frame: number): string {
   const n = SPINNER_FRAMES.length
-  return SPINNER_FRAMES[((Math.floor(frame) % n) + n) % n]
+  return SPINNER_FRAMES[((Math.floor(frame) % n) + n) % n] ?? ''
 }
 
 /** Ease-out cubic from `from` to `to` over `durationMs` starting at `startedAt`, clamped at both ends. */
@@ -168,6 +168,6 @@ function shimmerIndex(width: number, opts: Pick<BarOpts, 'now' | 'changedAt'>): 
 /** Standard padded base64 of bytes, without Buffer (the module has no Node). */
 export function base64(bytes: Uint8Array): string {
   let bin = ''
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+  for (const byte of bytes) bin += String.fromCharCode(byte)
   return btoa(bin)
 }

@@ -47,7 +47,7 @@ test('the reader keeps open items only, malformed ones left out; a missing inbox
   const rows = await readInbox(fsOf({ 'engineering/.ai-eos/inbox.json': INBOX }))
   expect(rows.map(r => r.id)).toEqual(['D-001', 'D-003'])
   expect(rows[0]).toEqual({ id: 'D-001', kind: 'plan', summary: 'Plan exceeds max_tasks (14 > 12)', options: ['approve', 'replan'], recommended: 'approve', created_at: '2026-11-01T10:00:00Z' })
-  expect(rows[1].recommended).toBe(null)
+  expect(rows[1]!.recommended).toBe(null)
   expect(await readInbox(fsOf({}))).toEqual([])
   expect(openInboxItems('nonsense')).toEqual([])
 })
@@ -63,7 +63,7 @@ test('the band shows 🛎 2 decisions while items are open, and nothing without 
   for (const columns of [160, 60]) {
     const ui = await $.ui.mount({
       plugin: 'ai-eos', component: 'AbovePrompt', surface: 'terminal',
-      props: { hasSurvey: false, isWorking: false, maxRows: 4, bodyColumns: columns, scroll: { offset: 0, bodyRows: 3 }, view: {} },
+      props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: columns, scroll: { offset: 0, bodyRows: 3 }, view: {} },
     })
     expect((await ui.find({ type: 'Text', text: /🛎/ }))?.text).toBe('🛎 2 decisions')
     await ui.unmount()

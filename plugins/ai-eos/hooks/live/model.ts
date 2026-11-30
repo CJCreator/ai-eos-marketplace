@@ -651,7 +651,7 @@ function num(e: LogEvent, key: string): number | null {
 
 function mapValues<T, U>(obj: Record<string, T>, f: (v: T) => U): Record<string, U> {
   const out: Record<string, U> = {}
-  for (const k of Object.keys(obj)) out[k] = f(obj[k])
+  for (const [k, v] of Object.entries(obj)) out[k] = f(v)
   return out
 }
 

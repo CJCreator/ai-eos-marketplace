@@ -87,7 +87,8 @@ export function elapsedSince(b: Board, now: number): number {
 export function registerBand(on: On): void {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const config = getConfig()
-    if (!config.enabled || e.props.hasSurvey) return next(e)
+    // A collapsed band is not drawn by the host (Claude Code 2.1.332+), so there is nothing to build.
+    if (!config.enabled || e.props.hasSurvey || e.props.isCollapsed) return next(e)
     const b = await read($, board)
     if (!b.has_workspace) return next(e)
     const m = await read($, motion)

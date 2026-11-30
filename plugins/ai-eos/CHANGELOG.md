@@ -4,16 +4,22 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
-## [Unreleased]
+## [2.1.1] - 2026-11-30
+
+Fixes only. No migration is needed.
 
 ### Fixed
 
+- **Live view on Claude Code 2.1.332.** `claude plugin validate --strict` reported 60 type warnings in the live view
+  (the band's new `isCollapsed` prop and unchecked index access), and one live-view test failed because the newer host
+  draws its own row beside the band. The types and the test are fixed, and the band now does no work while the host
+  has it collapsed. The repository's CI validates with 2.1.332, and `npm run typecheck` applies the same index-access
+  rule.
 - **`aieos doctor` on Windows.** Doctor compared the files it found, written with backslashes, against workspace paths
   written with forward slashes, so on Windows it never recognised `state.json`, `tasks.json`, the config, approvals
   or evidence files. A corrupt `state.json` was reported only as invalid JSON: no restore from `state.json.bak` was
   offered, `--repair` did not restore it, a schema-version mismatch was not reported, and none of those files was
-  checked against its schema. Doctor now handles them on Windows as it does on macOS and Linux. Not yet in a
-  released version.
+  checked against its schema. Doctor now handles them on Windows as it does on macOS and Linux.
 - **Archive on Windows with Node 20.** `aieos archive` copied the `snapshots/`, `speculative/` and `settle/`
   directories and `snapshots.json` / `speculative.json` into `engineering/archive/<id>/.ai-eos/`, although the archive
   must never hold them: rollback snapshots are raw copies of user files, possibly `.env` files. Node 20 on Windows
@@ -21,7 +27,7 @@ versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **
   Node 22 and later, macOS and Linux were not affected. The workspace `.gitignore` is copied along and, when it is
   current, keeps those names out of git. If you archived on Windows with Node 20, check
   `engineering/archive/*/.ai-eos/` for those directories, above all when the workspace was created by an older plugin
-  version or the folder is shared some other way. Not yet in a released version.
+  version or the folder is shared some other way.
 
 ## [2.1.0] - 2026-11-13
 

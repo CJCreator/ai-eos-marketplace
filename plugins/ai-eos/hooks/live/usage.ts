@@ -93,7 +93,10 @@ export function usageFileText(board: Board, record: Record<string, AgentUsage>):
   const by_task: Record<string, Usage> = {}
   for (const t of board.tasks) by_task[t.task_id] = t.usage
   const by_agent: Record<string, AgentUsage> = {}
-  for (const k of Object.keys(record).sort()) by_agent[k] = record[k]
+  for (const k of Object.keys(record).sort()) {
+    const usage = record[k]
+    if (usage !== undefined) by_agent[k] = usage
+  }
   return `${JSON.stringify({
     workflow: board.usage.workflow,
     by_phase: board.usage.by_phase,

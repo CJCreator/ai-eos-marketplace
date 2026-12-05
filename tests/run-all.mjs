@@ -59,8 +59,11 @@ process.stdout.write(`AI-EOS self-tests: ${suites.join(', ')} (${files.length} f
 const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
 const requested = Number(process.env.AIEOS_TEST_CONCURRENCY);
 // One and a half files per core: a test file spends much of its time waiting for its own child processes (version
-// control, check commands, background workers), so one file per core leaves cores idle.
-const concurrency = Number.isInteger(requested) && requested > 0 ? requested : Math.max(2, Math.min(Math.ceil(cores * 1.5), 12));
+// control, check commands, background workers), so one file per core leaves cores idle. Not on Windows, where starting
+// a process is expensive: there the extra files overload the machine (the 16-process lock stress test then waits past
+// its lock timeout), so it stays at one file per core, as before.
+const perCore = process.platform === 'win32' ? 1 : 1.5;
+const concurrency = Number.isInteger(requested) && requested > 0 ? requested : Math.max(2, Math.min(Math.ceil(cores * perCore), 12));
 const tmp = runTmpDir();
 process.stdout.write(`concurrency: ${concurrency} files at a time${tmp ? `; temp projects under ${tmp}` : ''}\n`);
 if (tmp) Object.assign(process.env, { TMPDIR: tmp, TMP: tmp, TEMP: tmp }); // inherited by every test file's process

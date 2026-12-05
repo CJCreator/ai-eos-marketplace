@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { MessageChannel, Worker, receiveMessageOnPort } from 'node:worker_threads';
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const PLUGIN = path.join(REPO, 'plugins', 'ai-eos');
@@ -29,8 +30,13 @@ export function tempProject(fixture = 'node-web', { git = true, init = true } = 
   if (fixture) fs.cpSync(path.join(FIXTURES, fixture), dir, { recursive: true });
   if (git) {
     spawnSync('git', ['init', '-q'], { cwd: dir });
-    spawnSync('git', ['config', 'user.name', 'AI-EOS Test'], { cwd: dir });
-    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    // The same as `git config user.name …` and `git config user.email …`, without two more processes per project.
+    try {
+      fs.appendFileSync(path.join(dir, '.git', 'config'), '[user]\n\tname = AI-EOS Test\n\temail = test@example.com\n');
+    } catch {
+      spawnSync('git', ['config', 'user.name', 'AI-EOS Test'], { cwd: dir });
+      spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    }
   }
   if (init) {
     const r = aieos(dir, ['init']);
@@ -45,28 +51,73 @@ export function cleanup(dir) {
   } catch { /* best effort on Windows */ }
 }
 
-export function aieos(cwd, args, { env } = {}) {
-  const r = spawnSync(process.execPath, [AIEOS, ...args], { cwd, encoding: 'utf8', env: cleanEnv(env), timeout: 120000 });
-  let json = null;
-  if (args.includes('--json')) {
-    try { json = JSON.parse(r.stdout); } catch { /* not json */ }
+// ---------------------------------------------------------------- engine runner
+// `aieos()` and `hook()` run the engine inside this test process by default: one worker thread per test file keeps the
+// engine's modules loaded (tests/helpers/engine-worker.mjs), which saves a node start (about 50 ms) per call. The
+// result has the same shape as a child process gives: exit code, stdout, stderr and the parsed JSON.
+// A real child process is used instead:
+//   - by `aieosSpawn()` / `hookSpawn()` (for a test whose point is the process itself: its pid, a crash, a race);
+//   - for a call that passes its own `env` (a child process starts with that environment; cached lookups in the
+//     engine, such as the shell or the python command, would not see it);
+//   - for every call when AIEOS_TEST_SPAWN=1 (the whole suite must pass both ways).
+const SPAWN_ALWAYS = process.env.AIEOS_TEST_SPAWN === '1';
+let engine = null;
+
+function engineCall(req) {
+  if (!engine) {
+    const signal = new SharedArrayBuffer(4);
+    const { port1, port2 } = new MessageChannel();
+    const worker = new Worker(new URL('./engine-worker.mjs', import.meta.url), {
+      workerData: { port: port2, signal, aieosPath: AIEOS, cliPath: path.join(PLUGIN, 'scripts', 'lib', 'cli.mjs') },
+      transferList: [port2],
+      stdout: true,
+      stderr: true,
+    });
+    worker.unref();
+    port1.unref();
+    engine = { worker, port: port1, flag: new Int32Array(signal) };
   }
-  return { code: r.status, stdout: r.stdout, stderr: r.stderr, json };
+  Atomics.store(engine.flag, 0, 0);
+  engine.port.postMessage(req);
+  Atomics.wait(engine.flag, 0, 0);
+  return receiveMessageOnPort(engine.port).message;
 }
 
-/** Run a hook script with a JSON payload on stdin. */
-export function hook(name, input, { env } = {}) {
+function withJson(r, parse) {
+  let json = null;
+  if (parse) {
+    try { json = JSON.parse(r.stdout); } catch { /* not json */ }
+  }
+  return { code: r.code, stdout: r.stdout, stderr: r.stderr, json };
+}
+
+/** Run `aieos <args>` as a real child process. */
+export function aieosSpawn(cwd, args, { env } = {}) {
+  const r = spawnSync(process.execPath, [AIEOS, ...args], { cwd, encoding: 'utf8', env: cleanEnv(env), timeout: 120000 });
+  return withJson({ code: r.status, stdout: r.stdout, stderr: r.stderr }, args.includes('--json'));
+}
+
+export function aieos(cwd, args, { env } = {}) {
+  if (SPAWN_ALWAYS || env) return aieosSpawn(cwd, args, { env });
+  return withJson(engineCall({ kind: 'aieos', cwd, args: args.map(String), env: cleanEnv() }), args.includes('--json'));
+}
+
+/** Run a hook script as a real child process, with a JSON payload on stdin. */
+export function hookSpawn(name, input, { env } = {}) {
   const r = spawnSync(process.execPath, [path.join(HOOKS, `${name}.mjs`)], {
     input: typeof input === 'string' ? input : JSON.stringify(input),
     encoding: 'utf8',
     env: cleanEnv(env),
     timeout: 60000,
   });
-  let json = null;
-  if (r.stdout.trim()) {
-    try { json = JSON.parse(r.stdout); } catch { /* not json */ }
-  }
-  return { code: r.status, stdout: r.stdout, stderr: r.stderr, json };
+  return withJson({ code: r.status, stdout: r.stdout, stderr: r.stderr }, Boolean(r.stdout.trim()));
+}
+
+/** Run a hook script with a JSON payload on stdin. */
+export function hook(name, input, { env } = {}) {
+  if (SPAWN_ALWAYS || env) return hookSpawn(name, input, { env });
+  const r = engineCall({ kind: 'hook', script: path.join(HOOKS, `${name}.mjs`), input: typeof input === 'string' ? input : JSON.stringify(input), env: cleanEnv() });
+  return withJson(r, Boolean(r.stdout.trim()));
 }
 
 export function decisionOf(result) {

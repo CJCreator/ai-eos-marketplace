@@ -9,7 +9,8 @@ import { spawnSync } from 'node:child_process';
 import { recordHumanWaiver } from '../../plugins/ai-eos/scripts/lib/checks.mjs';
 import { recordIntegrationBase } from '../../plugins/ai-eos/scripts/lib/integration.mjs';
 import { validate, loadSchema } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
-import { aieos, AIEOS, cleanup, decisionOf, hook, read, readJson, tempProject, write } from '../helpers/env.mjs';
+// "The real CLI and hook scripts": every call in this file is a real child process, not the in-process runner.
+import { aieosSpawn as aieos, AIEOS, cleanup, decisionOf, hookSpawn as hook, read, readJson, tempProject, write } from '../helpers/env.mjs';
 
 let dir;
 const abs = (rel) => path.join(dir, rel);

@@ -26,7 +26,7 @@ const task = (id, dirName, validation) => ({
 function project(defs) {
   const dir = tempProject(null);
   dirs.push(dir);
-  write(dir, 'engineering/ai-eos.config.json', { schema_version: 1, require_plan_approval: false, mandatory_categories: ['unit'], settle: { debounce_s: 2 } });
+  write(dir, 'engineering/ai-eos.config.json', { schema_version: 1, require_plan_approval: false, mandatory_categories: ['unit'], settle: { debounce_s: 1 } });
   write(dir, 'engineering/requirements.md', '# Requirements\n\n## REQ-001 — Thing\n\n| Field | Value |\n|---|---|\n| Status | approved |\n');
   const tasks = defs.map(([id, dirName, command]) => task(id, dirName, [check(`CHK-${id.replace(/\W/g, '')}`, command)]));
   write(dir, 'engineering/.ai-eos/tasks.json', { schema_version: 1, plan_id: 'PLAN-001', tasks });
@@ -99,7 +99,7 @@ describe('settle async: the command returns at once and the worker verifies', ()
 
   test('a second settle while a batch waits joins it, and the same worker settles the joined task', () => {
     const dir = project([['FE-001', 'a', SLEEP_1S], ['BE-002', 'b', SLEEP_1S]]);
-    // A held task lock makes the worker wait out its debounce (settle.debounce_s, 2 s here) before it starts checks.
+    // A held task lock makes the worker wait out its debounce (settle.debounce_s, 1 s here) before it starts checks.
     write(dir, 'engineering/.ai-eos/locks.json', { locks: [{ task_id: 'OTHER-000', acquired_at: new Date().toISOString() }] });
     reported(dir, 'FE-001', ['src/a/f.js']);
     const first = settle(dir);
@@ -268,7 +268,9 @@ describe('settle async: gate, workflow change, token and doctor', () => {
       const exited = new Promise((resolve) => child.once('exit', resolve));
       const r = aieos(dir, ['archive', '--force', '--reason', 'test', '--json']);
       assert.equal(r.code, 0, r.stdout + r.stderr);
-      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      let timer;
+      await Promise.race([exited, new Promise((resolve) => { timer = setTimeout(resolve, 5000); })]);
+      clearTimeout(timer); // a pending timer would keep this test file's process alive for the full 5 s
       assert.notEqual(child.exitCode === null && child.signalCode === null, true, 'the worker was stopped');
       assert.equal(fs.existsSync(path.join(dir, 'engineering/.ai-eos/settle')), false, 'the live runtime directory is gone');
       const archived = fs.readdirSync(path.join(dir, 'engineering/archive'));

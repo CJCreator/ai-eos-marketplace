@@ -59,11 +59,12 @@ function readHeredocOperator(s, i) {
 }
 
 /**
- * Index of the character that closes a construct opened just before `start`: `)` for $( <( >( ('p'), `}` for ${ ('b',
- * or 'B' inside double quotes, where single quotes are literal), the closing backquote ('t'). Quotes, escapes and nested
- * constructs are skipped with an explicit stack (no recursion). Inside $( … ), as in bash, a `#` at the start of a word
- * comments out the rest of its line and a heredoc's body is skipped whole (its lines may hold any `)`). -1 when the input
- * ends first.
+ * Index of the character that closes a construct opened just before `start`: `)` for $( <( >( ('p') and for the inside
+ * of $(( … )) / (( … )) ('a', arithmetic), `}` for ${ ('b', or 'B' inside double quotes, where single quotes are
+ * literal), the closing backquote ('t'). Quotes, escapes and nested constructs are skipped with an explicit stack (no
+ * recursion). Inside $( … ), as in bash, a `#` at the start of a word comments out the rest of its line and a heredoc's
+ * body is skipped whole (its lines may hold any `)`). Inside arithmetic `<<` is a shift and `#` a base (`16#ff`), never
+ * a heredoc or a comment. -1 when the input ends first.
  */
 function findClose(s, start, kind) {
   const stack = [kind];
@@ -109,6 +110,28 @@ function findClose(s, start, kind) {
         continue;
       }
     }
+    // `$((` opens arithmetic ('A', closed by `))`) wherever it appears, so a `<<` inside it is never read as a heredoc.
+    if (c === '$' && s[i + 1] === '(' && s[i + 2] === '(') {
+      stack.push('A');
+      i += 2;
+      continue;
+    }
+    if (top === 'A' || top === 'a') {
+      if (c === ')') {
+        stack.pop();
+        // `$(( … )` followed by no second `)` was a subshell inside $( … ) after all: the $( … ) stays open.
+        if (top === 'A') {
+          if (s[i + 1] === ')') i++;
+          else stack.push('p');
+        }
+        if (!stack.length) return i;
+        continue;
+      }
+      if (c === '(') {
+        stack.push('a');
+        continue;
+      }
+    }
     if (top === 'q') {
       if (c === '"') stack.pop();
       else if (c === '$' && s[i + 1] === '(') { stack.push('p'); i++; }
@@ -149,7 +172,7 @@ function readArith(s, i, subs, scan) {
   let text;
   let end;
   if (s[i + 1] === '(' && s[i + 2] === '(') {
-    const inner = findClose(s, i + 3, 'p');
+    const inner = findClose(s, i + 3, 'a');
     if (inner === -1 || s[inner + 1] !== ')') return null;
     text = s.slice(i + 3, inner);
     end = inner + 1;
@@ -772,7 +795,7 @@ function tokenize(input, ps, opts = {}) {
     }
     if (c === '(' && !ps && input[i + 1] === '(' && !hasCur && !pendingRedirect && (!words.length || (words.length === 1 && words[0] === 'for' && !metas[0]))) {
       // `(( … ))` / `for (( … ))`: arithmetic. Its text is checked like $(( … )); the command itself runs nothing.
-      const inner = findClose(input, i + 2, 'p');
+      const inner = findClose(input, i + 2, 'a');
       if (inner !== -1 && input[inner + 1] === ')') {
         const text = input.slice(i + 2, inner);
         substs.push({ text, arith: true });
@@ -966,7 +989,7 @@ const hintsOf = (st) => (st.u ? st.hints || [] : st.vals);
 
 /** The variable state shared by one command line and everything nested in it. */
 function newScope() {
-  return { vars: new Map(), sticky: new Set(), ifs: false, version: 0, seen: new Set() };
+  return { vars: new Map(), sticky: new Set(), ifs: false, version: 0, seen: new Set(), braceOut: 0 };
 }
 
 function lookup(scope, name) {
@@ -1369,53 +1392,85 @@ function expansionIssue(s, scope) {
 /**
  * Brace expansion of one word (`{rm,-rf,src}`, `cat {.env,}`, `x{1..3}`), as the shell does it before any other
  * expansion; at most MAX_CANDIDATES words (null past that). Quoting inside the word is not modelled: a superset.
+ * One scan pairs the braces (a `{` with no `}` is a plain character); the expansion then walks those pairs, so the
+ * work is linear in the word.
  */
 function expandBraces(word) {
   if (word.length > MAX_VALUE) return null;
+  // Fast path: no `{` … `,` or `..` … `}` in the word means nothing to expand.
+  const open = word.indexOf('{');
+  if (open === -1 || word.lastIndexOf('}') < open || (!word.includes(',', open) && !word.includes('..', open))) return [word];
+  // closeOf[i]: the `}` that closes the `{` at i; commasOf[i]: the commas directly inside that pair.
+  const closeOf = new Map();
+  const commasOf = new Map();
+  const stack = [];
   for (let i = 0; i < word.length; i++) {
-    if (word[i] !== '{' || word[i - 1] === '$') continue;
-    let depth = 0;
-    let end = -1;
-    const commas = [];
-    for (let j = i; j < word.length; j++) {
-      if (word[j] === '{') depth++;
-      else if (word[j] === '}' && --depth === 0) { end = j; break; } else if (word[j] === ',' && depth === 1) commas.push(j);
-    }
-    if (end === -1) continue; // an unmatched `{` is a plain character
-    const inner = word.slice(i + 1, end);
-    let items = null;
+    const c = word[i];
+    if (c === '{') {
+      stack.push(i);
+      commasOf.set(i, []);
+    } else if (c === '}' && stack.length) closeOf.set(stack.pop(), i);
+    else if (c === ',' && stack.length) commasOf.get(stack[stack.length - 1]).push(i);
+  }
+  // The alternatives of the pair at i ([from, to] ranges, or literal strings for a sequence), or null when it is no
+  // expansion (`{a}`, `${X}`, an unmatched `{`); undefined when a sequence is longer than MAX_CANDIDATES.
+  const itemsOf = (i) => {
+    const end = closeOf.get(i);
+    if (end === undefined || word[i - 1] === '$') return null;
+    const commas = commasOf.get(i);
     if (commas.length) {
-      items = [];
+      const items = [];
       let from = i + 1;
       for (const c of [...commas, end]) {
-        items.push(word.slice(from, c));
+        items.push([from, c]);
         from = c + 1;
       }
-    } else {
-      const m = /^(-?\d+)\.\.(-?\d+)(?:\.\.-?\d+)?$/.exec(inner) || /^([A-Za-z])\.\.([A-Za-z])$/.exec(inner);
-      if (m) {
-        const num = /\d/.test(m[1]);
-        const a = num ? Number(m[1]) : m[1].charCodeAt(0);
-        const b = num ? Number(m[2]) : m[2].charCodeAt(0);
-        if (Math.abs(b - a) + 1 > MAX_CANDIDATES) return null;
-        items = [];
-        for (let v = a; ; v += a <= b ? 1 : -1) {
-          items.push(num ? String(v) : String.fromCharCode(v));
-          if (v === b) break;
-        }
+      return items;
+    }
+    if (end - i > 48) return null; // no sequence is this long
+    const inner = word.slice(i + 1, end);
+    const m = /^(-?\d+)\.\.(-?\d+)(?:\.\.-?\d+)?$/.exec(inner) || /^([A-Za-z])\.\.([A-Za-z])$/.exec(inner);
+    if (!m) return null;
+    const num = /\d/.test(m[1]);
+    const a = num ? Number(m[1]) : m[1].charCodeAt(0);
+    const b = num ? Number(m[2]) : m[2].charCodeAt(0);
+    if (Math.abs(b - a) + 1 > MAX_CANDIDATES) return undefined;
+    const items = [];
+    for (let v = a; ; v += a <= b ? 1 : -1) {
+      items.push(num ? String(v) : String.fromCharCode(v));
+      if (v === b) break;
+    }
+    return items;
+  };
+  // The words of word[from, to): left to right, literal text is appended to every word and each expanding pair
+  // multiplies the words by its alternatives (each expanded in turn). Null past MAX_CANDIDATES.
+  const expand = (from, to) => {
+    let outs = [''];
+    let lit = from;
+    for (let i = from; i < to; i++) {
+      if (word[i] !== '{') continue;
+      const items = itemsOf(i);
+      if (items === undefined) return null;
+      if (!items) continue; // its braces are plain characters; an expansion inside it still applies
+      const alts = [];
+      for (const it of items) {
+        const sub = typeof it === 'string' ? [it] : expand(it[0], it[1]);
+        if (!sub) return null;
+        alts.push(...sub);
+        if (alts.length > MAX_CANDIDATES) return null;
       }
+      if (outs.length * alts.length > MAX_CANDIDATES) return null;
+      const text = word.slice(lit, i);
+      const next = [];
+      for (const o of outs) for (const x of alts) next.push(o + text + x);
+      outs = next;
+      i = closeOf.get(i);
+      lit = i + 1;
     }
-    if (!items) continue; // `{a}` is no expansion; a later brace may be
-    const out = [];
-    for (const it of items) {
-      const sub = expandBraces(word.slice(0, i) + it + word.slice(end + 1));
-      if (!sub) return null;
-      out.push(...sub);
-      if (out.length > MAX_CANDIDATES) return null;
-    }
-    return out;
-  }
-  return [word];
+    const tail = word.slice(lit, to);
+    return outs.map((o) => o + tail);
+  };
+  return expand(0, word.length);
 }
 
 /** A word quoted for the shell, so a variant command line re-reads exactly these words. */
@@ -1746,23 +1801,35 @@ export function parseCommand(command, depth = 0, { powershell = false, nested: i
         let alts = [[]];
         let changed = false;
         let tooMany = false;
-        for (let j = 0; j < uw.length && !tooMany; j++) {
+        let tooLong = false;
+        for (let j = 0; j < uw.length && !tooMany && !tooLong; j++) {
           const info = j === 0 ? null : argInfos[j - 1];
           let choices = [[uw[j]]];
           if (wordFlags[offset + j]?.brace) {
             const ex = expandBraces(uw[j]);
             if (!ex) tooMany = true;
-            else choices = [ex.filter(Boolean)];
+            else {
+              choices = [ex.filter(Boolean)];
+              // The brace output of the whole command line is capped: past the cap the word is UNKNOWN.
+              if (ex.length !== 1 || ex[0] !== uw[j]) for (const w of ex) scope.braceOut += w.length + 1;
+              if (scope.braceOut > MAX_COMMAND_LENGTH) tooLong = true;
+            }
           } else if (info?.cands && !info.unknown) {
             choices = info.cands.map((v) => (info.split ? v.split(/\s+/).filter(Boolean) : [v]));
           }
           if (choices.length !== 1 || choices[0].length !== 1 || choices[0][0] !== uw[j]) changed = true;
+          if (choices.length === 1) {
+            // One choice: append in place (copying every alternative for each word would be quadratic).
+            for (const a of alts) for (const w of choices[0]) a.push(w);
+            continue;
+          }
           const next = [];
           for (const a of alts) for (const c of choices) next.push([...a, ...c]);
           if (next.length > MAX_CANDIDATES) tooMany = true;
           alts = next;
         }
-        if (tooMany) later.push(unknownSeg('the command expands to more alternatives than the guard checks'));
+        if (tooLong) later.push(unknownSeg('brace expansion produces more text than the guard checks'));
+        else if (tooMany) later.push(unknownSeg('the command expands to more alternatives than the guard checks'));
         else if (changed) for (const a of alts) if (a.length) variant(a.map(quoteWord).join(' '));
       }
       // `a=(cat .env); "${a[@]}"`: an UNKNOWN command word that may hold literals is also judged as those words.

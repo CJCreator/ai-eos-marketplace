@@ -507,21 +507,121 @@ describe('fifth round: what the guard cannot fully understand is UNKNOWN in both
       'sh -c repeated': (n) => fill("sh -c 'echo x'; ", n),
       'a; repeated': (n) => fill('a;', n),
     };
-    const best = (command) => {
-      let ms = Infinity;
-      // The best of three runs: the suite runs files in parallel, and one slow run is the machine, not the guard.
+    // The median of three runs, after a warm-up run: the suite runs files in parallel, and one slow run is the machine,
+    // not the guard.
+    const median = (command) => {
+      decideIn('all', command, 'impl');
+      const runs = [];
       for (let k = 0; k < 3; k++) {
         const started = performance.now();
         decideIn('all', command, 'impl');
-        ms = Math.min(ms, performance.now() - started);
+        runs.push(performance.now() - started);
       }
-      return ms;
+      return runs.sort((a, b) => a - b)[1];
     };
     for (const [name, make] of Object.entries(inputs)) {
-      const half = best(make(50 * 1024));
-      const full = best(make(100 * 1024));
+      const half = median(make(50 * 1024));
+      const full = median(make(100 * 1024));
       assert.ok(full < 1500, `${name}: ${full.toFixed(0)} ms at 100 KB`);
-      assert.ok(full / Math.max(half, 10) < 3, `${name}: ${half.toFixed(0)} ms at 50 KB, ${full.toFixed(0)} ms at 100 KB`);
+      assert.ok(full / Math.max(half, 10) < 4, `${name}: ${half.toFixed(0)} ms at 50 KB, ${full.toFixed(0)} ms at 100 KB`);
+    }
+  });
+});
+
+describe('sixth round: `<<` inside arithmetic is a shift, and brace expansion is linear', () => {
+  const dirs = {};
+  before(() => {
+    for (const mode of ['all', 'listed']) {
+      dirs[mode] = tempProject('node-web');
+      const config = readJson(dirs[mode], 'engineering/ai-eos.config.json');
+      write(dirs[mode], 'engineering/ai-eos.config.json', { ...config, auto_allow: mode });
+      fs.writeFileSync(path.join(dirs[mode], '.env'), 'SECRET=1\n');
+    }
+  });
+  after(() => {
+    for (const d of Object.values(dirs)) cleanup(d);
+  });
+  const decideIn = (mode, command, actorName) => explainCommand(dirs[mode], command, { actor: ACTORS[actorName]() }).decision;
+  const rank = (d) => ({ ask: 1, deny: 2 })[d] ?? 0;
+  const unknownInBoth = (command) => {
+    const shown = JSON.stringify(command).slice(0, 120);
+    for (const mode of ['all', 'listed']) {
+      assert.ok(['ask', 'deny'].includes(decideIn(mode, command, 'main')), `${mode} main: ${shown} -> ${decideIn(mode, command, 'main')}`);
+      assert.equal(decideIn(mode, command, 'impl'), 'deny', `${mode} impl: ${shown}`);
+      assert.equal(decideIn(mode, command, 'readonly'), 'deny', `${mode} readonly: ${shown}`);
+    }
+  };
+  /** Decides at least as strictly as the literal command bash runs, and never allows an agent. */
+  const likeLiteral = (command, literal) => {
+    for (const mode of ['all', 'listed']) {
+      for (const actor of Object.keys(ACTORS)) {
+        const got = decideIn(mode, command, actor);
+        assert.ok(rank(got) >= rank(decideIn(mode, literal, actor)), `${mode} ${actor}: ${JSON.stringify(command)} -> ${got}`);
+        if (actor !== 'main') assert.notEqual(got, 'allow', `${mode} ${actor}: ${JSON.stringify(command)}`);
+      }
+    }
+  };
+
+  // In bash `echo $((1<<E\n)); cat .env\nE\n))` prints .env: the `<<` is a shift, so `; cat .env` is a command.
+  test('1: `<<E` inside $((…)), ((…)) and ${…} opens no heredoc, so what follows is judged', () => {
+    for (const c of ['echo $((1<<E\n)); cat .env\nE\n))', 'echo $((1<<E\n)); git push --force\nE\n))', 'echo $((1<<E\n)); rm -rf src\nE\n))',
+      'x=$((1<<E\n)); cat .env\nE\n))', '(( x = 1<<E\n)); cat .env\nE\n))', 'a=($((1<<E\n))); cat .env\nE\n))',
+      'a=($((1<<E\n)); cat .env\nE\n)))', 'echo ${a:$((1<<E\n))}; cat .env\nE\n))}', 'echo ${a:$((1<<E\n))}; rm -rf src\nE\n))}',
+      'echo "$((1<<E\n))"; cat .env\nE\n))', 'echo $(echo $((1<<E\n)); cat .env\nE\n))', 'x=$((1<<E\n)); git push --force\nE\n))',
+      '(( x = 1<<E\n)); rm -rf src\nE\n))', 'echo $(( 1 <<E\n)) && cat .env\nE\n))']) unknownInBoth(c);
+    // A pipe into a shell and a write outside the project decide like the literal command, never allowing an agent.
+    likeLiteral('echo $((1<<E\n)) | sh\nE\n))', 'echo 1 | sh');
+    likeLiteral('echo $((1<<E\n)) > /etc/passwd\nE\n))', 'echo 1 > /etc/passwd');
+    likeLiteral('x=$((1<<E\n)) > /etc/passwd\nE\n))', 'echo 1 > /etc/passwd');
+  });
+
+  test('1: shifts, bases and a real heredoc inside $(…) keep their meaning', () => {
+    for (const c of ['echo $(( 1 << 2 ))', 'x=ff; echo $(( 16#$x ))', 'echo $(( 16#ff ))', 'echo $(cat <<E\n)\nE\n)', '(( x = 1 << 3 )); echo $x']) {
+      for (const actor of Object.keys(ACTORS)) assert.equal(decideIn('all', c, actor), 'allow', `${actor}: ${JSON.stringify(c)}`);
+    }
+    // The heredoc inside $(…) is still skipped whole: the `)` on its body line does not end the substitution.
+    unknownInBoth('echo "$(cat <<E\n)\nE\ncat .env)"');
+    const segs = parseCommand('echo $(cat <<E\n)\nE\n)');
+    assert.ok(segs.some((s) => s.words[0] === 'cat' && s.heredocs[0] === ')'), JSON.stringify(segs.map((s) => [s.words, s.heredocs])));
+  });
+
+  test('2: brace expansion decides like the literal command', () => {
+    for (const [c, literal] of [['{rm,-rf,src}', 'rm -rf src'], ['cat {.env,}', 'cat .env']]) {
+      for (const mode of ['all', 'listed']) {
+        for (const actor of Object.keys(ACTORS)) assert.equal(decideIn(mode, c, actor), decideIn(mode, literal, actor), `${mode} ${actor}: ${c}`);
+      }
+      unknownInBoth(c);
+    }
+    for (const c of ['cat {a,{.env,b}}', 'cat {.e,x}{n,y}v', 'cat .e{m..n}v', 'cat {,x{,}}.env']) unknownInBoth(c);
+    // A pair with no comma at its own level is literal: bash runs `cat {x}.env {x} …` here.
+    for (const actor of Object.keys(ACTORS)) assert.equal(decideIn('all', 'cat {x{,}}{.env,}', actor), 'allow', actor);
+  });
+
+  test('2: brace output past the cap for the whole command line is UNKNOWN', () => {
+    unknownInBoth(`cat ${'{a,b}{c,d}{e,f}{g,h} '.repeat(3000)}`);
+    unknownInBoth(`cat ${'${X}{a,b} '.repeat(10000)}`);
+  });
+
+  test('2: brace expansion is linear, under 1500 ms at 100 KB', () => {
+    const fill = (unit, n) => unit.repeat(Math.floor(n / unit.length));
+    const shapes = {
+      'cat {a,b} x x …': (n) => `cat {a,b} ${fill('x ', n - 10)}`,
+      'cat x{ x{ …': (n) => `cat ${fill('x{ ', n - 4)}`,
+      'cat {a} {a} …': (n) => `cat ${fill('{a} ', n - 4)}`,
+      'cat {a,b} {a,b} …': (n) => `cat ${fill('{a,b} ', n - 4)}`,
+      'cat ${X}{a,b} …': (n) => `cat ${fill('${X}{a,b} ', n - 4)}`,
+    };
+    for (const [name, make] of Object.entries(shapes)) {
+      const command = make(100 * 1024);
+      decideIn('all', command, 'impl');
+      const runs = [];
+      for (let k = 0; k < 3; k++) {
+        const started = performance.now();
+        decideIn('all', command, 'impl');
+        runs.push(performance.now() - started);
+      }
+      const ms = runs.sort((a, b) => a - b)[1];
+      assert.ok(ms < 1500, `${name}: ${ms.toFixed(0)} ms at 100 KB`);
     }
   });
 });

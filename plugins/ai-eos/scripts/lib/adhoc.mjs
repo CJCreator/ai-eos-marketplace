@@ -18,7 +18,7 @@ import { PLUGIN_PREFIX } from './agents.mjs';
 const EMPTY = { reservations: [] };
 
 // ID prefix -> the agent type that may hold it.
-export const ADHOC_PREFIXES = {
+const ADHOC_PREFIXES = {
   REPO: 'repository-analyst',
   REQAN: 'requirement-analyst',
   ARCHAN: 'architecture-analyst',
@@ -28,7 +28,7 @@ export const ADHOC_PREFIXES = {
   SEC: 'security-engineer',
   QAREV: 'qa-engineer',
 };
-export const ADHOC_ID = /^(REPO|REQAN|ARCHAN|ARCHREV|PLANDR|REVIEW|SEC|QAREV)-[0-9]{3,}$/;
+const ADHOC_ID = /^(REPO|REQAN|ARCHAN|ARCHREV|PLANDR|REVIEW|SEC|QAREV)-[0-9]{3,}$/;
 
 export function adhocPath(root) {
   return `${workspace(root).dot}/adhoc.json`;

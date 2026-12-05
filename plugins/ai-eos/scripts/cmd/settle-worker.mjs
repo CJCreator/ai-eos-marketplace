@@ -18,7 +18,7 @@ const DEFAULT_DEBOUNCE_S = 20;
 const POLL_MS = 500;
 
 /** Wait for a quiet period: returns at once when no lock is held, else until debounce_s has passed since the last join. */
-export async function waitForQuiet(root, id) {
+async function waitForQuiet(root, id) {
   const raw = Number(loadConfig(root).config.settle?.debounce_s);
   const debounceMs = (Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_DEBOUNCE_S) * 1000;
   for (;;) {

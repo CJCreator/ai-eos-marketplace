@@ -9,7 +9,7 @@ import { toPosix, workspace } from './paths.mjs';
 
 // `secret`: the capture group that holds the secret value (the placeholder test applies to it, never to the whole
 // match: a host such as db.example.org must not excuse a real password). Without it the whole match is the secret.
-export const SECRET_RULES = [
+const SECRET_RULES = [
   { id: 'private-key', severity: 'high', re: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g },
   { id: 'aws-access-key-id', severity: 'high', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   { id: 'aws-secret-access-key', severity: 'high', re: /\b(?:aws_)?secret_?access_?key["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?/gi, secret: 1 },
@@ -40,7 +40,7 @@ export const SECRET_RULES = [
 
 // Rules for output and prompts only (logs, reports, payloads). They are too noisy for a source-tree scan
 // (`token = await getToken()`), so `findSecrets` does not use them.
-export const REDACT_ONLY_RULES = [
+const REDACT_ONLY_RULES = [
   { id: 'bearer-header', re: /\bBearer\s+([A-Za-z0-9._~+/=-]{16,})/g, secret: 1 },
   { id: 'basic-header', re: /\bBasic\s+([A-Za-z0-9+/]{16,}={0,2})/g, secret: 1 },
   { id: 'url-query-secret', re: /[?&](?:password|passwd|pwd|token|access_token|refresh_token|api[_-]?key|apikey|secret|client_secret|signature)=([^&\s'"#]{6,})/gi, secret: 1 },
@@ -78,7 +78,7 @@ export function redact(text) {
 }
 
 /** SHA-256 of a line's content, trimmed: the baseline identifies a finding by it, not by its line number. */
-export function lineHash(line) {
+function lineHash(line) {
   return sha256Text(String(line).trim());
 }
 

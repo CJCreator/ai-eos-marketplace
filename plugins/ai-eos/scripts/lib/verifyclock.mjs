@@ -15,7 +15,7 @@ import { atomicWriteJson, nowIso, readJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 
 export const DEFAULT_VERIFY_BUDGET_MINUTES = 20;
-export const PHASE_SHARES = Object.freeze({ review: 0.35, fix: 0.3, verify: 0.35 });
+const PHASE_SHARES = Object.freeze({ review: 0.35, fix: 0.3, verify: 0.35 });
 const MINUTE = 60_000;
 
 export function clockPath(root) {

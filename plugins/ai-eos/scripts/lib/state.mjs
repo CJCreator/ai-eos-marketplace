@@ -76,7 +76,7 @@ export function newState({ workflowId } = {}) {
 }
 
 /** Refuse a state document written by another schema version (older: needs `aieos migrate`; newer: plugin too old). */
-export function assertStateVersion(state) {
+function assertStateVersion(state) {
   const problem = versionProblem('workflow-state', state?.schema_version, 'state.json');
   if (problem) throw new RuleError(problem);
 }

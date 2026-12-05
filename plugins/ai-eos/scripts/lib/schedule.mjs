@@ -309,7 +309,7 @@ export function speculativeDeps(plan, state, task) {
  * Tasks that may start speculatively now: PENDING/READY/FAILED, not locked, and speculativeDeps ok.
  * Returns [{ task_id, reported: [dep…] }]. Pure.
  */
-export function speculativeCandidates(plan, state, { locks = [] } = {}) {
+function speculativeCandidates(plan, state, { locks = [] } = {}) {
   const locked = new Set((locks?.locks || locks || []).map((l) => l.task_id));
   const out = [];
   for (const t of plan?.tasks || []) {

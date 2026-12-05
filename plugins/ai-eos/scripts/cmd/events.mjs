@@ -4,7 +4,7 @@ import { readEvents } from '../lib/events.mjs';
 const USAGE = 'Usage: aieos events list [--last N] [--type t1,t2] [--since SEQ] [--json] · aieos events tail';
 
 /** One line per event: `ts seq type key=value …` (ts, seq and type are not repeated as fields). */
-export function formatEvent(e) {
+function formatEvent(e) {
   const fields = Object.entries(e)
     .filter(([k, v]) => !['ts', 'seq', 'type'].includes(k) && v !== null && v !== undefined && v !== '')
     .map(([k, v]) => `${k}=${typeof v === 'string' ? (/\s/.test(v) ? JSON.stringify(v) : v) : JSON.stringify(v)}`);

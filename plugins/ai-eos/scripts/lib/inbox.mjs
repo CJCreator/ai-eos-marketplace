@@ -31,11 +31,11 @@ import { loadState, setTaskState, taskState } from './state.mjs';
 
 const EMPTY = { items: [], grants: [] };
 // Workflow states in which answered items free their blocked tasks.
-export const RUNNABLE_STATES = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
+const RUNNABLE_STATES = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
 // Answers that refuse the work an item holds back. A refused item keeps its tasks out of dispatch.
 export const REFUSALS = new Set(['deny', 'reject', 'leave', 'stop']);
 export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'budget', 'environment', 'other'];
-export const DEFAULT_OPTIONS = {
+const DEFAULT_OPTIONS = {
   permission: ['allow', 'deny'],
   plan: ['approve', 'reject'],
   recovery: ['reopen', 'leave'],

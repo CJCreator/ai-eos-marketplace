@@ -57,7 +57,7 @@ export const MODEL_DEFAULTS = Object.freeze({
   review_small_model: 'sonnet',
 });
 
-export const REVIEWERS = ['code-reviewer', 'security-engineer', 'architecture-analyst'];
+const REVIEWERS = ['code-reviewer', 'security-engineer', 'architecture-analyst'];
 
 const rank = (m) => LADDER.indexOf(m);
 const atLeast = (m, min) => (rank(m) !== -1 && rank(min) !== -1 && rank(m) < rank(min) ? min : m);

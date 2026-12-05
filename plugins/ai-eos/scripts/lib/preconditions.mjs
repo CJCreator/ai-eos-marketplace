@@ -10,7 +10,7 @@ import { loadState, setReleaseStatus, setWorkflowState } from './state.mjs';
 
 const EXECUTING = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING', 'COMPLETED'];
 
-export function planApprovalPrecondition(root) {
+function planApprovalPrecondition(root) {
   const state = loadState(root);
   if (state.state !== 'AWAITING_APPROVAL') {
     return { ok: false, reason: `Workflow is ${state.state}; a plan can be approved only in AWAITING_APPROVAL (run /ai-eos:go first)` };
@@ -21,7 +21,7 @@ export function planApprovalPrecondition(root) {
   return { ok: true, reason: 'Plan is valid and awaiting approval' };
 }
 
-export function releaseApprovalPrecondition(root) {
+function releaseApprovalPrecondition(root) {
   const state = loadState(root);
   if (!['AWAITING_APPROVAL', 'PREPARED'].includes(state.release.status)) {
     return { ok: false, reason: `Release is ${state.release.status}; run /ai-eos:release (prepare) first` };

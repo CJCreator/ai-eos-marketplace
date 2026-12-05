@@ -15,8 +15,8 @@ import { computeWaves } from './plan.mjs';
 import { selectDispatchable } from './schedule.mjs';
 
 export const COMPLEXITIES = ['XS', 'S', 'M', 'L', 'XL'];
-export const ESTIMATE_DEFAULTS = Object.freeze({ XS: 5, S: 10, M: 20, L: 35, XL: 60, verify_minutes: 2 });
-export const MIN_SAMPLES = 3;
+const ESTIMATE_DEFAULTS = Object.freeze({ XS: 5, S: 10, M: 20, L: 35, XL: 60, verify_minutes: 2 });
+const MIN_SAMPLES = 3;
 const MINUTE = 60000;
 
 function median(values) {

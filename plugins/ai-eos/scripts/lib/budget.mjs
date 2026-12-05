@@ -16,8 +16,8 @@ import { notifyEvent } from './notify.mjs';
 import { workspace } from './paths.mjs';
 import { loadUsage } from './timing.mjs';
 
-export const WARN_SHARE = 0.8;
-export const BUDGET_REACHED = 'budget reached';
+const WARN_SHARE = 0.8;
+const BUDGET_REACHED = 'budget reached';
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
 const usd = (v) => `$${Number(v).toFixed(2)}`;

@@ -9,7 +9,7 @@ import { anyOverlap, matchAny } from './glob.mjs';
 export const ATTRIBUTIONS = Object.freeze(['real', 'concurrent', 'environment', 'flaky']);
 // Explicit environment signals only. Each pattern names a missing tool, a spawn failure, a network error or a
 // permission error; a bare ENOENT, "No module named" or "out of memory" can be the code under test, so they are not here.
-export const ENVIRONMENT_PATTERNS = Object.freeze([
+const ENVIRONMENT_PATTERNS = Object.freeze([
   /command not found/i,
   /is not recognized as an internal or external command/i,
   /\bspawn \S+ ENOENT\b/,

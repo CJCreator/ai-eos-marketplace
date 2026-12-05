@@ -82,7 +82,7 @@ export function impactEnabled(root) {
 }
 
 /** Scoped evidence (`check run --files`) only ever counts for `task done`. */
-export const isScoped = (e) => Boolean(e?.scope);
+const isScoped = (e) => Boolean(e?.scope);
 
 /**
  * The evidence integration decisions (`--if-stale` reuse, `gate --complete`) look at per check: the latest full run,
@@ -188,7 +188,7 @@ export function listEvidence(root) {
 }
 
 /** The marker `recordHumanWaiver` writes; `check record` can never produce it. */
-export const WAIVER_SOURCE = 'UserPromptExpansion';
+const WAIVER_SOURCE = 'UserPromptExpansion';
 
 /** Is this a human waiver of a category (written only through the developer's /ai-eos:decide)? */
 export function isHumanWaiver(e) {
@@ -252,11 +252,11 @@ const LEAKY_ENV = ['NODE_TEST_CONTEXT', 'JEST_WORKER_ID', 'VITEST', 'VITEST_WORK
  * Built-in checks are written as "aieos <args>" in shared config so they work on every
  * developer's machine; expand to this installation's CLI at run time.
  */
-export function expandCommand(command) {
+function expandCommand(command) {
   return String(command).replace(/^aieos(?=\s|$)/, `node "${aieosScript()}"`);
 }
 
-export function checkEnv(base = process.env) {
+function checkEnv(base = process.env) {
   const env = { ...base, CI: base.CI || '1', NO_COLOR: '1', FORCE_COLOR: '0' };
   for (const key of LEAKY_ENV) delete env[key];
   // Python reuses __pycache__ bytecode when a source keeps its size and whole-second mtime, so an edit made in the
@@ -505,7 +505,7 @@ function executeCheck(root, checkId, { recoveryId = null, attempt = null, finger
  * The `baseline` recorded for a configured check ({ evidence_id, failing_tests[], recorded_at }), or null. An invalid
  * config has no checks, so it has no baseline either.
  */
-export function baselineOf(root, checkId) {
+function baselineOf(root, checkId) {
   const entry = loadConfig(root).config.checks?.find((c) => c.check_id === checkId);
   return entry?.baseline ?? null;
 }
@@ -522,7 +522,7 @@ function latestRun(evidence, checkId) {
 }
 
 /** The dispatch hold file (see updateDispatchHold). */
-export const holdPath = (root) => path.join(workspace(root).dot, 'dispatch-hold.json');
+const holdPath = (root) => path.join(workspace(root).dot, 'dispatch-hold.json');
 
 /**
  * The dispatch hold written when a check's concurrent FAILs reach settle.concurrent_fail_limit in a row:
@@ -602,7 +602,7 @@ export function verificationMode(root) {
  * Running tasks (all locks) and the union of their owned globs. `locks` may be passed so a caller deciding
  * on the same snapshot (recovery) and the evidence agree.
  */
-export function concurrentSnapshot(root, locks) {
+function concurrentSnapshot(root, locks) {
   const list = (locks ?? loadLocks(root)).locks || [];
   const tasks = [...new Set(list.map((l) => l.task_id).filter(Boolean))].sort();
   const owned = [...new Set(list.flatMap((l) => l.files_owned || []))].sort();

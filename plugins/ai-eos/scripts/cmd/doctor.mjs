@@ -67,7 +67,7 @@ function summarize(state) {
   return `workflow ${state.workflow_id} in ${state.state}, ${tasks} task(s), ${state.history?.length ?? 0} history entries, last updated ${state.updated_at}`;
 }
 
-export function runDoctor(root, { repair = false } = {}) {
+function runDoctor(root, { repair = false } = {}) {
   const ws = workspace(root);
   const findings = [];
   const actions = [];

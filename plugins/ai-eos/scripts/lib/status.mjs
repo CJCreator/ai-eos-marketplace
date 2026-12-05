@@ -65,7 +65,7 @@ export function buildStatus(root, { sync = true } = {}) {
   };
 }
 
-export const NOTIFY_WARNING = 'Warning: autopilot is approved but no notification channel is configured: parked decisions will wait silently — run `aieos notify detect --write`';
+const NOTIFY_WARNING = 'Warning: autopilot is approved but no notification channel is configured: parked decisions will wait silently — run `aieos notify detect --write`';
 
 export function renderStatus(s) {
   const lines = [

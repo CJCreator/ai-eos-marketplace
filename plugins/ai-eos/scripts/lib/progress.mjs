@@ -26,7 +26,7 @@ function passFraction(ids, latestEvidence) {
 }
 
 /** Progress of one task in 0..1 from its state (and, while running, its own passing checks). */
-export function taskProgress(task, taskState, latestEvidence, previous) {
+function taskProgress(task, taskState, latestEvidence, previous) {
   switch (taskState) {
     case 'READY': return 0.05;
     case 'IN_PROGRESS': {
@@ -91,7 +91,7 @@ function uniqueCheckIds(plan, withEvidence) {
  * Remaining run time in ms: the simulated makespan from `now` with the current task states and running
  * locks (lib/estimate.mjs). 0 at COMPLETED, null without a plan. Never throws.
  */
-export function estimateEta(root, { plan, state, now = Date.now() } = {}) {
+function estimateEta(root, { plan, state, now = Date.now() } = {}) {
   if (state?.state === 'COMPLETED') return 0;
   if (!plan?.tasks?.length) return null;
   try {

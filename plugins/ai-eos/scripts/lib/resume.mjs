@@ -26,10 +26,10 @@ import { reconcileRecovery } from './recovery.mjs';
 import { noteAndLogPartial } from './snapshot.mjs';
 import { loadState, setTaskState, taskState } from './state.mjs';
 
-export const SESSION_FILE = 'session.json';
+const SESSION_FILE = 'session.json';
 const MAX_PREVIOUS = 20;
 
-export function sessionPath(root) {
+function sessionPath(root) {
   return `${workspace(root).dot}/${SESSION_FILE}`;
 }
 
@@ -82,7 +82,7 @@ export function recordSessionStart(root, sessionId, { now = nowIso(), source = n
  * True when the recorded process of a previous session is known to be gone. Unknown (no pid recorded) is not dead:
  * the caller then falls back to the stale rule. EPERM means the process exists but belongs to someone else: alive.
  */
-export function previousSessionDead(session, sessionId) {
+function previousSessionDead(session, sessionId) {
   const entry = (Array.isArray(session?.previous) ? session.previous : []).find((p) => p?.session_id === sessionId);
   const pid = entry?.pid;
   if (!Number.isInteger(pid) || pid <= 0) return false;

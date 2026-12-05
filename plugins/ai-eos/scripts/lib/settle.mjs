@@ -30,13 +30,13 @@ import { testsFor as mapTests } from './testmap.mjs';
 import { loadTouched } from './touched.mjs';
 import { loadReport } from './trace.mjs';
 
-export const COMPLEXITY_ORDER = ['XS', 'S', 'M', 'L', 'XL'];
+const COMPLEXITY_ORDER = ['XS', 'S', 'M', 'L', 'XL'];
 /** Highest complexity settled without the orchestrator reading the diff (settle.max_complexity). */
-export const MAX_SETTLE_COMPLEXITY = 'L';
+const MAX_SETTLE_COMPLEXITY = 'L';
 /** Complexity from which a task needs passing agent tests to settle (settle.agent_tests_from). */
-export const AGENT_TESTS_FROM = 'L';
+const AGENT_TESTS_FROM = 'L';
 /** A scoped run substitutes its files into one command line: keep that line bounded. */
-export const MAX_SCOPED_FILES = 100;
+const MAX_SCOPED_FILES = 100;
 
 const ANCHORED = { anchored: true };
 const WORKSPACE = /^engineering(\/|$)/;
@@ -63,7 +63,7 @@ export function spillMarker(record) {
 }
 
 /** The newest dispatch event of each task. */
-export function latestDispatches(events) {
+function latestDispatches(events) {
   const latest = new Map();
   for (const e of events || []) if (e?.type === 'dispatch' && e.task_id) latest.set(e.task_id, e);
   return latest;

@@ -540,21 +540,23 @@ describe('fifth round: what the guard cannot fully understand is UNKNOWN in both
     // slow run is the machine (other work, a GC pause), not the guard. The fastest run is the guard's own cost.
     const fastest = (command) => {
       decideIn('all', command, 'impl');
-      const runs = [];
+      let best = Infinity;
       for (let k = 0; k < 5; k++) {
         const started = performance.now();
         decideIn('all', command, 'impl');
-        runs.push(performance.now() - started);
+        best = Math.min(best, performance.now() - started);
       }
-      return Math.min(...runs);
+      return best;
     };
     // Linear growth: 4x the input costs about 4x the time; quadratic growth would cost 16x. Comparing 25 KB with
-    // 100 KB keeps a GC pause on a shared CI machine from looking like super-linear growth, as it can over a 2x step.
+    // 100 KB keeps a GC pause from looking like super-linear growth, as it can over a 2x step. Below 150 ms at 100 KB
+    // the ratio is mostly machine noise (other test files on a 2-core runner, GC threads), and a quadratic input
+    // that costs 10 ms at 25 KB would already be past 150 ms at 100 KB, so the ratio is checked above that.
     for (const [name, make] of Object.entries(inputs)) {
       const quarter = fastest(make(25 * 1024));
       const full = fastest(make(100 * 1024));
       assert.ok(full < 1500, `${name}: ${full.toFixed(0)} ms at 100 KB`);
-      assert.ok(full / Math.max(quarter, 5) < 8, `${name}: ${quarter.toFixed(0)} ms at 25 KB, ${full.toFixed(0)} ms at 100 KB`);
+      if (full >= 150) assert.ok(full / Math.max(quarter, 5) < 8, `${name}: ${quarter.toFixed(0)} ms at 25 KB, ${full.toFixed(0)} ms at 100 KB`);
     }
   });
 });

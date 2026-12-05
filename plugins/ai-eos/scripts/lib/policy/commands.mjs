@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { matchAny } from '../glob.mjs';
 import { normalizeAbs, toPosix } from '../paths.mjs';
-import { baseName, parseCommand, SHELLS } from '../shell.mjs';
+import { baseName, MAX_COMMAND_LENGTH, parseCommand, SHELLS } from '../shell.mjs';
 import { GOVERNANCE_FILES, globTouchesSecrets, isSecretPath, isVcsInternal, NOCASE, opts, targetTouchesEngine } from './paths.mjs';
 import { hasShortFlag, isFlag, positional, verbArgs } from './args.mjs';
 import { gitParse, gitRules } from './git.mjs';
@@ -73,8 +73,8 @@ const SECRET_ARG_OK = new Set([
 ]);
 // Commands that print the contents of the files they are given: a listing handed to one of them reads those files.
 const CONTENT_READERS = new Set(['cat', 'tac', 'head', 'tail', 'less', 'more', 'bat', 'nl', 'od', 'xxd', 'hexdump', 'strings', 'base64',
-  'grep', 'egrep', 'fgrep', 'rg', 'ag', 'awk', 'sed', 'cut', 'sort', 'diff', 'paste', 'md5sum', 'sha1sum', 'sha224sum', 'sha256sum',
-  'sha384sum', 'sha512sum', 'b2sum', 'cksum']);
+  'grep', 'egrep', 'fgrep', 'rg', 'ag', 'awk', 'gawk', 'mawk', 'nawk', 'zcat', 'bzcat', 'xzcat', 'sed', 'cut', 'sort', 'diff', 'paste',
+  'md5sum', 'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum', 'b2sum', 'cksum']);
 // Commands that read the contents of the files they are given (as arguments, through xargs or -exec): the readers above,
 // and the ones that copy, archive, compress or run them.
 const FILE_READERS = new Set([...CONTENT_READERS, 'cp', 'tar', 'zip', 'gzip', 'bzip2', 'xz', 'python', 'python3', 'py', 'node',
@@ -97,10 +97,17 @@ function secretPathAnyCase(p, extra) {
   return isSecretPath(p, extra) || isSecretPath(String(p).toLowerCase(), extra);
 }
 
+// The longest word the secret-name check judges; a longer one is treated as secret.
+const MAX_SECRET_WORD = 4096;
+
 /** Could this name or glob select a secret file? Case-insensitive: `.ENV` and `.Env` name the secret file on many systems. */
 function mayBeSecretName(value, extra) {
   const v = String(value);
+  // A word too long to check cheaply (a glob that size could not even be compiled) may name anything: treat it as secret.
+  if (v.length > MAX_SECRET_WORD) return true;
   const lower = v.toLowerCase();
+  // No wildcard: the glob test is the plain path test, so run it once per spelling.
+  if (!/[*?[{]/.test(v)) return isSecretPath(v, extra) || (lower !== v && isSecretPath(lower, extra));
   return isSecretPath(v, extra) || globTouchesSecrets(v, extra) || isSecretPath(lower, extra) || globTouchesSecrets(lower, extra);
 }
 
@@ -149,35 +156,78 @@ function findExecReads(args, extra) {
   return execHeads.some((h) => FILE_READERS.has(h)) && !findExecNarrowed(args, extra);
 }
 
-/** Is this command a listing of file names? */
+/**
+ * Is this command a listing of file names? find, ls, fd, tree, locate, `compgen -f`, `git ls-files` / `ls-tree` / `status`,
+ * and producers that name every file or the names they are given: `du -a`, `stat x`, `rg --files`, and a file whose lines
+ * are names (`cat list.txt | xargs cat`). `du` without -a lists directories only.
+ */
 function isListing(head, args) {
-  return LISTING_COMMANDS.has(head) || (head === 'git' && args[0] === 'ls-files');
+  if (LISTING_COMMANDS.has(head)) return true;
+  if (head === 'compgen') return args.includes('-f');
+  if (head === 'git') return ['ls-files', 'ls-tree', 'status'].includes(gitParse(args).args[0]);
+  if (head === 'du') return args.some((x) => /^-[A-Za-z]*a|^--all$/.test(x));
+  if (head === 'stat') return args.length > 0;
+  if (head === 'rg') return args.includes('--files');
+  if (head === 'cat') return args.some((x) => !x.startsWith('-'));
+  return false;
+}
+
+const FD_EXEC = /^(-x|--exec|-X|--exec-batch)$/;
+/** Does fd run a file reader on each name (`fd -x cat`, `fd --exec cat`)? */
+function fdExecReads(args) {
+  return args.some((x, i) => FD_EXEC.test(x) && FILE_READERS.has(baseName(args[i + 1] || '')));
+}
+
+/**
+ * Does a git pathspec name the whole tree or more than it selects? `.`, `*`, `:/`, `:(top)`, `:(glob)*` name it all; an
+ * exclude (`:!x`, `:^x`, `:(exclude)x`) selects everything but x, so it narrows nothing either.
+ */
+function wholeTreePathspec(p) {
+  if (/^:[!^]|^:\([^)]*exclude/.test(p)) return true;
+  const bare = p.replace(/^:(\([^)]*\))?\/?/, '');
+  return bare === '' || /^(\.\/?|\*|\*\*)$/.test(bare);
 }
 
 /** Does the listing name files that no -name test or pathspec narrows? */
 function listingUnnarrowed(head, args, extra) {
   if (head === 'find') return !findOutputNarrowed(args, extra);
   if (head === 'git') {
-    const pathspecs = args.slice(1).filter((x) => !x.startsWith('-'));
-    return !(pathspecs.length && pathspecs.every((p) => !mayBeSecretName(p, extra)));
+    const { args: g } = gitParse(args);
+    const operands = g.slice(1).filter((x) => !x.startsWith('-'));
+    // `git ls-tree <tree-ish> [paths]`: the first operand names the tree, not a path.
+    const pathspecs = g[0] === 'ls-tree' ? operands.slice(1) : operands;
+    return !(pathspecs.length && pathspecs.every((p) => !wholeTreePathspec(p) && !mayBeSecretName(p, extra)));
   }
-  return true; // ls, fd, tree, locate: every name in the directory
+  return true; // ls, fd, tree, locate, du -a, stat, rg --files, a name list: every name they produce
 }
 
-/** A pipeline stage that opens the files its input names: a loop, a shell, or xargs running a file reader. */
+/** A pipeline stage that opens the files its input names: a loop, a shell, parallel, or xargs running a file reader. */
 function opensListedFiles(stage) {
-  if (STREAM_LOOPS.has(stage.head) || SHELLS.has(stage.head)) return true;
+  if (STREAM_LOOPS.has(stage.head) || SHELLS.has(stage.head) || stage.head === 'parallel') return true;
   return stage.via.includes('xargs') && FILE_READERS.has(stage.head);
+}
+
+// Pipeline stages that never open the names they are fed: a loop made only of these prints or tests them.
+const BENIGN_STAGES = new Set(['echo', 'printf', 'test', '[', '[[', 'true', 'false', ':', 'read', 'for']);
+/** Does a stage further down the pipeline open the names (and not every stage merely prints or tests them)? */
+function pipelineOpens(seg) {
+  const stages = seg.pipeline || [];
+  return stages.some(opensListedFiles) && !stages.every((s) => BENIGN_STAGES.has(s.head) && !s.via.includes('xargs'));
 }
 
 /** A listing whose names reach, through the pipeline, a stage that opens them (`find . | sort | xargs cat`). */
 function listingFeedsReader(seg, head, args, extra) {
-  return isListing(head, args) && listingUnnarrowed(head, args, extra) && (seg.pipeline || []).some(opensListedFiles);
+  // Accepted residual: `git diff --name-only | xargs cat` is not a listing (diff names tracked files only).
+  if (!isListing(head, args) || !listingUnnarrowed(head, args, extra)) return false;
+  // A file piped as names (`cat list | xargs cat`) reaches readers through xargs, parallel and loops; a shell reading it is
+  // judged by its own pipe rule.
+  if (head === 'cat') return pipelineOpens({ pipeline: (seg.pipeline || []).filter((s) => !SHELLS.has(s.head)) });
+  return pipelineOpens(seg);
 }
 
 /** A listing spliced into a reader or loop: `cat $(find …)`, `` cat `ls -a` ``, `for f in $(find …)`. */
 function listingSplicedInto(seg, head, extra) {
-  if (!(FILE_READERS.has(head) || STREAM_LOOPS.has(head)) || !/\$\(|`|<\(/.test(seg.raw || '')) return false;
+  if (!(FILE_READERS.has(head) || STREAM_LOOPS.has(head) || head === 'parallel') || !/\$\(|`|<\(/.test(seg.raw || '')) return false;
   return parseCommand(seg.raw).some((s) => {
     const sh = baseName(s.words[0] || '');
     return s.nested && isListing(sh, s.words.slice(1)) && listingUnnarrowed(sh, s.words.slice(1), extra);
@@ -190,13 +240,15 @@ function listingSplicedInto(seg, head, extra) {
  */
 function feedsFileReader(seg, head, args, extra) {
   if (head === 'find' && findExecReads(args, extra)) return true;
+  // fd runs its -x/--exec command on every name it lists (`fd -H env -x cat`).
+  if ((head === 'fd' || head === 'fdfind') && fdExecReads(args) && listingUnnarrowed(head, args, extra)) return true;
   return listingFeedsReader(seg, head, args, extra) || listingSplicedInto(seg, head, extra);
 }
 
 /** A find only lists when no action runs on its results and its output is neither piped into a stage that opens files nor spliced. */
 function findMerelyLists(seg, args) {
   if (seg.nested || args.some((x) => FIND_ACTIONS.test(x))) return false;
-  return !(seg.pipeline || []).some(opensListedFiles);
+  return !pipelineOpens(seg);
 }
 
 /**
@@ -1000,6 +1052,26 @@ function scriptRisk(rel, ctx) {
   }
 }
 
+// Commands that print or test their arguments and never open them: an unresolvable value given to one is harmless.
+const HARMLESS_ANY_ARGS = new Set(['echo', 'printf', 'test', '[', '[[', 'true', 'false', ':', 'read', 'basename', 'dirname',
+  'cd', 'pushd', 'popd', 'shift', 'return', 'exit', 'break', 'continue', 'sleep', 'export', 'declare', 'typeset', 'local',
+  'readonly', 'unset', 'for', 'select', 'case', 'in']);
+// Commands that read, write, remove, send or run the files they are given: an unresolvable value given to one is unknown.
+const FILE_TOUCHERS = new Set([...FILE_READERS, ...MUTATORS, ...SCRIPT_RUNNERS, ...BULK_WRITERS, 'rmdir', 'unlink', 'shred', 'trash',
+  'trash-put', 'rimraf', 'dd', 'tee', 'source', '.', 'curl', 'wget', 'scp', 'sftp', 'rsync', 'nc', 'ncat', 'netcat', 'socat', 'parallel',
+  'xargs', 'open', 'xdg-open', 'vi', 'vim', 'nvim', 'nano', 'emacs', 'code', 'gunzip', 'bunzip2', 'unxz', 'zless', 'zmore', 'jq', 'yq',
+  'patch', 'iconv', 'uniq', 'comm', 'join', 'fold', 'fmt', 'column', 'expand', 'unexpand', 'rev', 'look', 'split', 'csplit']);
+
+/** Is a substitution's text a listing that a -name test or pathspec narrows (`$(find src -name '*.js')`)? */
+function narrowedListingText(text, extra) {
+  const segs = parseCommand(text);
+  return segs.length > 0 && segs.every((s) => {
+    const sh = baseName(s.words[0] || '');
+    const args = s.words.slice(1);
+    return !s.depthExceeded && isListing(sh, args) && !listingUnnarrowed(sh, args, extra) && !s.unknownArg && !(s.substArgs || []).length;
+  });
+}
+
 /**
  * Evaluate one command line.
  * ctx: { actor, config, releaseApproved, toolName, aieosPath, root, relToRoot(abs), checkCommand(id, recId),
@@ -1014,7 +1086,9 @@ export function evaluateCommand(command, ctx = {}) {
   const sub = actor.kind !== 'main';
   const ps = ctx.toolName === 'PowerShell';
   const extraSecret = guards.extra_secret_paths || [];
-  const segments = parseCommand(command, 0, { powershell: ps });
+  // A command line too long to judge in time is a command the guard cannot understand (see unknownCommand below).
+  const tooLong = String(command ?? '').length > MAX_COMMAND_LENGTH;
+  const segments = tooLong ? [] : parseCommand(command, 0, { powershell: ps });
   const results = [];
   let claim = null;
   let aieosOnly = segments.length > 0;
@@ -1078,6 +1152,18 @@ export function evaluateCommand(command, ctx = {}) {
     }
   };
   const gctx = { ...ctx, extraSecret };
+  // Fail safe: what the guard cannot fully understand denies an AI-EOS agent and asks everyone else.
+  // These are judged after every other rule: one that is already as strict (a deny, or an ask the guard could not resolve)
+  // says the same thing, so only a call nothing else stops gets this reason.
+  const unknowns = [];
+  const unknownCommand = (why) => {
+    if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') unknowns.push({ decision: 'deny', reason: `${why}; run a literal command the guard can read.`, tag: null });
+    else unknowns.push({ decision: 'ask', reason: `${why}; confirm it.`, tag: 'unresolvable' });
+  };
+  if (tooLong) {
+    unknownCommand(`The command is longer than ${MAX_COMMAND_LENGTH} characters, too long for the guard to analyze`);
+    aieosOnly = false;
+  }
 
   if (/(^|[\s;&|])([\w:.-]+)\s*\(\)\s*\{\s*\2\s*\|\s*\2\s*&\s*\}\s*;?\s*\2(?![\w])/.test(rawAll)) push('deny', 'Fork bomb pattern.');
   if (/\b(iex|invoke-expression)\b[\s\S]*\b(downloadstring|irm|iwr|invoke-restmethod|invoke-webrequest|net\.webclient)\b|\b(downloadstring|irm|iwr|invoke-restmethod|invoke-webrequest)\b[\s\S]*\|\s*(iex|invoke-expression)\b/i.test(rawAll)) {
@@ -1101,16 +1187,33 @@ export function evaluateCommand(command, ctx = {}) {
     const raw = seg.raw || words.join(' ');
     const body = [...(seg.heredocs || []), seg.herestring || ''].join('\n');
     if (!seg.piped) pipelineDownload = false;
+    // An unterminated quote or substitution (or an array literal hiding commands): the shell would not run what the guard read.
+    if (seg.unterminated) unknownCommand('The command has an unterminated quote or substitution, or a construct the guard cannot parse, so it cannot tell what runs');
     if (!words.length) {
       aieosOnly = false;
       continue;
     }
     let head = baseName(words[0]);
     let args = words.slice(1);
+    // `sh -c "$(…)"`: a script the guard cannot read is an unknown command.
+    if (seg.unknownScript) {
+      unknownCommand(`The script ${words[0]} takes its value from a substitution or variable the guard cannot resolve`);
+      continue;
+    }
     // `A="rm \`echo -rf /\`"; $A`: a variable this command set to a non-literal value names no command the guard can judge.
     if (seg.unresolvedHead) {
       if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `The command ${words[0]} takes its value from a substitution the guard cannot resolve; run a literal command.`);
       else push('ask', `The command ${words[0]} takes its value from a substitution the guard cannot resolve; confirm it.`, 'unresolvable');
+    }
+    // An input (or output) the command reads from a value the guard cannot know (`while read f; do cat < "$f"; done`).
+    if (seg.unknownInput !== undefined) unknownCommand(`${head} redirects to or from ${seg.unknownInput}, a value the guard cannot resolve (read, an array, a substitution, a loop over a listing)`);
+    // A file reader, writer or remover given a value the guard cannot know: a variable from a substitution, read, mapfile,
+    // an array or a loop over a listing (`for f in $(ls -a); do cat $f; done`), or a substitution that is not a listing
+    // narrowed by -name (`cat $(cat list.txt)`). Printing or testing such a value (echo, printf, test) is harmless.
+    // tee's arguments are write targets, judged by the write-target rules below; the engine CLI's arguments are no file names.
+    if (!HARMLESS_ANY_ARGS.has(head) && FILE_TOUCHERS.has(head) && head !== 'tee' && !looseAieosArgs(words)) {
+      if (seg.unknownArg !== undefined) unknownCommand(`${head} is given ${seg.unknownArg}, a value the guard cannot resolve (read, an array, a substitution, a loop over a listing)`);
+      else if ((seg.substArgs || []).some((text) => !narrowedListingText(text, extraSecret))) unknownCommand(`${head} is given the output of a command substitution as file names the guard cannot enumerate`);
     }
 
     // cd within the same command changes where relative targets point.
@@ -1128,7 +1231,8 @@ export function evaluateCommand(command, ctx = {}) {
     listedCount++;
     {
       const filterOk = seg.piped && PIPE_FILTERS.has(head) && !args.some((x) => /^(-o|--output(=.*)?|-i|--in-place)$/.test(x));
-      const ok = !body.trim() && harmlessRedirects(seg) && (readOnlyCommand(head, args) || filterOk) && !/\$\(|`|<\(|>\(/.test(raw);
+      // A command with shell grammar (if/while/for … done) is never a plain listing.
+      const ok = !seg.keyword && !body.trim() && harmlessRedirects(seg) && (readOnlyCommand(head, args) || filterOk) && !/\$\(|`|<\(|>\(/.test(raw);
       segListed.push(ok);
     }
 
@@ -1294,6 +1398,13 @@ export function evaluateCommand(command, ctx = {}) {
       if (changer || /\bxargs\b[^|;&]*\b(rm|rmdir|shred|unlink|mv|chmod|chown|truncate)\b|\bxargs\b[^|;&]*\bsed\s+-[a-zA-Z]*i/.test(raw)) {
         if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', 'xargs feeds files the guard cannot enumerate to a command that changes them; agents change files with the Write/Edit tools only.');
         else push('ask', 'xargs feeds files the guard cannot enumerate to a command that changes or deletes them; confirm it.', 'bulk_delete');
+      }
+      // xargs reading its names from a file or redirected input (`xargs -a list cat`, `-alist`, `-0a list`, `--arg-file list`,
+      // `xargs cat < list`): the names are not enumerable, so a reader among them may open secret files.
+      const namesFromFile = /\bxargs\b.*?(?:^|\s)(?:--arg-file(?:=|\s|$)|-[0-9A-Za-z]*a)/.test(raw) || seg.redirects.some((r) => /^\d*<$/.test(r.op));
+      if (viaXargs && FILE_READERS.has(head) && namesFromFile) {
+        if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `xargs ${head} reads the names in a file the guard cannot enumerate, which may include secret files; name the files instead.`);
+        else push('ask', `xargs ${head} reads the names in a file the guard cannot enumerate, which may include secret files; confirm it.`, 'secrets');
       }
     }
     // eval of computed text, find that writes, awk programs that run commands.
@@ -1556,9 +1667,11 @@ export function evaluateCommand(command, ctx = {}) {
       ...(seg.resolvedArgs || []).filter((x) => !isFlag(x) && !predicateValues.has(x) && !exclusionValues.has(x)),
       ...fedNames,
       ...seg.redirects.filter((r) => /^\d*<$/.test(r.op)).map((r) => r.target),
+      // Input redirected from a literal variable (`A=.env; cat < $A`), with the variable filled in.
+      ...(seg.resolvedInputs || []),
     ].map((x) => x.replace(/^@/, '')).filter((x) => !envFileValues.has(x));
     // Case-insensitive: `cat .ENV` reads the secret file wherever the filesystem folds case.
-    const touchesSecret = secretArgs.find((x) => mayBeSecretName(x, extraSecret) || (/^[^:\s]+:[^/\\]/.test(x) && !/^[A-Za-z]:/.test(x) && mayBeSecretName(x.slice(x.indexOf(':') + 1), extraSecret)));
+    const touchesSecret = [...new Set(secretArgs)].find((x) => mayBeSecretName(x, extraSecret) || (/^[^:\s]+:[^/\\]/.test(x) && !/^[A-Za-z]:/.test(x) && mayBeSecretName(x.slice(x.indexOf(':') + 1), extraSecret)));
     if (touchesSecret && !SECRET_ARG_OK.has(head) && !['docker', 'podman', 'docker-compose', 'dotenv'].includes(head)) {
       push('deny', `${head} on ${touchesSecret} would expose secret file contents. Ask the developer for variable NAMES instead.`);
     }
@@ -1775,6 +1888,13 @@ export function evaluateCommand(command, ctx = {}) {
     }
   }
 
+  // What the guard could not understand counts unless another rule already denies, or already asks as unresolvable.
+  for (const u of unknowns) {
+    const now = results.reduce((acc, r) => (SEVERITY[r.decision] > SEVERITY[acc] ? r.decision : acc), null);
+    if (SEVERITY[now] > SEVERITY[u.decision]) continue;
+    if (now === u.decision && (now === 'deny' || results.some((r) => r.decision === now && r.tag === 'unresolvable'))) continue;
+    results.push(u);
+  }
   const worst = results.reduce((acc, r) => (SEVERITY[r.decision] > SEVERITY[acc] ? r.decision : acc), null);
   const atWorst = results.filter((r) => r.decision === worst);
   const reasons = [...new Set(atWorst.map((r) => r.reason))];

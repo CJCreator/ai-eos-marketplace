@@ -460,6 +460,22 @@ const isGuardAsk = (p) => Boolean(p) && p.source === 'guard' && p.decision !== '
 const isNotificationLine = (p) => Boolean(p) && p.source !== 'guard' && typeof p.command !== 'string' && typeof p.tool !== 'string';
 
 /**
+ * The id of a guard ask: the key the Notification hook claims it under (prompts-paired.json) and the report pairs by.
+ * It is derived from the guard line itself, so both sides compute the same id from the same line.
+ */
+export const guardPairId = (g) => `${g.at}|${g.tool}|${g.command ?? ''}`;
+
+/** The claimed guard ask ids in a workspace's prompts-paired.json (none when it is missing or unreadable). */
+export function pairClaims(root) {
+  try {
+    const data = JSON.parse(fs.readFileSync(`${workspace(root).dot}/prompts-paired.json`, 'utf8'));
+    return Array.isArray(data?.paired) ? data.paired.map((p) => p.id).filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Could this Notification line be the prompt of this guard ask? Same tool, at most GUARD_PAIR_MS apart,
  * and the same actor when the Notification names one (a main-session line names none).
  */
@@ -473,14 +489,22 @@ export function pairsWithGuard(guard, note, { tool = null } = {}) {
 }
 
 /**
- * Drop the Notification lines that duplicate a guard ask: each guard ask is paired with the nearest unpaired
- * Notification line it pairs with. Returns { prompts, duplicates } (prompts in their original order).
+ * Drop the Notification lines that duplicate a guard ask. `claims` are the guard-ask ids the Notification hook already
+ * paired (prompts-paired.json). A claimed guard ask is paired: its own Notification line was never logged, so it takes
+ * no further line, and an unrelated prompt after it (3 s later, same tool) is kept. An unclaimed guard ask keeps the
+ * legacy pairing: the nearest unpaired Notification line it pairs with.
+ * Returns { prompts, duplicates, paired } (prompts in their original order; `paired` the guard ids this pass paired).
+ * Claiming `paired` and de-duplicating again drops nothing more.
  */
-export function dedupePrompts(log) {
+export function dedupePrompts(log, claims = []) {
+  const claimed = new Set(claims);
   const dropped = new Set();
+  const paired = [];
   const notes = log.map((p, i) => ({ p, i })).filter(({ p }) => isNotificationLine(p));
   for (const g of log) {
     if (!isGuardAsk(g)) continue;
+    const id = guardPairId(g);
+    if (claimed.has(id)) continue;
     const t = Date.parse(g.at);
     let best = null;
     for (const n of notes) {
@@ -488,9 +512,12 @@ export function dedupePrompts(log) {
       const d = Math.abs(Date.parse(n.p.at) - t);
       if (!best || d < best.d) best = { i: n.i, d };
     }
-    if (best) dropped.add(best.i);
+    if (best) {
+      dropped.add(best.i);
+      paired.push(id);
+    }
   }
-  return { prompts: log.filter((_, i) => !dropped.has(i)), duplicates: dropped.size };
+  return { prompts: log.filter((_, i) => !dropped.has(i)), duplicates: dropped.size, paired };
 }
 
 /**
@@ -499,8 +526,8 @@ export function dedupePrompts(log) {
  * { count, duplicates, groups: [{ key, tool, head, tag, count, last_seen, actors, samples, rule, reason, already_allowed }], suggested: [rule] }
  * A Notification line that duplicates a guard ask (dedupePrompts) is not counted: `duplicates` says how many.
  */
-export function buildPromptsReport(root, { prompts = null, events = null, allowed = null } = {}) {
-  const { prompts: log, duplicates } = dedupePrompts(prompts ?? promptLog(root));
+export function buildPromptsReport(root, { prompts = null, events = null, allowed = null, claims = null } = {}) {
+  const { prompts: log, duplicates } = dedupePrompts(prompts ?? promptLog(root), claims ?? pairClaims(root));
   let tools = events;
   if (tools === null) {
     try { tools = readEvents(root, { types: ['tool'] }); } catch { tools = []; }

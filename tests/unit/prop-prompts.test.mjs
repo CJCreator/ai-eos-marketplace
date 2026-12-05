@@ -54,12 +54,23 @@ test('P09 dedupePrompts drops only paired Notification lines, at most one per gu
   }, { runs: 400 });
 });
 
-test('P09 de-duplicating an already de-duplicated log drops nothing more', { todo: 'PROP: dedupePrompts is not idempotent: one guard ask and two Notification lines for the same tool within 10 s lose one line per pass, so a log the Notification hook already de-duplicated (it skips the line it pairs) loses an unrelated prompt in `report prompts`' }, () => {
+// Pass one pairs the guard ask with its nearest Notification line and returns the guard ids it paired (`paired`, the
+// claims the Notification hook writes to prompts-paired.json). Pass two, with those claims, drops nothing more.
+test('P09 de-duplicating an already de-duplicated log drops nothing more', () => {
   const log = toLog([
     { source: 'guard', decision: 'ask', tool: 'Bash', agent_type: null, sec: 0, command: 'rm x' },
     { source: 'notification', tool: 'Bash', agent_type: null, sec: 1 },
     { source: 'notification', tool: 'Bash', agent_type: null, sec: 2 },
   ]);
-  const once = dedupePrompts(log).prompts;
-  assert.deepEqual(dedupePrompts(once).prompts, once);
+  const first = dedupePrompts(log);
+  assert.equal(first.duplicates, 1);
+  assert.deepEqual(dedupePrompts(first.prompts, first.paired).prompts, first.prompts);
+});
+
+test('P09 with the claims of a first pass, de-duplicating again drops nothing more', () => {
+  forAll(array(line, { maxLength: 10 }), (lines) => {
+    const log = toLog(lines);
+    const first = dedupePrompts(log);
+    assert.deepEqual(dedupePrompts(first.prompts, first.paired).prompts, first.prompts);
+  }, { runs: 400 });
 });

@@ -2,9 +2,10 @@
 // the relToRoot empty-segment collapse and the prompt de-duplication of an unrelated prompt (lib/secrets.mjs,
 // lib/paths.mjs, lib/timing.mjs).
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { normalizeAbs, relToRoot } from '../../plugins/ai-eos/scripts/lib/paths.mjs';
-import { redact } from '../../plugins/ai-eos/scripts/lib/secrets.mjs';
+import { findSecrets, redact } from '../../plugins/ai-eos/scripts/lib/secrets.mjs';
 import { dedupePrompts } from '../../plugins/ai-eos/scripts/lib/timing.mjs';
 
 test('redaction: a dash-ended token followed by punctuation is redacted (the boundary is not a word character)', () => {
@@ -55,3 +56,53 @@ test('dedupePrompts: a Notification line more than 10 seconds from the guard ask
   ];
   assert.deepEqual(dedupePrompts(log).prompts, log);
 });
+
+test('dedupePrompts with claims: a claimed guard ask takes no line, so an unrelated prompt 3 s later is kept', () => {
+  const at = (sec) => new Date(Date.parse('2026-12-01T10:00:00.000Z') + sec * 1000).toISOString();
+  const guard = { at: at(0), source: 'guard', decision: 'ask', tool: 'Bash', command: 'rm x' };
+  const unrelated = { at: at(3), source: 'notification', message: 'Claude needs your permission to use Bash' };
+  const log = [guard, unrelated];
+  // Without claims the legacy pairing drops the unrelated line (the bug); the hook's claim keeps it.
+  assert.equal(dedupePrompts(log).duplicates, 1);
+  const claimed = dedupePrompts(log, [`${guard.at}|Bash|rm x`]);
+  assert.equal(claimed.duplicates, 0);
+  assert.deepEqual(claimed.prompts, log);
+  assert.deepEqual(claimed.paired, []);
+});
+
+test('redaction: a slack token whose body ends in "-" and is followed by "_" is redacted (base behaviour kept)', () => {
+  assert.ok(!redact('xoxb-111111111-_x').includes('111111111'));
+});
+
+test('redaction: a prefixed variable-length token takes the whole run, even when followed by "_" and letters', () => {
+  const token = `ghp_${'a'.repeat(36)}`;
+  assert.equal(redact(`${token}_x done`), '[REDACTED:github-token] done');
+});
+
+// Timing: every input is 1 MB. Each adversarial kind used to be quadratic (a rule restarted its scan at every dash or
+// dot boundary inside one long run); each call must finish in under a second.
+const MB = 1_000_000;
+const ADVERSARIAL = {
+  'sk-': 'sk-'.repeat(MB / 3),
+  'SG.': 'SG.'.repeat(MB / 3),
+  'sk-ant-a-': `sk-ant-${'a-'.repeat(MB / 2)}`,
+  'a-': 'a-'.repeat(MB / 2),
+  'password-': 'x-'.repeat(MB / 2),
+  'password': 'password'.repeat(MB / 8),
+  'eyJ-': 'eyJ-'.repeat(MB / 4),
+  'AccountKey=': 'AccountKey='.repeat(MB / 11),
+  'url credential': 'a://a:'.repeat(MB / 6),
+  'PEM header': '-----BEGIN PRIVATE KEY-----\n'.repeat(MB / 30),
+  'name=<': 'password=<'.repeat(MB / 11),
+  'normal text': 'the quick brown fox jumps over the lazy dog 0123456789 '.repeat(MB / 56),
+};
+for (const [name, text] of Object.entries(ADVERSARIAL)) {
+  test(`timing: findSecrets and redact of 1 MB of ${name} each take under 1 s`, () => {
+    for (const [fn, label] of [[(t) => findSecrets(t), 'findSecrets'], [(t) => redact(t), 'redact']]) {
+      const started = performance.now();
+      fn(text);
+      const ms = performance.now() - started;
+      assert.ok(ms < 1000, `${label} took ${ms.toFixed(0)} ms`);
+    }
+  });
+}

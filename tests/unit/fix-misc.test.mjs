@@ -36,7 +36,8 @@ test('redaction: a placeholder value stays, even when it contains the word redac
 
 test('relToRoot: an empty segment left by a backslash next to a slash is collapsed', () => {
   assert.equal(relToRoot('/proj/\\/src', '/proj'), 'src');
-  assert.equal(normalizeAbs('/proj/\\/src'), '/proj/src');
+  // On Windows normalizeAbs also adds the drive letter, so compare with the clean path normalised the same way.
+  assert.equal(normalizeAbs('/proj/\\/src'), normalizeAbs('/proj/src'));
 });
 
 test('dedupePrompts: a Notification line for a different tool is never dropped', () => {

@@ -252,7 +252,7 @@ export function snapshotTree(dir) {
       if (e.name === '.git') continue;
       const full = path.join(d, e.name);
       if (e.isDirectory()) walk(full);
-      else if (e.isFile()) files[path.relative(dir, full)] = fs.readFileSync(full);
+      else if (e.isFile()) files[path.relative(dir, full).split(path.sep).join('/')] = fs.readFileSync(full); // '/' on every platform
     }
   };
   walk(dir);

@@ -91,9 +91,17 @@ test('B04 withLock releases only its own lock (300 runs)', () => {
     const other = `${process.ppid} ${otherHost ? `not-${HOST}` : HOST} ${token.padEnd(16, '0')} ${new Date().toISOString()}`;
     const fn = () => {
       if (meanwhile === 'replaced' || meanwhile === 'replacedThenThrow') {
-        // Somebody judged this lock stale, removed it and took the name.
+        // Somebody judged this lock stale, removed it and took the name. Windows can refuse to create a name whose
+        // delete is still pending (EPERM); the other holder then overwrites it, which leaves the same bytes behind.
         fs.rmSync(file);
-        fs.writeFileSync(file, other);
+        try {
+          fs.writeFileSync(file, other, { flag: 'wx' });
+        } catch (err) {
+          if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EEXIST'].includes(err.code)) throw err;
+          for (let k = 0; ; k++) {
+            try { fs.writeFileSync(file, other); break; } catch (again) { if (k >= 50) throw again; }
+          }
+        }
       }
       if (meanwhile === 'removed') fs.rmSync(file);
       if (meanwhile === 'truncated') fs.writeFileSync(file, '');

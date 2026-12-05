@@ -4,9 +4,10 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
-## [Unreleased]
+## [2.2.0] - 2026-12-05
 
-Fixes for the defects the invariant checks found (`docs/invariants.md`). One migration note: in a workspace **without
+A fail-safe Bash guard, fail-closed guard hooks, fixes for the defects the invariant and property checks found
+(`docs/invariants.md`), and changes from two live unattended runs. One migration note: in a workspace **without
 git**, evidence recorded by an older version is stale once (see the fingerprint entry); re-run the checks.
 
 ### Fixed
@@ -49,6 +50,50 @@ git**, evidence recorded by an older version is stale once (see the fingerprint 
   workflow's next move into a runnable state (approval, `state set`, any path back to work) sets them `READY`,
   unless the task moved since the answer, another open item still holds it, or an answer refused the work (a `deny`
   keeps it blocked, as before) (INV-20).
+- **Mandatory categories with no check are named before an unattended run.** `autopilot status` and `propose`
+  report `uncovered_mandatory` (a mandatory category with no registered check and no developer waiver) with the
+  exact `/ai-eos:decide … waive` line, `setup` names them next to the approval line and `go` names them before
+  anything runs. A run no longer finds out at the gate after all the work. Autopilot still never waives.
+- **The plan step writes `plan.md` with Edit/Write, not a script.** A temporary script was parked by the guard and
+  stalled a live run; `plan` now carries the same no-scripts rule as `go` and `setup`.
+- **The Write tool asks the main session for secret files**, as the shell already did. Agents are still denied.
+
+### Security
+
+- **The Bash guard is fail-safe.** Anything it cannot fully understand is unknown: it asks the main session
+  and denies agents. Every `$(…)`, backtick and `<(…)` body is judged as a command wherever it stands (arguments,
+  arrays, declarations, redirect targets, unquoted heredocs, `[[ ]]`, arithmetic). Only literal assignments and
+  `${X:-literal}` are followed; arrays, `read`, `mapfile`, `+=`, substitutions and non-literal loops make a
+  variable unknown. In git, npm, pnpm, yarn, npx, kubectl, terraform, docker, podman, helm, gh, curl and wget an
+  unresolved word asks (`git $(echo push) --force`), and a literal variable is judged as its value
+  (`x=clean; git $x -fdx` decides like `git clean -fdx`). Keywords (`then`, `do`, `coproc`, `time`) no longer hide
+  the command after them; `>& file`, `<>`, `exec` redirections, brace commands (`{rm,-rf,src}`, `cat {.env,}`),
+  `trap`, command-carrying variables (`GIT_SSH_COMMAND`, `PS4`, `BASH_ENV`…), `${A@P}`, subscript evaluation and
+  `hash -p` are judged or unknown. A command with a NUL byte is unknown. Hostile 100 KB inputs that took seconds
+  (or hung the hook, as `a[99999999]=x` did) now take well under a second.
+  Commands you may notice: a listing piped into a loop that runs a file tool (`find … | while read f; do node
+  --check "$f"; done`), `docker build -t x:$(git rev-parse --short HEAD) .`, `npm $X` and `git -C $D status` now
+  ask the main session and are denied for agents. The gaps still open are listed in `docs/invariants.md`
+  ("Guard: known limits").
+- **All three guard hooks fail closed.** Malformed input, a wrong type or an internal error in `guard-bash`,
+  `guard-write` or `guard-read` now ends with a decision (deny, or ask the main session and deny agents); before,
+  `guard-write` and `guard-read` exited with an error and no decision.
+- **Redaction runs in linear time and misses nothing it caught before.** Hostile 1 MB inputs (long `sk-`, `eyJ`,
+  `password=` or `<` runs) took seconds at 100 KB; they now take under 0.11 s. Prefixed tokens (`ghp_`, `xoxb-`,
+  `sk-ant-` and the like) are redacted whole, including bodies ending in `-` or `_`, and an inserted
+  `[REDACTED:…]` marker is never treated as a placeholder.
+- **A report without an agent id no longer takes over a task another agent holds.** The report is kept in history
+  only, and `subagent-stop` says so.
+- **Session ownership is no longer cut to the last 20 ids.** The display list stays at 20; up to 5000 ids are kept.
+- **Prompt timing no longer drops unrelated prompts.** Duplicate prompts are removed using the notification hook's
+  pairing claims, so an unmarked prompt is never dropped.
+- **`normalizeAbs` collapses doubled slashes** left by a backslash-to-slash step.
+
+### Tests
+
+- Property tests for every past fix (`tests/helpers/prop.mjs`, seeded and shrinking, `PROP_SEED` to replay), and
+  invariant tests with a small state-space explorer (`tests/helpers/explore.mjs`). Statuses are in
+  `docs/invariants.md`.
 
 ## [2.1.1] - 2026-11-30
 

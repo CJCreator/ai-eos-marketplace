@@ -80,7 +80,16 @@ function engineCall(req) {
   Atomics.store(engine.flag, 0, 0);
   engine.port.postMessage(req);
   Atomics.wait(engine.flag, 0, 0);
-  return receiveMessageOnPort(engine.port).message;
+  // The worker posts the reply before it raises the flag, but a message between threads can become readable a
+  // moment after the flag: wait for it rather than return nothing (and hand this reply to the next call).
+  let reply = receiveMessageOnPort(engine.port);
+  const deadline = Date.now() + 10000;
+  while (!reply) {
+    if (Date.now() > deadline) throw new Error('engine worker raised its flag but sent no reply within 10 s');
+    Atomics.wait(engine.flag, 0, 0, 1);
+    reply = receiveMessageOnPort(engine.port);
+  }
+  return reply.message;
 }
 
 function withJson(r, parse) {

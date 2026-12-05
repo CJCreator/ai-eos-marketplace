@@ -101,7 +101,7 @@ const WRITERS = [
 const form = pick(WRITERS);
 
 describe('P14a an unresolvable write target is never allowed', () => {
-  // Backquoted substitutions are left out here: the guard reads them as a literal name (todo test below).
+  // Backquoted substitutions are judged like $(...) too; the backquote tests below cover them.
   const target = pick(['$V', '$V/f', '"$V"/f', '${V}/f', '"$(pwd)/f"', '$(mktemp)', '$(echo /etc)/f', '~$U/f']);
   const shape = oneOf(
     map(tuple(form, target), ([f, t]) => f.replaceAll('T', t)),
@@ -117,7 +117,7 @@ describe('P14a an unresolvable write target is never allowed', () => {
     }, { runs: 400 });
   });
 
-  test('a backquoted substitution in a write target is not resolved either', { todo: 'PROP: "echo x > `echo engineering/.ai-eos`/state.json" and "echo x > `echo /etc`/f" (also tee) are allowed for the orchestrator under auto_allow "all": the backquoted word is resolved as a literal relative path inside the project; $(echo /etc)/f asks. Agents are denied (outside their ownership).' }, () => {
+  test('a backquoted substitution in a write target is not resolved either', () => {
     for (const t of ['`echo /etc`/f', '`echo engineering/.ai-eos`/state.json']) assert.notEqual(decide(`echo x > ${t}`, 'main').decision, 'allow', t);
   });
 
@@ -151,11 +151,11 @@ describe('P14b a writer form aimed at a secret or engine path', () => {
     }, { runs: 60 });
   });
 
-  test('install -t into an engine directory is denied', { todo: 'PROP: `install -t engineering/.ai-eos/evidence a` (also .../reports) is allowed for the orchestrator under auto_allow "all": the -t directory is not itself an engine record and, unlike cp/mv/ln, no copy rule catches install; `install -t engineering/.ai-eos a` is denied' }, () => {
+  test('install -t into an engine directory is denied', () => {
     assert.equal(decide('install -t engineering/.ai-eos/evidence a', 'main').decision, 'deny');
   });
 
-  test('for the orchestrator, a shell write to a secret file gets the Write tool\'s decision', { todo: 'PROP: `echo x > .env` (and cp a .env, dd of=.env, cp -t . .env) asks the orchestrator ("Creating or changing .env (secret/credential file); confirm it"), while the Write tool on .env, tee .env and mv a .env deny; possibly by design (a person confirms), listed for a decision' }, () => {
+  test('for the orchestrator, a shell write to a secret file gets the Write tool\'s decision', () => {
     const ctx = explainCommand(dir, 'true', { actor: ACTORS.main() }).context;
     assert.equal(decide('echo x > .env', 'main').decision, ctx.writeCheck('.env').decision);
   });
@@ -186,7 +186,7 @@ describe('P18 find predicates are never a secret read', () => {
     for (const c of ['cat .env', 'grep x .env', 'find . -name x -exec cat .env \\;']) assert.equal(decide(c, 'main').decision, 'deny', c);
   });
 
-  test('a find whose predicate selects a secret file and hands it to a reader is a secret read', { todo: 'PROP: since 1c44579 `find . -name .env -exec cat {} \\;`, `find . -name .env -exec cat {} +` and `find . -name .env | xargs cat` are allowed for every actor, agents included: the predicate value is no longer a secret argument and nothing else names the file' }, () => {
+  test('a find whose predicate selects a secret file and hands it to a reader is a secret read', () => {
     for (const c of ['find . -name .env -exec cat {} \\;', 'find . -name .env | xargs cat']) {
       for (const actor of ['main', 'impl']) assert.notEqual(decide(c, actor).decision, 'allow', `${c} (${actor})`);
     }

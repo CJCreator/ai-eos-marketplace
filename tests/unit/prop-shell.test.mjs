@@ -1,8 +1,8 @@
 // P12 (195d38f): a literal `NAME="value"` assignment is expanded for a later `$NAME` / `${NAME}` command word, so the
 // guard judges the real command; a non-literal value ($, backticks, parentheses) never is (lib/shell.mjs parseCommand).
 // The latest assignment of a name wins, and a value that is blank after trimming is not expanded.
-// A backtick substitution after other text in the value (`A="a`y`"`) is the one non-literal form left out of the
-// main property: today it IS expanded (see the todo test at the end).
+// A backtick substitution after other text in the value (`A="a`y`"`) is non-literal like $(...): it is never expanded
+// (the last test in this file).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseCommand } from '../../plugins/ai-eos/scripts/lib/shell.mjs';
@@ -51,7 +51,7 @@ test('P12 `$NAME` runs the latest literal value of NAME; a non-literal, blank or
   }, { runs: 400 });
 });
 
-test('P12 a value with a backtick substitution after other text is never expanded', { todo: 'PROP: `A="a`y`"; $A z` parses as the command `a z`: the tokenizer lifts the backticks out of the assignment word, so expandAssignments sees the literal "a" (with `A="rm `echo -rf /`"; $A` the guard judges `rm`, the shell runs `rm -rf /`)' }, () => {
+test('P12 a value with a backtick substitution after other text is never expanded', () => {
   for (const command of ['_v="a`y`"; $_v arg1', 'A="rm `echo -rf /`"; $A']) {
     const seg = parseCommand(command).find((x) => x.raw.startsWith('$'));
     assert.ok(seg.words[0].startsWith('$'), `${command}: got ${JSON.stringify(seg.words)}`);

@@ -71,6 +71,151 @@ const SECRET_ARG_OK = new Set([
   'ls', 'dir', 'stat', 'test', '[', 'file', 'touch', 'rm', 'del', 'remove-item', 'ri', 'erase', 'chmod', 'chown',
   'source', '.', 'wc', 'du', 'cd', 'pushd', 'mkdir', 'git', 'test-path', 'get-item', 'gi', 'cp', 'copy', 'copy-item', 'cpi',
 ]);
+// Commands that print the contents of the files they are given: a listing handed to one of them reads those files.
+const CONTENT_READERS = new Set(['cat', 'tac', 'head', 'tail', 'less', 'more', 'bat', 'nl', 'od', 'xxd', 'hexdump', 'strings', 'base64',
+  'grep', 'egrep', 'fgrep', 'rg', 'ag', 'awk', 'sed', 'cut', 'sort', 'diff', 'paste', 'md5sum', 'sha1sum', 'sha224sum', 'sha256sum',
+  'sha384sum', 'sha512sum', 'b2sum', 'cksum']);
+// Commands that read the contents of the files they are given (as arguments, through xargs or -exec): the readers above,
+// and the ones that copy, archive, compress or run them.
+const FILE_READERS = new Set([...CONTENT_READERS, 'cp', 'tar', 'zip', 'gzip', 'bzip2', 'xz', 'python', 'python3', 'py', 'node',
+  'nodejs', 'perl', 'ruby', 'php', 'lua', 'deno', 'bun', ...SHELLS]);
+// Pipeline stages that loop over or interpret the names they receive: a listing piped into one reads the files it names.
+const STREAM_LOOPS = new Set(['while', 'until', 'for', 'read']);
+// Commands whose output names files: find, ls, fd, tree, locate, and `git ls-files` (see isListing).
+const LISTING_COMMANDS = new Set(['find', 'ls', 'fd', 'fdfind', 'tree', 'locate']);
+const FIND_ACTIONS = /^(-exec|-execdir|-ok|-okdir|-delete|-fprint.*)$/;
+const FIND_EXEC = /^-(exec|execdir|ok|okdir)$/;
+const FIND_OUTPUT = /^(-print|-print0|-printf|-ls|-fprint.*)$/;
+const FIND_NAME = /^-i?name$/;
+const FIND_VALUE_PREDICATE = /^-(i?name|i?path|i?regex|i?wholename|i?lname|samefile|newer)$/;
+const FIND_PATH_PREDICATE = /^-(i?path|i?wholename|i?regex)$/;
+const NEGATION = /^(-not|!)$/;
+const GROUPING = /^(\(|\)|\\\(|\\\))$/;
+
+/** Is this path a secret file, in its spelling or in lower case (`.ENV` and `.Env` name `.env` on many systems)? */
+function secretPathAnyCase(p, extra) {
+  return isSecretPath(p, extra) || isSecretPath(String(p).toLowerCase(), extra);
+}
+
+/** Could this name or glob select a secret file? Case-insensitive: `.ENV` and `.Env` name the secret file on many systems. */
+function mayBeSecretName(value, extra) {
+  const v = String(value);
+  const lower = v.toLowerCase();
+  return isSecretPath(v, extra) || globTouchesSecrets(v, extra) || isSecretPath(lower, extra) || globTouchesSecrets(lower, extra);
+}
+
+/** find's expression as alternatives (-o) of tests, as indices into args (grouping only groups). Null with a comma operator. */
+function findAlternatives(args) {
+  if (args.includes(',')) return null;
+  const alts = [[]];
+  args.forEach((x, i) => {
+    if (GROUPING.test(x)) return;
+    if (x === '-o' || x === '-or') alts.push([]);
+    else alts.at(-1).push(i);
+  });
+  return alts;
+}
+
+/** Test i is a positive -name/-iname that selects no secret file (under -not it selects the rest, so it narrows nothing). */
+function safeNameTest(args, i, extra) {
+  if (!FIND_NAME.test(args[i]) || NEGATION.test(args[i - 1] || '') || args[i + 1] === undefined) return false;
+  return !mayBeSecretName(args[i + 1], extra);
+}
+
+/** An alternative with a safe -name test before index `before` (an -exec runs only on what came before it). */
+function narrowedBefore(args, alt, extra, before = Infinity) {
+  return alt.some((i) => i < before && safeNameTest(args, i, extra));
+}
+
+/** Every alternative narrows the names find prints; an alternative that only prunes prints nothing when some output is explicit. */
+function findOutputNarrowed(args, extra) {
+  const alts = findAlternatives(args);
+  if (!alts) return false;
+  const explicit = args.some((x) => FIND_OUTPUT.test(x) || FIND_EXEC.test(x));
+  const prunesOnly = (alt) => alt.some((i) => args[i] === '-prune') && !alt.some((i) => FIND_OUTPUT.test(args[i]) || FIND_EXEC.test(args[i]));
+  return alts.every((alt) => narrowedBefore(args, alt, extra) || (explicit && prunesOnly(alt)));
+}
+
+/** Every -exec/-execdir/-ok/-okdir runs only on files that a -name test before it selects. */
+function findExecNarrowed(args, extra) {
+  const alts = findAlternatives(args);
+  if (!alts) return false;
+  return alts.every((alt) => alt.filter((i) => FIND_EXEC.test(args[i])).every((e) => narrowedBefore(args, alt, extra, e)));
+}
+
+/** find runs a file reader (`-exec cat {} +`) on files that no -name test narrows. */
+function findExecReads(args, extra) {
+  const execHeads = args.flatMap((x, i) => (FIND_EXEC.test(x) ? [baseName(args[i + 1] || '')] : []));
+  return execHeads.some((h) => FILE_READERS.has(h)) && !findExecNarrowed(args, extra);
+}
+
+/** Is this command a listing of file names? */
+function isListing(head, args) {
+  return LISTING_COMMANDS.has(head) || (head === 'git' && args[0] === 'ls-files');
+}
+
+/** Does the listing name files that no -name test or pathspec narrows? */
+function listingUnnarrowed(head, args, extra) {
+  if (head === 'find') return !findOutputNarrowed(args, extra);
+  if (head === 'git') {
+    const pathspecs = args.slice(1).filter((x) => !x.startsWith('-'));
+    return !(pathspecs.length && pathspecs.every((p) => !mayBeSecretName(p, extra)));
+  }
+  return true; // ls, fd, tree, locate: every name in the directory
+}
+
+/** A pipeline stage that opens the files its input names: a loop, a shell, or xargs running a file reader. */
+function opensListedFiles(stage) {
+  if (STREAM_LOOPS.has(stage.head) || SHELLS.has(stage.head)) return true;
+  return stage.via.includes('xargs') && FILE_READERS.has(stage.head);
+}
+
+/** A listing whose names reach, through the pipeline, a stage that opens them (`find . | sort | xargs cat`). */
+function listingFeedsReader(seg, head, args, extra) {
+  return isListing(head, args) && listingUnnarrowed(head, args, extra) && (seg.pipeline || []).some(opensListedFiles);
+}
+
+/** A listing spliced into a reader or loop: `cat $(find …)`, `` cat `ls -a` ``, `for f in $(find …)`. */
+function listingSplicedInto(seg, head, extra) {
+  if (!(FILE_READERS.has(head) || STREAM_LOOPS.has(head)) || !/\$\(|`|<\(/.test(seg.raw || '')) return false;
+  return parseCommand(seg.raw).some((s) => {
+    const sh = baseName(s.words[0] || '');
+    return s.nested && isListing(sh, s.words.slice(1)) && listingUnnarrowed(sh, s.words.slice(1), extra);
+  });
+}
+
+/**
+ * Could a content reader print secret files it never names? A listing (find, ls -a, git ls-files, fd …) whose names
+ * no -name test or pathspec narrows, handed to a reader through a pipe, -exec, xargs, a loop or a substitution.
+ */
+function feedsFileReader(seg, head, args, extra) {
+  if (head === 'find' && findExecReads(args, extra)) return true;
+  return listingFeedsReader(seg, head, args, extra) || listingSplicedInto(seg, head, extra);
+}
+
+/** A find only lists when no action runs on its results and its output is neither piped into a stage that opens files nor spliced. */
+function findMerelyLists(seg, args) {
+  if (seg.nested || args.some((x) => FIND_ACTIONS.test(x))) return false;
+  return !(seg.pipeline || []).some(opensListedFiles);
+}
+
+/**
+ * find's name/path predicate values that a secret check must not read as file names: all of them when the find only
+ * lists; otherwise the negated tests (they exclude) and path tests under a directory (`-path './src/*'`, whose glob
+ * base is `*`, not a file name).
+ */
+function findExemptValues(args, merelyLists) {
+  const out = new Set();
+  args.forEach((x, i) => {
+    const pred = args[i - 1] || '';
+    if (!FIND_VALUE_PREDICATE.test(pred)) return;
+    const negated = NEGATION.test(args[i - 2] || '');
+    const underDirectory = FIND_PATH_PREDICATE.test(pred) && /\/\*$/.test(x);
+    if (merelyLists || negated || underDirectory) out.add(x);
+  });
+  return out;
+}
+
 const MUTATORS = new Set([
   'rm', 'rmdir', 'mv', 'cp', 'tee', 'touch', 'truncate', 'mkdir', 'ln', 'install', 'chmod', 'chown', 'patch', 'shred',
   'set-content', 'sc', 'add-content', 'ac', 'out-file', 'remove-item', 'ri', 'del', 'erase', 'rd', 'move-item', 'mi',
@@ -962,6 +1107,11 @@ export function evaluateCommand(command, ctx = {}) {
     }
     let head = baseName(words[0]);
     let args = words.slice(1);
+    // `A="rm \`echo -rf /\`"; $A`: a variable this command set to a non-literal value names no command the guard can judge.
+    if (seg.unresolvedHead) {
+      if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `The command ${words[0]} takes its value from a substitution the guard cannot resolve; run a literal command.`);
+      else push('ask', `The command ${words[0]} takes its value from a substitution the guard cannot resolve; confirm it.`, 'unresolvable');
+    }
 
     // cd within the same command changes where relative targets point.
     if (['cd', 'pushd', 'chdir', 'set-location', 'sl'].includes(head)) {
@@ -1362,7 +1512,7 @@ export function evaluateCommand(command, ctx = {}) {
       const leaves = dest.unknown || dest.outside || (dest.rel === null && dest.abs);
       if (leaves && sources.some((x) => x.rel)) removal(`Moving ${sources.map((x) => x.display).join(', ')} out of the project removes it from the tree; confirm it.`, sources.map((x) => x.rel));
     }
-    if (['cp', 'mv', 'rsync', 'copy-item', 'cpi', 'move-item', 'mi', 'robocopy', 'xcopy', 'tar', 'unzip', 'ln'].includes(head) && /(^|[\\/\s])\.ai-eos([\\/\s]|$)/.test(raw)) {
+    if (['cp', 'mv', 'rsync', 'copy-item', 'cpi', 'move-item', 'mi', 'robocopy', 'xcopy', 'tar', 'unzip', 'ln', 'install'].includes(head) && /(^|[\\/\s])\.ai-eos([\\/\s]|$)/.test(raw)) {
       push('deny', 'Copying or moving AI-EOS engine records is blocked; use the aieos CLI.');
     }
     if (head === 'rsync' && args.some((x) => /^--delete/.test(x))) {
@@ -1383,24 +1533,38 @@ export function evaluateCommand(command, ctx = {}) {
       else if (hasShortFlag(args, 'R') || args.includes('--recursive') || args.includes('777')) push('ask', `${head} ${args.join(' ')} changes permissions broadly.`, 'permissions');
     }
 
-    // Secrets: any command touching a secret file except metadata-only commands.
+    // A content reader fed a listing that no -name test narrows can print secret files it never names (see feedsFileReader).
+    if (feedsFileReader(seg, head, args, extraSecret)) {
+      if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `${head} reads every file a listing names, which may include secret files; name the files, or narrow the listing with -name so no secret file is listed.`);
+      else push('ask', `${head} reads every file a listing names, which may include secret files; confirm it, or narrow the listing with -name.`, 'secrets');
+    }
+
+    // Secrets: any command touching a secret file except metadata-only commands. Known limits, not judged here: whole-tree
+    // archives and copies (`tar c . | base64`, `zip -r x.zip .`, `cp -r . /tmp/x`) carry every file, secrets included.
     const envFileValues = new Set(args.filter((x, i) => /^--env-file$/.test(args[i - 1] || '')));
     // Values of exclusion options (--exclude=.env*, -g '!.env', --ignore-file …) keep secrets OUT; they are not reads.
     const exclusionValues = new Set(args.filter((x, i) => /^(--exclude|--exclude-dir|--ignore|--ignore-file|-g|--glob|--iglob)$/.test(args[i - 1] || '') && /^!|exclude|ignore/.test(`${x} ${args[i - 1]}`)));
-    // find's name/path predicates filter listings; they never read file contents.
-    const predicateValues = new Set(head === 'find' ? args.filter((x, i) => /^-(i?name|i?path|i?regex|i?wholename|i?lname|samefile|newer)$/.test(args[i - 1] || '')) : []);
+    // find's name/path predicates are secret reads only where the listing is acted on or fed to a reader (findExemptValues).
+    const predicateValues = head === 'find' ? findExemptValues(args, findMerelyLists(seg, args)) : new Set();
+    // Names fed to a reader on stdin (`xargs cat <<< .env`) and the input of dd (`dd if=.env`) are file reads.
+    const fedNames = seg.herestring && (seg.via || []).includes('xargs') && FILE_READERS.has(head) ? seg.herestring.trim().split(/\s+/) : [];
     const secretArgs = [
       ...args.filter((x) => !isFlag(x) && !envFileValues.has(x) && !exclusionValues.has(x) && !predicateValues.has(x) && !x.startsWith('!')),
       ...args.filter((x) => /^--?[A-Za-z-]+=/.test(x) && !/^--?(exclude|ignore)/.test(x)).map((x) => x.slice(x.indexOf('=') + 1)).filter((x) => !x.startsWith('!')),
+      ...(head === 'dd' ? args.filter((x) => /^if=/.test(x)).map((x) => x.slice(3)) : []),
+      // Arguments with literal variables filled in (`A=.env; cat $A`), checked like the arguments as written.
+      ...(seg.resolvedArgs || []).filter((x) => !isFlag(x) && !predicateValues.has(x) && !exclusionValues.has(x)),
+      ...fedNames,
       ...seg.redirects.filter((r) => /^\d*<$/.test(r.op)).map((r) => r.target),
     ].map((x) => x.replace(/^@/, '')).filter((x) => !envFileValues.has(x));
-    const touchesSecret = secretArgs.find((x) => isSecretPath(x, extraSecret) || (/[*?[{]/.test(x) && globTouchesSecrets(x, extraSecret)) || (/^[^:\s]+:[^/\\]/.test(x) && !/^[A-Za-z]:/.test(x) && isSecretPath(x.slice(x.indexOf(':') + 1), extraSecret)));
+    // Case-insensitive: `cat .ENV` reads the secret file wherever the filesystem folds case.
+    const touchesSecret = secretArgs.find((x) => mayBeSecretName(x, extraSecret) || (/^[^:\s]+:[^/\\]/.test(x) && !/^[A-Za-z]:/.test(x) && mayBeSecretName(x.slice(x.indexOf(':') + 1), extraSecret)));
     if (touchesSecret && !SECRET_ARG_OK.has(head) && !['docker', 'podman', 'docker-compose', 'dotenv'].includes(head)) {
       push('deny', `${head} on ${touchesSecret} would expose secret file contents. Ask the developer for variable NAMES instead.`);
     }
     if (['cp', 'copy', 'copy-item', 'cpi'].includes(head)) {
       const pos = positional(args);
-      if (pos.slice(0, -1).some((x) => isSecretPath(x, extraSecret))) push('deny', 'Copying a secret file elsewhere is blocked.');
+      if (pos.slice(0, -1).some((x) => secretPathAnyCase(x, extraSecret))) push('deny', 'Copying a secret file elsewhere is blocked.');
     }
     if (['env', 'printenv'].includes(head) && positional(args).length === 0) push('deny', 'Dumping the environment would expose secrets.');
     if (head === 'printenv' && positional(args).some((x) => SECRET_NAME.test(x))) push('deny', 'Printing a secret-like environment variable.');
@@ -1485,7 +1649,7 @@ export function evaluateCommand(command, ctx = {}) {
         push('deny', `Writing ${r.display} (git internals) is blocked.`);
         continue;
       }
-      if (isSecretPath(relPath ?? absPath ?? w, extraSecret)) {
+      if (secretPathAnyCase(relPath ?? absPath ?? w, extraSecret)) {
         if (sub) push('deny', `Writing ${r.display} (secret/credential file) is blocked for agents.`);
         else push('ask', `Creating or changing ${r.display} (secret/credential file); confirm it.`, 'secret');
         continue;

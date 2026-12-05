@@ -26,8 +26,10 @@ function decide(rel, actor, extra = {}) {
 
 test('secret and engine paths are denied for everyone', () => {
   for (const actor of [main, fe, analyst, other]) {
-    assert.equal(decide('.env', actor), 'deny');
-    assert.equal(decide('config/prod.pem', actor), 'deny');
+    // 2.2.0: user decision — Write asks main for secret files, like the shell; agents are denied.
+    const secret = actor === main ? 'ask' : 'deny';
+    assert.equal(decide('.env', actor), secret);
+    assert.equal(decide('config/prod.pem', actor), secret);
     assert.equal(decide('engineering/.ai-eos/approvals.json', actor), 'deny');
     assert.equal(decide('engineering/.ai-eos/evidence/EV-0001.json', actor), 'deny');
     assert.equal(decide('engineering/checks.md', actor), 'deny');
@@ -63,7 +65,9 @@ test('auto_allow: in-plan writes are allowed, off-plan and P2 outside the plan a
   assert.equal(decide('engineering/notes/x.md', main, auto), 'allow');
   assert.equal(decide('lib/other.js', main, { ...auto, workflowState: 'DRAFT' }), 'allow', 'no plan running: nothing to stray from');
   assert.equal(decide('package.json', main, { ...auto, workflowState: 'DRAFT' }), 'ask', 'P2 with no plan asks');
-  assert.equal(decide('.env', main, auto), 'deny');
+  // 2.2.0: user decision — Write asks main for secret files, like the shell; agents are denied (line 29).
+  assert.equal(decide('.env', main, auto), 'ask');
+  assert.equal(decide('.env', fe, auto), 'deny', 'agents never write secret files');
   assert.equal(decide('lib/other.js', main, { ...auto, hasWorkspace: false }), null, 'no workspace: normal permissions');
   assert.equal(decide(null, main, auto), null, 'outside the project: normal permissions');
   assert.equal(decide('.claude/settings.json', main, { ...auto, planFiles: ['.claude/**'] }), 'ask', 'Claude config is never pre-approved by a plan');
@@ -94,7 +98,8 @@ test('non-AI-EOS subagents cannot edit files owned by running tasks', () => {
 test('no workspace: only universal protections apply', () => {
   const d = (rel) => writeDecision({ rel, abs: `${ROOT}/${rel}`, actor: main, hasWorkspace: false, config: structuredClone(DEFAULTS) }).decision;
   assert.equal(d('package.json'), null);
-  assert.equal(d('.env'), 'deny');
+  // 2.2.0: user decision — Write asks main for secret files, like the shell; agents are denied.
+  assert.equal(d('.env'), 'ask');
 });
 
 test('exempt_paths and extra lists from config', () => {

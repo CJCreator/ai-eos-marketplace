@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { run as lockCmd } from '../../plugins/ai-eos/scripts/cmd/lock.mjs';
-import { RUNNABLE_STATES, answerItem, consumeGrant, loadInbox, openItem } from '../../plugins/ai-eos/scripts/lib/inbox.mjs';
+import { REFUSALS, RUNNABLE_STATES, answerItem, consumeGrant, loadInbox, openItem } from '../../plugins/ai-eos/scripts/lib/inbox.mjs';
 import { validateWith } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
 import { loadState, setTaskState, setWorkflowState } from '../../plugins/ai-eos/scripts/lib/state.mjs';
 import { cleanup } from '../helpers/env.mjs';
@@ -19,6 +19,7 @@ import { explore } from '../helpers/explore.mjs';
 let m;
 let r;
 
+const REFUSED = (i) => REFUSALS.has(String(i.answer?.option || '').toLowerCase());
 const openBlocking = (v, id) => v.items.some((i) => i.status === 'open' && i.blocks.includes(id));
 const blocked = (v) => m.taskIds.filter((id) => v.tasks[id].state === 'BLOCKED');
 const invariants = () => [
@@ -125,7 +126,12 @@ describe('inbox x tasks: counterexamples', () => {
       const v = m.view(n.state);
       if (RUNNABLE_STATES.includes(v.workflow)) continue;
       for (const id of blocked(v)) {
-        if (openBlocking(v, id) || !v.items.some((i) => i.status === 'answered' && !i.refused && i.deferred.includes(id))) continue;
+        // A mark counts only while the task has not moved since the answer (same history length, as the engine checks):
+        // a task freed or re-blocked by hand in between keeps its new state.
+        const disk = { state: JSON.parse(n.state.files['state.json']), inbox: JSON.parse(n.state.files['inbox.json'] || '{"items":[]}') };
+        const length = disk.state.tasks?.[id]?.history?.length ?? 0;
+        const live = disk.inbox.items.some((i) => i.status === 'answered' && !REFUSED(i) && (i.deferred || []).some((d) => d.task_id === id && d.history === length));
+        if (openBlocking(v, id) || !live) continue;
         if (v.items.some((i) => i.status === 'answered' && i.refused && i.blocks.includes(id))) continue;
         for (const e of n.out) {
           const b = m.view(r.graph.nodes.get(e.to).state);

@@ -80,6 +80,8 @@ const INTERPRETERS = new Set(['node', 'nodejs', 'deno', 'bun', 'python', 'python
 // Everything that executes a script file given as its first argument (for the touched-script rule).
 const SCRIPT_RUNNERS = new Set([...INTERPRETERS, 'tsx', 'ts-node', 'babel-node', 'coffee', 'elixir', 'Rscript']);
 const DB_CLIENTS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'sqlcmd', 'mongo', 'mongosh', 'cqlsh', 'redis-cli']);
+// Commands that change or delete the files xargs feeds them (the xargs rule below).
+const XARGS_CHANGERS = new Set(['rm', 'rmdir', 'shred', 'unlink', 'mv', 'chmod', 'chown', 'truncate']);
 const DOWNLOADERS = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|aria2c|downloadstring|downloadfile|net\.webclient)\b/i;
 const SECRET_FILE_TEXT = /(?<![\w$])\.env(?!\.(example|sample|template|dist|defaults)(?![\w-]))(\.[\w-]+)?\b|id_rsa|id_ed25519|credentials\.json|\.npmrc|\.netrc|\.pem\b|\.pgpass|\.git-credentials/i;
 const SNAPSHOT_TOOLS = new Set(['jest', 'vitest', 'npm', 'pnpm', 'yarn', 'bun', 'mocha', 'ava', 'playwright']);
@@ -1134,8 +1136,12 @@ export function evaluateCommand(command, ctx = {}) {
         else push('ask', `${head}: ${cc}; confirm it.`, 'container_run');
       }
     }
-    if (!seg.piped && (head === 'xargs' || /(^|[|;&]\s*)xargs\s/.test(raw))) {
-      if (/\bxargs\b[^|;&]*\b(rm|rmdir|shred|unlink|mv|chmod|chown|truncate)\b|\bxargs\b[^|;&]*\bsed\s+-[a-zA-Z]*i/.test(raw)) {
+    // `via` (lib/shell.mjs unwrap): xargs is found wherever it stands among the wrappers (`command xargs rm`,
+    // `FOO=1 nohup xargs rm`), not only as the first word of the segment.
+    const viaXargs = (seg.via || []).includes('xargs');
+    if (!seg.piped && (viaXargs || head === 'xargs' || /(^|[|;&]\s*)xargs\s/.test(raw))) {
+      const changer = viaXargs && (XARGS_CHANGERS.has(head) || (head === 'sed' && args.some((a) => /^-[a-zA-Z]*i/.test(a))));
+      if (changer || /\bxargs\b[^|;&]*\b(rm|rmdir|shred|unlink|mv|chmod|chown|truncate)\b|\bxargs\b[^|;&]*\bsed\s+-[a-zA-Z]*i/.test(raw)) {
         if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', 'xargs feeds files the guard cannot enumerate to a command that changes them; agents change files with the Write/Edit tools only.');
         else push('ask', 'xargs feeds files the guard cannot enumerate to a command that changes or deletes them; confirm it.', 'bulk_delete');
       }

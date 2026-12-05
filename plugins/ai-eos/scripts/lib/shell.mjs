@@ -1,7 +1,8 @@
 // Best-effort shell tokenizer for guard decisions (POSIX shells and PowerShell).
 // It is NOT a full shell parser: it errs on the side of finding more commands, never fewer.
 // Output: flat list of segments:
-//   { words, redirects: [{op, target}], raw, heredocs: [body], herestring, piped, wrapped, depthExceeded }
+//   { words, redirects: [{op, target}], raw, heredocs: [body], herestring, piped, wrapped, via, depthExceeded }
+//   (`via`: the wrapper words stripped in front of words[0], in order, e.g. ['command', 'xargs'] for `command xargs rm`)
 
 const WRAPPERS = new Set(['sudo', 'doas', 'nohup', 'time', 'nice', 'ionice', 'command', 'exec', 'builtin', 'stdbuf', 'unbuffer', 'chronic', 'caffeinate']);
 export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'busybox', 'ash', 'mksh', 'tcsh', 'csh']);
@@ -258,16 +259,25 @@ const VALUE_FLAGS = {
   nice: /^-n$/,
   ionice: /^-[cnp]$/,
   stdbuf: /^-[ioe]$/,
+  time: /^-[fo]$/,
+  exec: /^-a$/,
 };
 
-/** Strip wrappers (sudo, env VAR=x, timeout 5, xargs …) so words[0] is the real command. */
+/**
+ * Strip wrappers (sudo, env VAR=x, NAME=value, command, builtin, exec, nohup, time -p, timeout 5, xargs …) so words[0]
+ * is the real command, repeatedly (`nohup command time xargs rm`). Every stripped wrapper word is listed in `via`, so a
+ * policy rule about a wrapper (xargs) sees it wherever it stands: a wrapper in front never hides what the bare command
+ * would show.
+ */
 function unwrap(words) {
   let w = [...words];
   let wrapped = false;
+  const via = [];
   for (let guard = 0; guard < 12 && w.length; guard++) {
     const head = baseName(w[0]);
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) {
       w = w.slice(1);
+      via.push('=');
       wrapped = true;
     } else if (head === 'env') {
       let k = 1;
@@ -275,8 +285,9 @@ function unwrap(words) {
         if (/^-(u|C|S)$/.test(w[k])) k++;
         k++;
       }
-      if (k >= w.length) return { words: w, wrapped }; // bare `env` prints the environment
+      if (k >= w.length) return { words: w, wrapped, via }; // bare `env` prints the environment
       w = w.slice(k);
+      via.push(head);
       wrapped = true;
     } else if (WRAPPERS.has(head)) {
       let k = 1;
@@ -286,6 +297,7 @@ function unwrap(words) {
         k++;
       }
       w = w.slice(k);
+      via.push(head);
       wrapped = true;
     } else if (head === 'timeout') {
       let k = 1;
@@ -294,6 +306,7 @@ function unwrap(words) {
         k++;
       }
       w = w.slice(k + 1); // skip the duration
+      via.push(head);
       wrapped = true;
     } else if (head === 'xargs') {
       let k = 1;
@@ -302,6 +315,7 @@ function unwrap(words) {
         k++;
       }
       w = w.slice(k);
+      via.push(head);
       wrapped = true;
     } else if (head === 'wsl') {
       let k = 1;
@@ -310,12 +324,13 @@ function unwrap(words) {
         k++;
       }
       w = w.slice(k);
+      via.push(head);
       wrapped = true;
     } else {
       break;
     }
   }
-  return { words: w, wrapped };
+  return { words: w, wrapped, via };
 }
 
 const ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
@@ -353,13 +368,13 @@ function expandAssignments(segments, powershell) {
  * are reported with depthExceeded so the policy can refuse to guess.
  */
 export function parseCommand(command, depth = 0, { powershell = false } = {}) {
-  if (depth > MAX_DEPTH) return [{ words: [], redirects: [], raw: String(command), heredocs: [], herestring: null, piped: false, wrapped: false, depthExceeded: true }];
+  if (depth > MAX_DEPTH) return [{ words: [], redirects: [], raw: String(command), heredocs: [], herestring: null, piped: false, wrapped: false, via: [], depthExceeded: true }];
   const nested = [];
   const segments = expandAssignments(tokenize(String(command ?? ''), nested, powershell), powershell);
   const out = [];
   for (const seg of segments) {
-    const { words, wrapped } = unwrap(seg.words);
-    out.push({ ...seg, words, wrapped });
+    const { words, wrapped, via } = unwrap(seg.words);
+    out.push({ ...seg, words, wrapped, via });
     const head = words.length ? baseName(words[0]) : '';
     const inner = (text, ps = false) => out.push(...parseCommand(text, depth + 1, { powershell: ps }));
     if (SHELLS.has(head) || head === 'su' || head === 'script') {

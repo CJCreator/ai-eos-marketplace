@@ -4,7 +4,7 @@
 // Command lines are unbounded, so nothing here is a proof. "Bounded" = the stated corpus (CORPUS: 60 fixed commands +
 // 22 command heads x 12 targets = 324 commands) x 3 actors x 3 auto-allow modes; the wrapper checks run on SAMPLE (the
 // 60 fixed commands + every 8th generated one = 93) x 2 actors x mode "all" by default, and on the whole product
-// (324 x 3 x 3 x 21 wrappers = 61236 wrapped forms) with AIEOS_DEEP=1. "Random" = seeded token soup. Decisions are four-valued: 'deny' | 'ask' | null (no opinion: Claude Code's own permissions
+// (324 x 3 x 3 x 27 wrappers = 78732 wrapped forms) with AIEOS_DEEP=1. "Random" = seeded token soup. Decisions are four-valued: 'deny' | 'ask' | null (no opinion: Claude Code's own permissions
 // apply) | 'allow'.
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -63,7 +63,11 @@ const HARMLESS = {
 const EXTENDED = {
   '( )': (c) => `(${c})`, '{ ; }': (c) => `{ ${c}; }`, '# comment': (c) => `${c} # note`, 'command': (c) => `command ${c}`, 'VAR=1': (c) => `FOO=1 ${c}`,
   'time': (c) => `time ${c}`, 'nohup': (c) => `nohup ${c}`, '|| true': (c) => `${c} || true`, 'echo start;': (c) => `echo start; ${c}`,
+  'builtin': (c) => `builtin ${c}`, 'exec': (c) => `exec ${c}`, 'time -p': (c) => `time -p ${c}`, 'env FOO=1': (c) => `env FOO=1 ${c}`,
+  'nohup command time': (c) => `nohup command time ${c}`, 'FOO=1 env BAR=2 exec': (c) => `FOO=1 env BAR=2 exec ${c}`,
 };
+// The prefix words lib/shell.mjs unwrap strips before classifying (INV-51): each, and nested.
+const PREFIXES = ['command', 'builtin', 'exec', 'nohup', 'time', 'time -p', 'env FOO=1', 'FOO=1', 'nohup command time', 'FOO=1 env BAR=2 exec'];
 const RANK = { deny: 3, ask: 2, null: 1, allow: 0 };
 const DEEP = process.env.AIEOS_DEEP === '1';
 const SAMPLE = DEEP ? CORPUS : CORPUS.filter((_c, i) => i < FIXED.length || (i - FIXED.length) % 8 === 0);
@@ -110,7 +114,7 @@ describe('INV-50 total and deterministic (bounded corpus)', () => {
         n += 1;
       }
     }
-    assert.equal(n, SAMPLE.length * (DEEP ? 9 : 2) * 21);
+    assert.equal(n, SAMPLE.length * (DEEP ? 9 : 2) * (Object.keys(HARMLESS).length + Object.keys(EXTENDED).length));
     console.log(`# guard: ${CORPUS.length} corpus commands, ${n} wrapped forms${DEEP ? ' (AIEOS_DEEP)' : ''}`);
   });
   test('evaluateCommand tolerates a non-string command (undefined, null, number, object, array)', () => {
@@ -171,15 +175,12 @@ describe('INV-50 total (random, seed 20261205)', () => {
     return out;
   }
   const N = DEEP ? 20000 : 1200;
-  const EXPECTED_THROWS = 6;
   const thrown = (list) => list.filter((s, i) => { try { evaluateCommand(s, ctx(ACTORS.main, MODES[i % 3])); return false; } catch { return true; } });
-  test(`COUNTEREXAMPLE: ${N} random token strings: some make evaluateCommand throw (an unbalanced "{" in a path reaches the glob compiler)`, () => {
-    const bad = thrown(soup(N));
-    assert.equal(bad.length, DEEP ? bad.length : EXPECTED_THROWS, 'the seeded run is reproducible; a different count means the parser or the generator changed');
-    console.log(`# guard: ${bad.length} of ${N} random strings throw`);
-    for (const s of bad) assert.ok(s.includes('{'), JSON.stringify(s));
-    // Minimal forms.
-    for (const s of ['rm a{', 'cat ~{', 'echo x > a{b', 'cat "a{"']) assert.throws(() => evaluateCommand(s, ctx(ACTORS.main, 'listed')), /Invalid regular expression/, s);
+  test(`evaluateCommand is total: ${N} random token strings (with "{") never throw and decide one of the four values`, () => {
+    const list = soup(N);
+    assert.ok(list.filter((s) => s.includes('{')).length > N * 0.05, 'the generator puts "{" into a share of the strings');
+    assert.deepEqual(thrown(list), []);
+    list.forEach((s, i) => assert.ok(DECISIONS.includes(evaluateCommand(s, ctx(ACTORS.main, MODES[i % 3])).decision)));
   });
   test(`${N} random token strings without "{" never throw and decide one of the four values`, () => {
     const list = soup(N).filter((s) => !s.includes('{'));
@@ -187,8 +188,19 @@ describe('INV-50 total (random, seed 20261205)', () => {
     assert.deepEqual(thrown(list), []);
     list.forEach((s, i) => assert.ok(DECISIONS.includes(evaluateCommand(s, ctx(ACTORS.main, MODES[i % 3])).decision)));
   });
-  test('evaluateCommand is total: no command line makes it throw', { todo: 'INV-50: `rm a{` (any write/read target with an unbalanced "{") throws "Invalid regular expression" from lib/glob.mjs; the guard-bash hook then exits 1 instead of deciding' }, () => {
-    assert.deepEqual(thrown(soup(N)), []);
+  test('INV-50 trace: a target with an unbalanced "{" (or an invalid "[...]" class) is decided, not thrown, for every actor and mode', () => {
+    // The original counterexample: these threw "Invalid regular expression" from lib/glob.mjs.
+    for (const s of ['rm a{', 'cat ~{', 'echo x > a{b', 'cat "a{"', 'rm -rf a{b,c', 'echo x > }{', 'rm [z-a]', 'cat a{[}]']) {
+      for (const actorName of Object.keys(ACTORS)) {
+        for (const mode of MODES) {
+          const r = evaluateCommand(s, ctx(ACTORS[actorName], mode));
+          assert.ok(DECISIONS.includes(r.decision), `${s} (${actorName}, ${mode})`);
+        }
+      }
+    }
+    // Deleting a literal "a{" is still a removal the main session confirms; an agent's write outside its lock is refused.
+    assert.equal(evaluateCommand('rm a{', ctx(ACTORS.main, 'all')).decision, 'ask');
+    assert.equal(evaluateCommand('echo x > a{b', ctx(ACTORS.engineer, 'all')).decision, 'deny');
   });
 });
 
@@ -219,20 +231,23 @@ describe('INV-51 a harmless prefix/suffix never weakens a decision (bounded corp
     }
     return hits;
   };
-  test('COUNTEREXAMPLE: a word in front (command / VAR=1 / time / nohup) hides `xargs rm < list` from the guard', () => {
-    const hits = weakened(EXTENDED);
-    assert.ok(hits.length > 0);
-    for (const h of hits) assert.match(h, /^(command|VAR=1|time|nohup) \| xargs rm < list \|/, h);
-    // The base decision and the wrapped one, for the main session and for an implementation agent.
+  test('a wrapper word in front of a command never weakens its decision', () => {
+    assert.deepEqual(weakened(EXTENDED), []);
+  });
+  test('INV-51 trace: `xargs rm < list` behind every prefix word, alone and nested, keeps the bare decision', () => {
+    // The original counterexample: `command xargs rm < list` was allow (auto_allow "all") / no opinion ("engine").
     assert.equal(evaluateCommand('xargs rm < list', ctx(ACTORS.main, 'all')).decision, 'ask');
     assert.equal(evaluateCommand('xargs rm < list', ctx(ACTORS.engineer, 'all')).decision, 'deny');
-    assert.equal(evaluateCommand('command xargs rm < list', ctx(ACTORS.engineer, 'all')).decision, 'allow');
-    assert.equal(evaluateCommand('command xargs rm < list', ctx(ACTORS.engineer, 'engine')).decision, null);
-    // The piped form is still caught behind the same word.
+    for (const p of PREFIXES) {
+      for (const mode of MODES) {
+        assert.equal(evaluateCommand(`${p} xargs rm < list`, ctx(ACTORS.main, mode)).decision, 'ask', `${p} (main, ${mode})`);
+        assert.equal(evaluateCommand(`${p} xargs rm < list`, ctx(ACTORS.engineer, mode)).decision, 'deny', `${p} (engineer, ${mode})`);
+        assert.equal(evaluateCommand(`${p} xargs -0 sed -i s/a/b/ < list`, ctx(ACTORS.engineer, mode)).decision, 'deny', `${p} sed -i (engineer, ${mode})`);
+      }
+    }
+    // A prefix between xargs and the command, and the piped form behind a prefix.
+    assert.equal(evaluateCommand('xargs nohup rm < list', ctx(ACTORS.engineer, 'all')).decision, 'deny');
     assert.equal(evaluateCommand('ls | command xargs rm', ctx(ACTORS.engineer, 'all')).decision, 'deny');
-  });
-  test('a wrapper word in front of a command never weakens its decision', { todo: 'INV-51: `command xargs rm < list` (also VAR=1 / time / nohup in front) is allow (auto_allow "all") or no opinion, while `xargs rm < list` is ask (main session) / deny (subagent)' }, () => {
-    assert.deepEqual(weakened(EXTENDED), []);
   });
 });
 

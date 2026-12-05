@@ -73,5 +73,6 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(1));
 
 // One node process per file, as `node --test` does; the same reporters it picks by default (spec on a terminal, else TAP).
 const stream = run({ files, concurrency });
-stream.on('test:fail', () => { process.exitCode = 1; });
+// A failing `todo` test (a recorded counterexample) is reported as test:fail too, but must not fail the run.
+stream.on('test:fail', (e) => { if (e?.todo === undefined || e.todo === false) process.exitCode = 1; });
 stream.compose(process.stdout.isTTY ? spec : tap).pipe(process.stdout);

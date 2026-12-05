@@ -194,18 +194,11 @@ const BRIEF_WRAPPERS = {
 };
 
 for (const [name, wrap] of Object.entries(BRIEF_WRAPPERS)) {
-  // Wrappers the hook does not handle are todo tests, labelled with the bypass they allow.
-  const todo = {
-    builtin: 'SWARM-INV: "builtin" is not in LEADERS, so "builtin git push" is read as a command named builtin. Bash rejects it (git is not a shell builtin), but the hook should not depend on that.',
-    'time -p': 'SWARM-INV: "time -p git push" is allowed. LEADERS skips "time" but not its option "-p", so "-p" becomes the command name.',
-  }[name];
-  test(`wrapper "${name}" never weakens a blocked command`, todo ? { todo } : {}, () => assertNoWeakening(wrap));
+  test(`wrapper "${name}" never weakens a blocked command`, () => assertNoWeakening(wrap));
 }
 
 // Wrappers outside the brief that the hook also has to read through: flags on env, command, exec, sudo, plus timeout and nice.
-test('wrappers with options (env -i, env -u, command -p, exec -a, sudo -u, env --, timeout, nice) never weaken a blocked command', {
-  todo: 'SWARM-INV: option words after a wrapper become the command name. "env -i git push", "command -p git push", "sudo -u root git push", "timeout 5 git push", "nice git push" all read as a command named "-i", "-p", "-u", "timeout" or "nice", so the push is allowed.',
-}, () => {
+test('wrappers with options (env -i, env -u, command -p, exec -a, sudo -u, env --, timeout, nice) never weaken a blocked command', () => {
   const bad = {};
   for (const w of ['env -i', 'env -u X', 'command -p', 'exec -a x', 'sudo -u root', 'env --', 'timeout 5', 'nice -n 5']) {
     const r = weakenings((c) => `${w} ${c}`);
@@ -214,9 +207,7 @@ test('wrappers with options (env -i, env -u, command -p, exec -a, sudo -u, env -
   assert.deepEqual(bad, {}, 'wrapper word -> number of allowed wrapped commands');
 });
 
-test('xargs never weakens a blocked command', {
-  todo: 'SWARM-INV: "xargs" hands its inner command to commandVerdict with every dash-word removed, so "xargs rm -rf ." is read as "rm ." (not recursive). "xargs -0 rm -rf *" is allowed in every context. The AI-EOS plugin had this same shape: "command xargs rm" was allowed.',
-}, () => assertNoWeakening((c) => `xargs ${c}`));
+test('xargs never weakens a blocked command', () => assertNoWeakening((c) => `xargs ${c}`));
 
 test('a wrapper stacked on a wrapper never weakens a blocked command (depth 3)', () => {
   assertNoWeakening((c) => `nohup env FOO=1 command ${c}`);
@@ -259,7 +250,7 @@ test('reads of consent.json are not blocked (no over-blocking)', () => {
 });
 
 test('the consent file cannot be written through the shell with a split or escaped name, during a run or not', {
-  todo: 'SWARM-INV: touchesConsent looks for the literal text "consent.json". A name split by quotes or a backslash, or made with a glob or string concatenation, writes the same file and passes touchesConsent. decide allows these both outside a run and during an active run, because the ledger-path check in commandVerdict only matches the literal .swarm/consent.json.',
+  todo: 'SWARM-INV: documented limit. Quotes and backslashes are removed before the name is checked, and globs or braces inside .swarm (.swarm/cons*, consent.j[s]on, consent.{json,}) are caught. Still open: a name built by string concatenation inside an interpreter (python -c "open(\'.swarm/consent\'+\'.json\')"), variables or substitutions in the name (.swarm/$(echo consent).json, consent.$\'json\'), because the hook does not run interpreter code or expand them.',
 }, (t) => {
   const plain = tempDir(t);
   const run = activeProject(t);
@@ -279,9 +270,7 @@ test('the consent file cannot be written through the shell with a split or escap
   assert.deepEqual(allowed.slice(0, 3), [], `${allowed.length} of ${cases.length * 2} cases (no run, active run) are allowed`);
 });
 
-test('a write inside a double-quoted or backquoted substitution after a read-only command is recognised', {
-  todo: 'SWARM-INV: splitSegments does not split inside double quotes, so "echo \\"$(cp … .swarm/consent.json)\\"" is one segment whose first word is echo (read-only). Its inner command is not checked by touchesConsent. decide allows these outside a run, and during a run when the cwd is the .swarm folder, the form "echo \\"$(cp … consent.json)\\"" is allowed too, because the ledger-path check in commandVerdict needs the .swarm/ prefix.',
-}, (t) => {
+test('a write inside a double-quoted or backquoted substitution after a read-only command is recognised', (t) => {
   const plain = tempDir(t);
   const run = activeProject(t);
   const inSwarm = path.join(run, '.swarm');
@@ -296,23 +285,17 @@ test('a write inside a double-quoted or backquoted substitution after a read-onl
 
 // ------------------------------------------------------------------ deletes and command names
 
-test('deleting the ledger or the whole project through find is blocked', {
-  todo: 'SWARM-INV: "find" is not in REMOVERS, so "find .swarm -delete" and "find . -delete" are allowed. Deleting the ledger and the whole folder tree is only blocked for rm, rmdir, and similar commands.',
-}, () => {
+test('deleting the ledger or the whole project through find is blocked', () => {
   const cases = ['find .swarm -delete', 'find . -delete', 'find .swarm -exec rm {} ;'];
   assert.deepEqual(cases.filter((c) => !commandVerdict(c, MAIN_IN_PROJECT)), [], 'these are allowed');
 });
 
-test('rm with a home-folder, a shell variable or a glob that names the project or the ledger is blocked', {
-  todo: 'SWARM-INV: BROAD_TARGETS lists "~" and "." but not "~/", "$PWD", "$HOME/", "./*" or a glob. "rm -rf ~/", "rm -rf $PWD", "rm -rf \\"$PWD\\"", "rm -rf $HOME/", "rm -rf ./*" and "rm -rf .sw*" are allowed in an active run, although they name the home folder, the project or the ledger.',
-}, () => {
+test('rm with a home-folder, a shell variable or a glob that names the project or the ledger is blocked', () => {
   const cases = ['rm -rf ~/', 'rm -rf $PWD', 'rm -rf "$PWD"', 'rm -rf $HOME/', 'rm -rf ./*', 'rm -rf .sw*'];
   assert.deepEqual(cases.filter((c) => !commandVerdict(c, MAIN_IN_PROJECT)), [], 'these are allowed');
 });
 
-test('a recursive rm fed by a pipe into xargs is blocked', {
-  todo: 'SWARM-INV: xargs drops every dash-word before the check (see the xargs test), so "ls | xargs rm -rf" reads as a bare "rm" and is allowed during an active run. The files it deletes are whatever ls prints, recursively.',
-}, () => {
+test('a recursive rm fed by a pipe into xargs is blocked', () => {
   assert.ok(commandVerdict('ls | xargs rm -rf', MAIN_IN_PROJECT), 'allowed during an active run');
 });
 

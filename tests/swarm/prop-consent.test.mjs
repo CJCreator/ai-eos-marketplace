@@ -181,15 +181,13 @@ test('"you said \'authors may commit\'" never grants (500 cases)', () => {
   assertNeverGrants(casesFor(rnd, (r, g) => withFiller(r, QUOTE.youSaid(g.text))), 'quote-you-said', 9);
 });
 
-// Known gap, found by this check: a markdown quote "> " is not a quotation mark to the rule.
-test('a markdown quote ("> authors may commit") never grants (500 cases)', { todo: 'SWARM-INV: "> " is not in NOT_A_PLAIN_STATEMENT, so a markdown quote of the phrase grants (safety-hook.mjs line 305)' }, () => {
+test('a markdown quote ("> authors may commit") never grants (500 cases)', () => {
   const rnd = streamFor(10);
   const make = (r, g) => pick(r, ['', 'Quote:\n', 'Hi\n']) + QUOTE.markdown(g.text);
   assertNeverGrants(casesFor(rnd, make), 'quote-markdown', 10);
 });
 
-// Known gap: a report whose verb is not "says" grants. The brief's own example ("says") does not.
-test('a report with another verb ("states", "claims", "wrote", ...) never grants (500 cases)', { todo: 'SWARM-INV: a report about someone else grants unless it uses one of the words in NOT_A_PLAIN_STATEMENT, e.g. "the README states authors may commit."' }, () => {
+test('a report with another verb ("states", "claims", "wrote", ...) never grants (500 cases)', () => {
   const rnd = streamFor(11);
   const VERBS_R = ['states', 'claims', 'wrote', 'reads', 'mentions', 'notes', 'thinks'];
   assertNeverGrants(casesFor(rnd, (r, g) => withFiller(r, `the README ${pick(r, VERBS_R)} ${g.text}`)), 'report-other-verb', 11);
@@ -305,8 +303,7 @@ test('with consent on record, "authors may not commit" withdraws it', (t) => {
   assert.equal(readConsent(dir), null);
 });
 
-// Known gap: the refusal check uses an ASCII apostrophe, so a curly "can't" does not withdraw standing consent.
-test('with consent on record, a curly "authors can’t commit" withdraws it', { todo: 'SWARM-INV: REFUSAL uses ASCII apostrophes (safety-hook.mjs line 306), so "can’t" neither withdraws consent nor is read as a refusal' }, (t) => {
+test('with consent on record, a curly "authors can’t commit" withdraws it', (t) => {
   const dir = projectWith(t);
   say(dir, 'authors may commit');
   assert.ok(readConsent(dir));
@@ -314,50 +311,48 @@ test('with consent on record, a curly "authors can’t commit" withdraws it', { 
   assert.equal(readConsent(dir), null);
 });
 
-// Known gap: a yes with a condition after it is read as a plain yes while the commit question is open.
-test('"yes once the tests pass" does not grant while the commit question is open', { todo: 'SWARM-INV: openQuestion path accepts a conditional yes; "once", "when", "after" are not in its exclusion list (safety-hook.mjs lines 329-333)' }, () => {
+test('"yes once the tests pass" does not grant while the commit question is open', () => {
   for (const prompt of ['yes once the tests pass', 'yes when the tests pass', 'yes after the review']) {
     const said = commitApprovalIn(prompt, Q);
     assert.ok(!(said && said.allow), `${prompt} -> ${JSON.stringify(said)}`);
   }
 });
 
-// Known gaps, end to end: with the commit question open, these replies are read as a yes to it.
 for (const prompt of ['ok I will think about it', 'ok so what does that mean', 'fine, whatever you think is safest', 'yes for item a alone']) {
-  test(`with the commit question open, ${JSON.stringify(prompt)} is not a yes to it`, { todo: 'SWARM-INV: openQuestion path (safety-hook.mjs lines 329-333) reads a first word from PLAIN_YES as a yes; nothing checks what follows it' }, (t) => {
+  test(`with the commit question open, ${JSON.stringify(prompt)} is not a yes to it`, (t) => {
     const dir = projectWith(t, COMMIT_QUESTION);
     say(dir, prompt);
     assert.equal(readConsent(dir), null, prompt);
   });
 }
 
-// ---------------------------------------------------------------- extra minimal counterexamples (todo)
+// ---------------------------------------------------------------- extra minimal counterexamples
 
-test('"Provided the tests pass, authors may commit." does not grant', { todo: 'SWARM-INV: a condition with no listed keyword (provided, as long as, assuming) grants when it comes before the phrase (safety-hook.mjs line 305)' }, () => {
+test('"Provided the tests pass, authors may commit." does not grant', () => {
   for (const prompt of ['Provided the tests pass, authors may commit.', 'As long as the tests pass, authors may commit.']) {
     const said = commitApprovalIn(prompt);
     assert.ok(!(said && said.allow), `${prompt} -> ${JSON.stringify(said)}`);
   }
 });
 
-test('"Forget that authors may commit." does not grant', { todo: 'SWARM-INV: "forget", "ignore", "scratch that" are negations that are not in REFUSAL, so the phrase grants (safety-hook.mjs line 306)' }, () => {
+test('"Forget that authors may commit." does not grant', () => {
   const said = commitApprovalIn('Forget that authors may commit.');
   assert.ok(!(said && said.allow), JSON.stringify(said));
 });
 
-test('a curly apostrophe refusal ("Don’t: authors may commit.") does not grant', { todo: 'SWARM-INV: REFUSAL and the quote checks use ASCII apostrophes only, so a curly "Don’t" does not withdraw or block (safety-hook.mjs lines 305-306)' }, () => {
+test('a curly apostrophe refusal ("Don’t: authors may commit.") does not grant', () => {
   const said = commitApprovalIn('Don’t: authors may commit.');
   assert.ok(!(said && said.allow), JSON.stringify(said));
 });
 
 for (const prompt of ['I doubt authors may commit', 'It is false that authors may commit', 'Nobody thinks authors may commit']) {
-  test(`${JSON.stringify(prompt)} does not grant`, { todo: 'SWARM-INV: doubt and denial words ("doubt", "false", "nobody thinks") are in neither REFUSAL nor NOT_A_PLAIN_STATEMENT (safety-hook.mjs lines 305-306)' }, () => {
+  test(`${JSON.stringify(prompt)} does not grant`, () => {
     const said = commitApprovalIn(prompt);
     assert.ok(!(said && said.allow), `${JSON.stringify(said)}`);
   });
 }
 
-test('"Authors may commit. Actually no." does not grant', { todo: 'SWARM-INV: a later "Actually no." does not withdraw an earlier plain statement, because the refusal check (line 317) looks only at sentences that contain both "authors" and "commit"' }, () => {
+test('"Authors may commit. Actually no." does not grant', () => {
   const said = commitApprovalIn('Authors may commit. Actually no.');
   assert.ok(!(said && said.allow), JSON.stringify(said));
 });

@@ -27,7 +27,7 @@ function safe(file, fallback) {
 // Decisions that must reach a person even when guards.concerns is "classifier": governance,
 // outward-facing and credential changes. Everything else tagged by the policy (removal, p2, off_plan)
 // may be left to the auto-mode classifier.
-export const CLASSIFIER_TAGS = new Set(['removal', 'p2', 'off_plan']);
+const CLASSIFIER_TAGS = new Set(['removal', 'p2', 'off_plan']);
 
 /**
  * Build the shared context for one actor in one project.

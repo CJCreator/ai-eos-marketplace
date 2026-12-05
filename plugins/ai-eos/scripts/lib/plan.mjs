@@ -13,7 +13,7 @@ import { IMPLEMENTATION_AGENTS, READ_ONLY_AGENTS } from './agents.mjs';
 export { AGENTS, IMPLEMENTATION_AGENTS, PLUGIN_PREFIX, READ_ONLY_AGENTS } from './agents.mjs';
 
 // Paths no task may own: secrets, VCS internals, and the engine's own records.
-export const UNOWNABLE = [
+const UNOWNABLE = [
   '.env', '.env.*', '**/*.pem', '**/*.key', '.git/**', 'engineering/.ai-eos/**', 'engineering/checks.md',
   'engineering/recovery-log.md',
 ];

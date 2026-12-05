@@ -5,7 +5,7 @@ import { table, writeSection } from './markers.mjs';
 import { workspace } from './paths.mjs';
 import { redact } from './secrets.mjs';
 
-export const SEVERITIES = ['blocker', 'major', 'minor', 'info'];
+const SEVERITIES = ['blocker', 'major', 'minor', 'info'];
 const EMPTY = { findings: [] };
 
 export function loadFindings(root) {

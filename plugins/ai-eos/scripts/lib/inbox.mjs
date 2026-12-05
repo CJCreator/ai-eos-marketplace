@@ -31,11 +31,11 @@ import { loadState, setTaskState, taskState } from './state.mjs';
 
 const EMPTY = { items: [], grants: [] };
 // Workflow states in which answered items free their blocked tasks.
-export const RUNNABLE_STATES = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
+const RUNNABLE_STATES = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
 // Answers that refuse the work an item holds back. A refused item keeps its tasks out of dispatch.
 export const REFUSALS = new Set(['deny', 'reject', 'leave', 'stop']);
 export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'budget', 'environment', 'other'];
-export const DEFAULT_OPTIONS = {
+const DEFAULT_OPTIONS = {
   permission: ['allow', 'deny'],
   plan: ['approve', 'reject'],
   recovery: ['reopen', 'leave'],
@@ -363,12 +363,6 @@ export function useFeatureGrants(root, concerns, { command = null, workflowId = 
   if (!used) return null;
   for (const g of used) event(root, 'grant_used', { grant_id: g.id, from_item: g.from_item, category: g.category, scope: g.scope, uses: g.uses, key });
   return used.map((g) => g.id);
-}
-
-/** The feature grants of a workflow (all of them when workflowId is omitted). */
-export function featureGrants(root, workflowId = undefined) {
-  const { grants } = loadInbox(root);
-  return workflowId === undefined ? grants : grants.filter((g) => g.workflow_id === workflowId);
 }
 
 /** One line describing a descriptor's scope, for messages. */

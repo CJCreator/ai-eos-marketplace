@@ -184,7 +184,7 @@ export function mergeSettings(current, template, { local = false } = {}) {
 }
 
 /** Changed lines/files (excluding engineering/) between a base and the working tree, plus untracked files: the whole branch. */
-export function measureDiff(root, base, config) {
+function measureDiff(root, base, config) {
   const { base: ref, files, lines, sensitive } = measureFiles(root, { base, extra: config.guards?.extra_sensitive_paths || [] });
   return { base: ref, files, lines, sensitive };
 }

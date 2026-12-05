@@ -65,7 +65,7 @@ function safeStatus(root) {
  * step: 'no_policy' | 'allow_envelope' | 'never_list' | 'grant_once' | 'grant_feature' | 'would_park', or null when
  * a valid policy has nothing to route (the base decision is not an ask).
  */
-export function autopilotStep(root, result, { context, actor, toolName = 'Bash', key, subject, rel = null, command: cmd = null }) {
+function autopilotStep(root, result, { context, actor, toolName = 'Bash', key, subject, rel = null, command: cmd = null }) {
   const base = result?.decision || null;
   const out = { valid: false, step: 'no_policy', category: null, categories: [], grant: null, would_park: null, decision: base, reason: null };
   if (!context?.ws) return { ...out, reason: 'no AI-EOS workspace' };

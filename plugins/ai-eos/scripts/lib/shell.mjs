@@ -261,7 +261,7 @@ const VALUE_FLAGS = {
 };
 
 /** Strip wrappers (sudo, env VAR=x, timeout 5, xargs …) so words[0] is the real command. */
-export function unwrap(words) {
+function unwrap(words) {
   let w = [...words];
   let wrapped = false;
   for (let guard = 0; guard < 12 && w.length; guard++) {

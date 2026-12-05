@@ -24,9 +24,9 @@ const RUNNABLE_WORKFLOW = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', '
 const LOCKABLE_TASK = ['PENDING', 'READY', 'FAILED', 'REPORTED', 'VERIFIED'];
 // A lock whose task already left IN_PROGRESS holds nothing alive: the agent reported or failed and a crash (or an old
 // bug) kept the lock (lib/reports.mjs removes it after the state change). `lock sweep` and `tasks dispatch` drop it.
-export const ZOMBIE_STATES = ['REPORTED', 'VERIFIED', 'FAILED', 'BLOCKED'];
+const ZOMBIE_STATES = ['REPORTED', 'VERIFIED', 'FAILED', 'BLOCKED'];
 // An unclaimed lock younger than this is an agent that is still starting; older ones are offered for relaunch.
-export const RELAUNCH_GRACE_MS = 60 * 1000;
+const RELAUNCH_GRACE_MS = 60 * 1000;
 const USAGE = 'Usage: aieos lock acquire|release <TASK> · aieos lock release <TASK> --reason speculative · aieos lock reserve <ID> --agent <type> [--model <family>] [--scope small] · aieos lock reserve --ids A,B,C --agent <type> [--model <family>] [--scope small] · aieos lock release <ID> · aieos lock release --stale · aieos lock sweep · aieos lock list';
 
 /** Drop the locks of tasks that are REPORTED, VERIFIED, FAILED or BLOCKED. Returns [{ task_id, state, partial_work }]. */

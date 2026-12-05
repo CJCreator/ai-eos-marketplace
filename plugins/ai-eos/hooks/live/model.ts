@@ -2,7 +2,7 @@
 // status line draw, merge the live subagent list into it, and derive the one-line hints
 // (next command, attention line). No `$` here: everything is a function of (board, events, now).
 import { CRITICAL_GLYPH, DEFAULT_MAX_PARALLEL_AGENTS, DEFAULT_OVERDUE_FACTOR, EMPTY_BOARD, EMPTY_USAGE, FLASH_MS } from './contract'
-import type { Board, LogEvent, Milestone, RecoveryRow, TaskRow, TaskState, Usage, WorkflowState } from './contract'
+import type { Board, LogEvent, Milestone, TaskRow, TaskState, Usage, WorkflowState } from './contract'
 import { fmtMinutes } from './format'
 
 const WORKFLOW_STATES: ReadonlySet<string> = new Set<WorkflowState>([

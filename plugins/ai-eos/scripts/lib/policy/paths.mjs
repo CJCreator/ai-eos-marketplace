@@ -57,7 +57,6 @@ const AGENT_FRAGMENTS = {
   'architecture-analyst': /^engineering\/\.ai-eos\/analysis\/ARCHAN-[0-9]{3,}\.md$/,
   'task-planner': /^engineering\/\.ai-eos\/drafts\/PLANDR-[0-9]{3,}\.json$/,
 };
-const ORCHESTRATOR_FILES = ['engineering/.ai-eos/tasks.json', 'engineering/ai-eos.config.json'];
 export const GOVERNANCE_FILES = ['engineering/ai-eos.config.json', '**/.claude/**', '.mcp.json', 'engineering/.ai-eos/tasks.json'];
 
 const P2_GROUPS = [

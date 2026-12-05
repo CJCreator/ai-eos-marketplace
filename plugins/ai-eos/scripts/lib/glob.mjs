@@ -10,7 +10,7 @@ function escapeRe(ch) {
   return /[.+^${}()|[\]\\]/.test(ch) ? '\\' + ch : ch;
 }
 
-export function globToRegExp(glob, { nocase = IS_WINDOWS, anchored = false } = {}) {
+function globToRegExp(glob, { nocase = IS_WINDOWS, anchored = false } = {}) {
   const key = `${nocase ? 'i' : 's'}${anchored ? 'a' : 'f'}:${glob}`;
   if (cache.has(key)) return cache.get(key);
   let g = String(glob).replace(/\\/g, '/').replace(/^\.\//, '');
@@ -89,7 +89,7 @@ export function staticPrefix(glob) {
 }
 
 /** Literal text before the first wildcard: "test/api*.js" -> "test/api". */
-export function literalPrefix(glob) {
+function literalPrefix(glob) {
   const g = String(glob).replace(/\\/g, '/').replace(/^\.\//, '');
   const idx = g.search(WILDCARD);
   return idx === -1 ? g : g.slice(0, idx);

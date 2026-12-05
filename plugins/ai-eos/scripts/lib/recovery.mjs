@@ -20,7 +20,7 @@ import { noteAndLogPartial } from './snapshot.mjs';
 import { cancelSpeculative } from './speculative.mjs';
 import { loadState, setTaskState, setWorkflowState, taskState } from './state.mjs';
 
-export const FAILURE_CATEGORIES = ['build', 'test', 'lint', 'type', 'security', 'integration', 'environment', 'flaky', 'other'];
+const FAILURE_CATEGORIES = ['build', 'test', 'lint', 'type', 'security', 'integration', 'environment', 'flaky', 'other'];
 const EMPTY = { items: [] };
 // REPLANNED: the item's tasks were re-planned by autopilot; the item no longer blocks a new one for its check.
 
@@ -62,7 +62,7 @@ export function renderRecovery(root) {
  * @param {string[]} userIds every task that uses the check
  * @returns {{ taskIds: string[], method: 'reported_since_pass' | 'all_users' }}
  */
-export function attributeFailure(root, checkId, userIds) {
+function attributeFailure(root, checkId, userIds) {
   const passes = listEvidence(root).filter((e) => e.check_id === checkId && e.verdict === 'PASS');
   const lastPass = passes.length ? Math.max(...passes.map((e) => Date.parse(e.finished_at) || Number.NEGATIVE_INFINITY)) : Number.NEGATIVE_INFINITY;
   const states = loadState(root);

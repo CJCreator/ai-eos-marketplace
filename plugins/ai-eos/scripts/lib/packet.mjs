@@ -12,13 +12,13 @@ const bullets = (list, empty = '_none_') => (list?.length ? list.map((x) => `- $
  * to single spaces, remove backtick runs and fence markers that could close the labelled block it is placed in, and cap
  * its length.
  */
-export function cleanText(value, max = 600) {
+function cleanText(value, max = 600) {
   // eslint-disable-next-line no-control-regex -- stripping control characters is the point
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/`+/g, "'").replace(/<<<|>>>/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
 /** What the agents of this task's dependencies reported: the interfaces the next agent builds on. */
-export function dependencyHandoffs(root, task) {
+function dependencyHandoffs(root, task) {
   const ws = workspace(root);
   const out = [];
   for (const dep of task.depends_on || []) {
@@ -45,7 +45,7 @@ export function dependencyHandoffs(root, task) {
  * ''. Information, fenced: the agent reads the files and decides; the revert command is for the orchestrator and is not
  * in the agent's packet.
  */
-export function partialWorkSection(root, task) {
+function partialWorkSection(root, task) {
   let w;
   try { w = partialWork(root, task.task_id); } catch { w = null; }
   if (!w?.inherited) return '';
@@ -68,7 +68,7 @@ export function partialWorkSection(root, task) {
  * written by lib/reports.mjs), or ''. What the agent claimed it covered is information, fenced and cleaned: the
  * next agent verifies it against the files.
  */
-export function previousAttemptSection(root, taskId) {
+function previousAttemptSection(root, taskId) {
   let prev;
   try { prev = readJson(workspace(root).state, null)?.tasks?.[taskId]?.previous_report ?? null; } catch { prev = null; }
   const covered = cleanText(prev?.covered, 800);

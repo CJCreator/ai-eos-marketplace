@@ -9,11 +9,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-export const STATES = ['queued', 'building', 'built', 'checking', 'verified', 'rework', 'waiting_user', 'failed'];
-export const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
-export const DIFFICULTY_MODEL = { lookup: 'haiku', routine: 'sonnet', hard: 'opus' };
-export const STEP_DOWN = { fable: 'opus', opus: 'sonnet', sonnet: 'haiku' };
-export const DEFAULT_LIMITS = { max_parallel_authors: 4, max_agents: 8 };
+const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+const DIFFICULTY_MODEL = { lookup: 'haiku', routine: 'sonnet', hard: 'opus' };
+const STEP_DOWN = { fable: 'opus', opus: 'sonnet', sonnet: 'haiku' };
+const DEFAULT_LIMITS = { max_parallel_authors: 4, max_agents: 8 };
 const MAX_FAILED_VERDICTS = 2; // after this many failed checks the item goes to the user
 const GATE_MAX_BLOCKS = 3; // stop-gate gives up after this many blocks with no ledger change
 // Written by the UserPromptSubmit hook when the user sends a message while the merge question is open.
@@ -456,7 +455,7 @@ function estimateLine(L, avgs) {
 }
 
 // What a plan would launch, without starting anything. `cap` is the agent limit that would apply.
-export function renderPreview(L, cap, avgs) {
+function renderPreview(L, cap, avgs) {
   const shared = L.run.mode === 'shared';
   const lines = [
     'Preview only. Nothing has been started and nothing was recorded.',
@@ -1071,7 +1070,7 @@ function textOpt(opt, key) {
 
 // The evidence to show for one item. A verifier often reports several items in one reply, and the whole reply
 // may be recorded against each of them; show this item's own "[pass] <id> | …" line when there is one.
-export function proofFor(id, output) {
+function proofFor(id, output) {
   const lines = String(output ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const own = lines.find((l) => new RegExp(`\\]\\s*${id}\\s*\\|`).test(l));
   const text = (own ?? lines.join(' ')).replace(/\s+/g, ' ');
@@ -1133,7 +1132,7 @@ export function renderStatus(L, consent = undefined) {
   return lines.join('\n');
 }
 
-export function renderNext(L) {
+function renderNext(L) {
   if (L.run.status === 'waiting_user') return `Waiting on the user: ${L.run.waiting?.question ?? ''}`;
   if (L.run.status !== 'active') return `The run is ${L.run.status}.`;
   const actions = nextActions(L);

@@ -22,7 +22,7 @@ const EMPTY = { tasks: {} };
 export const REVIEW_KINDS = ['code', 'security'];
 
 /** A task's record for one kind; a legacy flat record (fingerprint at top level) reads as `code`. */
-export function reviewRecord(entry, kind = 'code') {
+function reviewRecord(entry, kind = 'code') {
   if (!entry || typeof entry !== 'object') return null;
   if (typeof entry.fingerprint === 'string') return kind === 'code' ? entry : null;
   const rec = entry[kind];
@@ -35,11 +35,11 @@ function normalizeEntry(entry) {
   return entry;
 }
 
-export function reviewPath(root) {
+function reviewPath(root) {
   return `${workspace(root).dot}/review.json`;
 }
 
-export function loadReview(root) {
+function loadReview(root) {
   const data = readJson(reviewPath(root), null);
   return data && typeof data.tasks === 'object' && data.tasks ? data : structuredClone(EMPTY);
 }
@@ -80,7 +80,7 @@ export function changedFiles(root) {
 }
 
 /** sha256 over the sorted paths and their contents (a missing file hashes as '<missing>'). */
-export function fingerprintFiles(root, files) {
+function fingerprintFiles(root, files) {
   const hash = crypto.createHash('sha256');
   for (const rel of [...files].sort()) {
     hash.update(`\0${rel}\0`);
@@ -110,7 +110,7 @@ export function taskFiles(root, task, changed) {
  * reason starts with "skipped". It keeps the task out of an incremental pending list, but a final
  * review (`final: true`) still lists the task, so skipping never removes a task from the final review.
  */
-export function isSkipRecord(rec) {
+function isSkipRecord(rec) {
   return Boolean(rec) && typeof rec.reason === 'string' && /^skipped/i.test(rec.reason);
 }
 
@@ -168,7 +168,7 @@ export function reviewStatus(root, { kind = 'code', final = false } = {}) {
 const runGit = (root, ...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
 
 /** The commit changes are measured against: `base` when given, else the merge base with the default branch, else HEAD, else null. */
-export function resolveBase(root, base = null) {
+function resolveBase(root, base = null) {
   let ref = base;
   if (!ref) {
     for (const cand of ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']) {
@@ -185,7 +185,7 @@ export function resolveBase(root, base = null) {
  * files (their lines). engineering/ is excluded. Outside a git repository nothing can be diffed: `git` is false.
  * Returns { base, git, per_file: { path: lines } }.
  */
-export function diffLines(root, base = null) {
+function diffLines(root, base = null) {
   const inside = runGit(root, 'rev-parse', '--is-inside-work-tree');
   if (inside.status !== 0 || inside.stdout.trim() !== 'true') return { base: base || 'working tree', git: false, per_file: {} };
   const ref = resolveBase(root, base);

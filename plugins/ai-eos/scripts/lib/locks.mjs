@@ -3,7 +3,7 @@
 import { loadConfig } from './config.mjs';
 import { taskEstimateMs, taskMinutes } from './estimate.mjs';
 import { appendEvent } from './events.mjs';
-import { anyOverlap, matchAny } from './glob.mjs';
+import { anyOverlap } from './glob.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { loadPlan, PLUGIN_PREFIX } from './plan.mjs';
@@ -141,16 +141,4 @@ export function annotateLocks(root, { staleMinutes = 45, now = Date.now(), confi
     const overdue = Boolean(estimate && Number.isFinite(factor) && elapsedMs > factor * estimate);
     return { ...l, idle_minutes: idle, stale: idle >= staleMinutes, elapsed_minutes: Math.round(elapsedMs / 60000), estimate_ms: estimate, overdue };
   });
-}
-
-export function lockForAgent(locks, agentId) {
-  return locks.locks.find((l) => l.agent_id === agentId) || null;
-}
-
-export function lockOwningPath(locks, relPath) {
-  return locks.locks.find((l) => matchAny(relPath, l.files_owned, ANCHORED)) || null;
-}
-
-export function pathOwnedBy(lock, relPath) {
-  return matchAny(relPath, lock.files_owned, ANCHORED);
 }

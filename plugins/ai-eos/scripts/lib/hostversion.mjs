@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 
 export const MIN_HOST_VERSION = '2.1.314';
 /** What the plugin needs from the host, named in the upgrade message. */
-export const HOST_FEATURES = 'UserPromptExpansion hooks (typed approvals), onFailure:"block" on PreToolUse guards, and plugin modules';
+const HOST_FEATURES = 'UserPromptExpansion hooks (typed approvals), onFailure:"block" on PreToolUse guards, and plugin modules';
 const VERSION = /(\d+)\.(\d+)\.(\d+)/;
 const PROBE_TIMEOUT_MS = 3000;
 const TRANSCRIPT_BYTES = 64 * 1024;

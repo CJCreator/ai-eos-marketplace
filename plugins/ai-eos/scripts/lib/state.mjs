@@ -76,7 +76,7 @@ export function newState({ workflowId } = {}) {
 }
 
 /** Refuse a state document written by another schema version (older: needs `aieos migrate`; newer: plugin too old). */
-export function assertStateVersion(state) {
+function assertStateVersion(state) {
   const problem = versionProblem('workflow-state', state?.schema_version, 'state.json');
   if (problem) throw new RuleError(problem);
 }
@@ -187,15 +187,6 @@ export function setTaskState(root, taskId, to, { actor, reason = '', extra = {} 
 
 export function taskState(state, taskId) {
   return state?.tasks?.[taskId]?.state || 'PENDING';
-}
-
-export function bumpCounter(root, name) {
-  return updateJson(workspace(root).state, null, (state) => {
-    if (!state) return 0;
-    state.counters = state.counters || {};
-    state.counters[name] = (state.counters[name] || 0) + 1;
-    return state.counters[name];
-  });
 }
 
 export const RELEASE_STATUSES = ['NOT_STARTED', 'PREPARED', 'AWAITING_APPROVAL', 'APPROVED', 'DEPLOYED', 'VALIDATED'];

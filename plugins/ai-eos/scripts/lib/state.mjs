@@ -2,6 +2,7 @@
 // History is append-only; illegal transitions throw.
 import { RuleError } from './errors.mjs';
 import { appendEvent } from './events.mjs';
+import { applyDeferredAnswers, RUNNABLE_STATES } from './inbox.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { notifyTransition } from './notify.mjs';
 import { workspace } from './paths.mjs';
@@ -146,6 +147,10 @@ export function setWorkflowState(root, to, { actor, reason = '' }) {
     refreshProgress(root);
     // BLOCKED / COMPLETED reach the developer outside the terminal (lib/notify.mjs; a no-op without channels).
     notifyTransition(root, { from, to, reason });
+    // Back to work: answers given while the workflow was not runnable free their BLOCKED tasks now (lib/inbox.mjs).
+    if (RUNNABLE_STATES.includes(to) && !RUNNABLE_STATES.includes(from)) {
+      try { applyDeferredAnswers(root); } catch { /* the answer stays recorded; `aieos lock release <T>` applies it */ }
+    }
   }
   return result;
 }

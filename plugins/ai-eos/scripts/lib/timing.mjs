@@ -457,7 +457,10 @@ export const GUARD_PAIR_MS = 10 * 1000;
 const isGuardAsk = (p) => Boolean(p) && p.source === 'guard' && p.decision !== 'park';
 
 /** A Notification-hook line (no command of its own; the tool is named in the message). */
-const isNotificationLine = (p) => Boolean(p) && p.source !== 'guard' && typeof p.command !== 'string' && typeof p.tool !== 'string';
+const isNotificationLine = (p) => Boolean(p) && p.source !== 'guard' && p.source !== 'paired' && typeof p.command !== 'string' && typeof p.tool !== 'string';
+
+/** A pairing marker: a line of source 'paired' that names the Notification line (`note_id`) it paired with a guard ask. */
+const isPairMarker = (p) => Boolean(p) && p.source === 'paired';
 
 /**
  * Could this Notification line be the prompt of this guard ask? Same tool, at most GUARD_PAIR_MS apart,
@@ -477,6 +480,15 @@ export function pairsWithGuard(guard, note, { tool = null } = {}) {
  * Notification line it pairs with. Returns { prompts, duplicates } (prompts in their original order).
  */
 export function dedupePrompts(log) {
+  // A log with pairing markers: a marker names the one note it paired (`note_id`), and only that note is dropped.
+  // Unmarked notes are always kept, so a prompt the hook could not pair is never lost. Markers stay in the output,
+  // so de-duplicating the output again drops nothing more.
+  if (log.some(isPairMarker)) {
+    const named = new Set(log.filter(isPairMarker).map((m) => m.note_id));
+    const droppedNotes = new Set(log.flatMap((p, i) => (isNotificationLine(p) && typeof p.id === 'string' && named.has(p.id) ? [i] : [])));
+    return { prompts: log.filter((_, i) => !droppedNotes.has(i)), duplicates: droppedNotes.size };
+  }
+  // A log without markers (written before they existed): the older pairing, which can drop a note that is not a duplicate.
   const dropped = new Set();
   const notes = log.map((p, i) => ({ p, i })).filter(({ p }) => isNotificationLine(p));
   for (const g of log) {
@@ -500,7 +512,8 @@ export function dedupePrompts(log) {
  * A Notification line that duplicates a guard ask (dedupePrompts) is not counted: `duplicates` says how many.
  */
 export function buildPromptsReport(root, { prompts = null, events = null, allowed = null } = {}) {
-  const { prompts: log, duplicates } = dedupePrompts(prompts ?? promptLog(root));
+  const { prompts: deduped, duplicates } = dedupePrompts(prompts ?? promptLog(root));
+  const log = deduped.filter((p) => !isPairMarker(p)); // markers are bookkeeping, never prompts
   let tools = events;
   if (tools === null) {
     try { tools = readEvents(root, { types: ['tool'] }); } catch { tools = []; }

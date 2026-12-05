@@ -72,7 +72,10 @@ runHook('subagent-stop', async (input) => {
   if (!ws) return;
   logStop();
   const result = storeReport(root, normalized, { agentId: input.agent_id, agentType });
-  const parts = [`AI-EOS captured ${normalized.task_id} report (${normalized.status})`];
+  // A superseded report is kept in history only (the running agent owns the task): say so, do not claim a capture.
+  const parts = [result.superseded
+    ? `AI-EOS kept ${normalized.task_id} report (${normalized.status}) in history only: the task is held by another agent`
+    : `AI-EOS captured ${normalized.task_id} report (${normalized.status})`];
   if (result.transition) parts.push(`task ${result.transition}${normalized.status === 'partial' ? ' (partial: it resumes with what this report covered)' : ''}`);
   if (result.findings_added.length) parts.push(`findings ${result.findings_added.join(', ')}`);
   const released = releaseOwn();

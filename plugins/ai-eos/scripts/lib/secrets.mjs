@@ -14,22 +14,26 @@ const SECRET_RULES = [
   { id: 'aws-access-key-id', severity: 'high', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g },
   { id: 'aws-secret-access-key', severity: 'high', re: /\b(?:aws_)?secret_?access_?key["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?/gi, secret: 1 },
   { id: 'aws-session-token', severity: 'high', re: /\baws_session_token["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{16,})["']?/gi, secret: 1 },
-  { id: 'github-token', severity: 'high', re: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})(?![A-Za-z0-9_])/g },
-  { id: 'gitlab-token', severity: 'high', re: /\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_])/g },
-  { id: 'slack-token', severity: 'high', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])/g },
+  // Variable-length prefixed tokens take the whole run of token characters (no trailing lookahead): a body may end in
+  // "-" or "_" and is still redacted, and a run is never cut short. A failed match costs at most its minimum length.
+  { id: 'github-token', severity: 'high', re: /\b(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{60,})/g },
+  { id: 'gitlab-token', severity: 'high', re: /\bglpat-[A-Za-z0-9_-]{20,}/g },
+  { id: 'slack-token', severity: 'high', re: /\bxox[abprs]-[A-Za-z0-9_-]{10,}/g },
   { id: 'slack-webhook', severity: 'high', re: /\bhooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]{12,}/g },
-  { id: 'stripe-key', severity: 'high', re: /\b[rs]k_(?:live|test)_[A-Za-z0-9]{20,}(?![A-Za-z0-9_])/g },
+  { id: 'stripe-key', severity: 'high', re: /\b[rs]k_(?:live|test)_[A-Za-z0-9_]{20,}/g },
   { id: 'google-api-key', severity: 'high', re: /\bAIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])/g },
-  { id: 'anthropic-key', severity: 'high', re: /\bsk-ant-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_])/g },
-  { id: 'openai-key', severity: 'high', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_])/g },
-  { id: 'npm-token', severity: 'high', re: /\bnpm_[A-Za-z0-9]{36,}(?![A-Za-z0-9_])/g },
+  { id: 'anthropic-key', severity: 'high', re: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
+  { id: 'openai-key', severity: 'high', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g },
+  { id: 'npm-token', severity: 'high', re: /\bnpm_[A-Za-z0-9_]{36,}/g },
   { id: 'npmrc-auth-token', severity: 'high', re: /_authToken\s*=\s*["']?([^\s"']{8,})/g, secret: 1 },
-  { id: 'sendgrid-key', severity: 'high', re: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_])/g },
-  { id: 'huggingface-token', severity: 'high', re: /\bhf_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])/g },
+  { id: 'sendgrid-key', severity: 'high', re: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g },
+  { id: 'huggingface-token', severity: 'high', re: /\bhf_[A-Za-z0-9_]{30,}/g },
   { id: 'twilio-key', severity: 'high', re: /\bSK[0-9a-f]{32}(?![A-Za-z0-9_])/g },
   { id: 'azure-account-key', severity: 'high', re: /\bAccountKey=([A-Za-z0-9+/=]{40,})/g, secret: 1 },
-  { id: 'jwt', severity: 'medium', re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_])/g },
-  { id: 'credential-url', severity: 'high', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:([^\s@'"]+)@[^\s'"]+/gi, secret: 1 },
+  // The scheme and JWT rules start only at the beginning of a run of token characters: a start inside a run (after a
+  // dash or dot) would rescan the rest of the run, which made a long input quadratic. Parts are bounded for the same reason.
+  { id: 'jwt', severity: 'medium', re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g },
+  { id: 'credential-url', severity: 'high', re: /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]{1,256}:([^\s@'"]{1,256})@[^\s'"]+/gi, secret: 1 },
   {
     id: 'generic-secret-assignment',
     severity: 'medium',
@@ -47,7 +51,8 @@ const REDACT_ONLY_RULES = [
   { id: 'docker-auth', re: /"auth"\s*:\s*"([A-Za-z0-9+/=]{16,})"/g, secret: 1 },
   {
     id: 'name-value-secret',
-    re: /\b[A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_-]*\s*=\s*(?![$(<])([^\s;&|'"]{6,})/gi,
+    // Starts only at the beginning of a run of name characters (see the note on SECRET_RULES); the name tail is bounded.
+    re: /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_-]{0,128}\s*=\s*(?![$(<])([^\s;&|'"]{6,})/gi,
     secret: 1,
   },
 ];
@@ -56,7 +61,8 @@ const REDACT_ONLY_RULES = [
 const KEY_BLOCK = /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
 
 // Values that look like secrets but are placeholders.
-const PLACEHOLDER = /(?:x{6,}|\*{4,}|<[^>]+>|\$\{[^}]+\}|changeme|example|placeholder|dummy|your[_-]|redacted|test[_-]?(?:key|token|secret))/i;
+// The bracketed forms are bounded so that a long value of '<' characters cannot make the test quadratic.
+const PLACEHOLDER = /(?:x{6,}|\*{4,}|<[^>]{1,200}>|\$\{[^}]{1,200}\}|changeme|example|placeholder|dummy|your[_-]|redacted|test[_-]?(?:key|token|secret))/i;
 // A [REDACTED:<rule>] marker inserted by an earlier rule is not part of the value (its word "redacted" is no placeholder).
 const REDACTED_MARKER = /\[REDACTED:[^\]]*\]/g;
 // A value that is only a marker has nothing left to redact.

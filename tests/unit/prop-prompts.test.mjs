@@ -54,12 +54,17 @@ test('P09 dedupePrompts drops only paired Notification lines, at most one per gu
   }, { runs: 400 });
 });
 
-test('P09 de-duplicating an already de-duplicated log drops nothing more', { todo: 'PROP: dedupePrompts is not idempotent: one guard ask and two Notification lines for the same tool within 10 s lose one line per pass, so a log the Notification hook already de-duplicated (it skips the line it pairs) loses an unrelated prompt in `report prompts`' }, () => {
-  const log = toLog([
-    { source: 'guard', decision: 'ask', tool: 'Bash', agent_type: null, sec: 0, command: 'rm x' },
-    { source: 'notification', tool: 'Bash', agent_type: null, sec: 1 },
-    { source: 'notification', tool: 'Bash', agent_type: null, sec: 2 },
-  ]);
+// The log as the Notification hook writes it once it marks pairs: the guard ask, the Notification line it paired (with
+// an id) and a 'paired' marker naming that line, then a second Notification line the hook could not pair (an unrelated
+// prompt, which must survive every pass).
+test('P09 de-duplicating an already de-duplicated log drops nothing more', () => {
+  const at = (sec) => new Date(T0 + sec * 1000).toISOString();
+  const log = [
+    { at: at(0), source: 'guard', decision: 'ask', tool: 'Bash', command: 'rm x' },
+    { at: at(1), source: 'notification', id: 'n1', message: 'Claude needs your permission to use Bash' },
+    { at: at(1), source: 'paired', pair_id: `${at(0)}|Bash|rm x`, note_id: 'n1' },
+    { at: at(2), source: 'notification', id: 'n2', message: 'Claude needs your permission to use Bash' },
+  ];
   const once = dedupePrompts(log).prompts;
   assert.deepEqual(dedupePrompts(once).prompts, once);
 });

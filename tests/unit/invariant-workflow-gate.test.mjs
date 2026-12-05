@@ -12,7 +12,7 @@ import { run as archiveCmd } from '../../plugins/ai-eos/scripts/cmd/archive.mjs'
 import { run as taskCmd } from '../../plugins/ai-eos/scripts/cmd/task.mjs';
 import { addFinding } from '../../plugins/ai-eos/scripts/lib/findings.mjs';
 import { completeIfPassing, evaluateGate } from '../../plugins/ai-eos/scripts/lib/gate.mjs';
-import { openItem } from '../../plugins/ai-eos/scripts/lib/inbox.mjs';
+import { answerItem, openItem } from '../../plugins/ai-eos/scripts/lib/inbox.mjs';
 import { TASK_STATES, loadState } from '../../plugins/ai-eos/scripts/lib/state.mjs';
 import { cleanup } from '../helpers/env.mjs';
 import { T1, gateProject, restoreTree, snapshotTree } from '../helpers/engine-model.mjs';
@@ -124,13 +124,29 @@ describe('INV-34 what the gate does NOT look at (single faults under which it st
     assert.equal(g.ok, true);
     assert.equal(g.notes.length, 1);
   });
-  test('COUNTEREXAMPLE: an open inbox question that blocks the task (category security) does not fail the gate', () => {
-    const g = withFault(() => openItem(dir, { kind: 'question', summary: 'Is the endpoint safe to expose?', blocks: [T1], category: 'security' }));
-    assert.equal(g.ok, true, 'if this starts failing the gate now reads the inbox: move INV-34 to "holds"');
-  });
-  test('the gate fails while an open inbox item blocks one of its tasks', { todo: 'INV-34: lib/gate.mjs never reads inbox.json; an open item (even a security question) whose task is already VERIFIED does not stop `aieos gate --complete`' }, () => {
+  test('the gate fails while an open inbox item blocks one of its tasks (an open security question about the VERIFIED task)', () => {
+    // The original counterexample: this passed the gate.
     const g = withFault(() => openItem(dir, { kind: 'question', summary: 'Is the endpoint safe to expose?', blocks: [T1], category: 'security' }));
     assert.equal(g.ok, false);
+    const line = g.unmet.find((u) => u.startsWith('Inbox item D-'));
+    assert.ok(line, g.unmet.join('\n'));
+    assert.match(line, new RegExp(`holds ${T1}`));
+    assert.match(line, /\/ai-eos:decide D-\d+ /);
+  });
+  test('an open waiver question holds the whole plan: the gate fails even when it names no task', () => {
+    const g = withFault(() => openItem(dir, { kind: 'question', summary: 'Waive the e2e category?', category: 'waiver', options: ['waive', 'keep'] }));
+    assert.equal(g.ok, false);
+    assert.ok(g.unmet.some((u) => /Inbox item D-\d+ \(question, waiver\) is open and holds the plan/.test(u)), g.unmet.join('\n'));
+  });
+  test('an open inbox item that blocks no task is a note, not a failure; an answered blocking item does not fail the gate', () => {
+    const g = withFault(() => openItem(dir, { kind: 'other', summary: 'verify clock expired', options: ['continue'], blocks: [] }));
+    assert.equal(g.ok, true, g.unmet.join('\n'));
+    assert.ok(g.notes.some((n) => /open inbox item\(s\) that block no task: D-\d+/.test(n)), g.notes.join('\n'));
+    const h = withFault(() => { const it = openItem(dir, { kind: 'other', summary: 'Decide', blocks: [T1], options: ['ok', 'deny'] }); answerItem(dir, it.id, 'ok', { by: 'dev' }); });
+    assert.equal(h.ok, true, h.unmet.join('\n'));
+    // An item that names a task outside the plan blocks nothing the gate covers.
+    const k = withFault(() => openItem(dir, { kind: 'other', summary: 'Old task', blocks: ['ZZ-999'], options: ['ok'] }));
+    assert.equal(k.ok, true, k.unmet.join('\n'));
   });
 });
 

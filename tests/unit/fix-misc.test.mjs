@@ -57,18 +57,17 @@ test('dedupePrompts: a Notification line more than 10 seconds from the guard ask
   assert.deepEqual(dedupePrompts(log).prompts, log);
 });
 
-test('dedupePrompts with markers: only the note a marker names is dropped; an unmarked note after it is kept', () => {
+test('dedupePrompts with claims: a claimed guard ask takes no line, so an unrelated prompt 3 s later is kept', () => {
   const at = (sec) => new Date(Date.parse('2026-12-01T10:00:00.000Z') + sec * 1000).toISOString();
-  const log = [
-    { at: at(0), source: 'guard', decision: 'ask', tool: 'Bash', command: 'rm x' },
-    { at: at(1), source: 'notification', id: 'n1', message: 'Claude needs your permission to use Bash' },
-    { at: at(1), source: 'paired', pair_id: 'g1', note_id: 'n1' },
-    { at: at(2), source: 'notification', id: 'n2', message: 'Claude needs your permission to use Bash' },
-  ];
-  const once = dedupePrompts(log);
-  assert.equal(once.duplicates, 1);
-  assert.deepEqual(once.prompts, [log[0], log[2], log[3]]);
-  assert.deepEqual(dedupePrompts(once.prompts).prompts, once.prompts, 'a second pass changes nothing');
+  const guard = { at: at(0), source: 'guard', decision: 'ask', tool: 'Bash', command: 'rm x' };
+  const unrelated = { at: at(3), source: 'notification', message: 'Claude needs your permission to use Bash' };
+  const log = [guard, unrelated];
+  // Without claims the legacy pairing drops the unrelated line (the bug); the hook's claim keeps it.
+  assert.equal(dedupePrompts(log).duplicates, 1);
+  const claimed = dedupePrompts(log, [`${guard.at}|Bash|rm x`]);
+  assert.equal(claimed.duplicates, 0);
+  assert.deepEqual(claimed.prompts, log);
+  assert.deepEqual(claimed.paired, []);
 });
 
 test('redaction: a slack token whose body ends in "-" and is followed by "_" is redacted (base behaviour kept)', () => {

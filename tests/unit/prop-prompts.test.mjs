@@ -54,17 +54,23 @@ test('P09 dedupePrompts drops only paired Notification lines, at most one per gu
   }, { runs: 400 });
 });
 
-// The log as the Notification hook writes it once it marks pairs: the guard ask, the Notification line it paired (with
-// an id) and a 'paired' marker naming that line, then a second Notification line the hook could not pair (an unrelated
-// prompt, which must survive every pass).
+// Pass one pairs the guard ask with its nearest Notification line and returns the guard ids it paired (`paired`, the
+// claims the Notification hook writes to prompts-paired.json). Pass two, with those claims, drops nothing more.
 test('P09 de-duplicating an already de-duplicated log drops nothing more', () => {
-  const at = (sec) => new Date(T0 + sec * 1000).toISOString();
-  const log = [
-    { at: at(0), source: 'guard', decision: 'ask', tool: 'Bash', command: 'rm x' },
-    { at: at(1), source: 'notification', id: 'n1', message: 'Claude needs your permission to use Bash' },
-    { at: at(1), source: 'paired', pair_id: `${at(0)}|Bash|rm x`, note_id: 'n1' },
-    { at: at(2), source: 'notification', id: 'n2', message: 'Claude needs your permission to use Bash' },
-  ];
-  const once = dedupePrompts(log).prompts;
-  assert.deepEqual(dedupePrompts(once).prompts, once);
+  const log = toLog([
+    { source: 'guard', decision: 'ask', tool: 'Bash', agent_type: null, sec: 0, command: 'rm x' },
+    { source: 'notification', tool: 'Bash', agent_type: null, sec: 1 },
+    { source: 'notification', tool: 'Bash', agent_type: null, sec: 2 },
+  ]);
+  const first = dedupePrompts(log);
+  assert.equal(first.duplicates, 1);
+  assert.deepEqual(dedupePrompts(first.prompts, first.paired).prompts, first.prompts);
+});
+
+test('P09 with the claims of a first pass, de-duplicating again drops nothing more', () => {
+  forAll(array(line, { maxLength: 10 }), (lines) => {
+    const log = toLog(lines);
+    const first = dedupePrompts(log);
+    assert.deepEqual(dedupePrompts(first.prompts, first.paired).prompts, first.prompts);
+  }, { runs: 400 });
 });

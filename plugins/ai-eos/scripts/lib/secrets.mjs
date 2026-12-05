@@ -226,9 +226,13 @@ const REDACT_ONLY_RULES = [
 const KEY_BLOCK = /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
 
 // Values that look like secrets but are placeholders.
-const PLACEHOLDER = /(?:x{6,}|\*{4,}|<[^>]+>|\$\{[^}]+\}|changeme|example|placeholder|dummy|your[_-]|redacted|test[_-]?(?:key|token|secret))/i;
+// The bracket forms are bounded (200 characters, no nested brackets): an unbounded [^>]+ or [^}]+ rescans the rest of a
+// long value from every "<" or "${", which is quadratic. Realistic placeholders (<your-password>, ${PASSWORD},
+// ${DB_PASS:-x}) are far shorter than the bound.
+const PLACEHOLDER = /(?:x{6,}|\*{4,}|<[^<>]{1,200}>|\$\{[^{}]{1,200}\}|changeme|example|placeholder|dummy|your[_-]|redacted|test[_-]?(?:key|token|secret))/i;
 // A [REDACTED:<rule>] marker inserted by an earlier rule is not part of the value (its word "redacted" is no placeholder).
-const REDACTED_MARKER = /\[REDACTED:[^\]]*\]/g;
+// Rule ids are short, so the marker body is bounded too (an unbounded one rescans from every "[REDACTED:").
+const REDACTED_MARKER = /\[REDACTED:[^\]]{0,100}\]/g;
 // A value that is only a marker has nothing left to redact.
 const isPlaceholder = (value) => {
   const rest = String(value).replace(REDACTED_MARKER, ' ');
@@ -263,10 +267,12 @@ export function findSecrets(text) {
   const findings = [];
   const lines = String(text).split(/\r?\n/);
   lines.forEach((line, i) => {
+    let hash = null; // the line's hash is computed once, for the first finding on it
     for (const rule of SECRET_RULES) {
       for (const m of matchesOf(rule, line)) {
         if (!isPlaceholder(secretOf(rule, m))) {
-          findings.push({ rule: rule.id, severity: rule.severity, line: i + 1, preview: preview(m[1] || m[0]), hash: lineHash(line) });
+          hash ??= lineHash(line);
+          findings.push({ rule: rule.id, severity: rule.severity, line: i + 1, preview: preview(m[1] || m[0]), hash });
         }
       }
     }

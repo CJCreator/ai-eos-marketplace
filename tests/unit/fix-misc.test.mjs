@@ -82,6 +82,8 @@ test('redaction: a prefixed variable-length token takes the whole run, even when
 // Timing: every input is 1 MB. Each adversarial kind used to be quadratic (a rule restarted its scan at every dash or
 // dot boundary inside one long run); each call must finish in under a second.
 const MB = 1_000_000;
+/** `unit` repeated to exactly 1 MB (the last copy cut short). */
+const filled = (unit) => unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
 const ADVERSARIAL = {
   'sk-': 'sk-'.repeat(MB / 3),
   'SG.': 'SG.'.repeat(MB / 3),
@@ -95,6 +97,15 @@ const ADVERSARIAL = {
   'PEM header': '-----BEGIN PRIVATE KEY-----\n'.repeat(MB / 30),
   'name=<': 'password=<'.repeat(MB / 11),
   'normal text': 'the quick brown fox jumps over the lazy dog 0123456789 '.repeat(MB / 56),
+  // Many findings on one line: each finding used to hash the whole line, and the placeholder brackets rescanned.
+  'many jwt findings on one line': filled('eyJaaaaaaaaaa.eyJbbbbbbbbbb.cccccccccc '),
+  'many credential-url findings on one line': filled('a://u:pass@h '),
+  'many ghp_ findings on one line': filled(`ghp_${'a'.repeat(36)} `),
+  'many api_key:" findings on one line': filled('api_key:"abcdefgh" '),
+  'many PEM headers on one line': filled('-----BEGIN PRIVATE KEY----- '),
+  'password=x${${ placeholder': `password=x${'${'.repeat(MB / 2)}`,
+  'password=<<<< placeholder': `password=${'<'.repeat(MB)}`,
+  '<<<< placeholder': '<'.repeat(MB),
 };
 for (const [name, text] of Object.entries(ADVERSARIAL)) {
   test(`timing: findSecrets and redact of 1 MB of ${name} each take under 1 s`, () => {

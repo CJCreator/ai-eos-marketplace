@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { normalizeAbs, relToRoot } from '../../plugins/ai-eos/scripts/lib/paths.mjs';
 import { findSecrets, redact } from '../../plugins/ai-eos/scripts/lib/secrets.mjs';
 import { dedupePrompts } from '../../plugins/ai-eos/scripts/lib/timing.mjs';
+import { bound } from '../helpers/perf.mjs';
 
 test('redaction: a dash-ended token followed by punctuation is redacted (the boundary is not a word character)', () => {
   for (const token of [`SG.${'a'.repeat(16)}.${'b'.repeat(16)}-`, `sk-ant-${'a'.repeat(19)}-`, `glpat-${'a'.repeat(19)}-`]) {
@@ -109,12 +110,12 @@ const ADVERSARIAL = {
   '<<<< placeholder': '<'.repeat(MB),
 };
 for (const [name, text] of Object.entries(ADVERSARIAL)) {
-  test(`timing: findSecrets and redact of 1 MB of ${name} each take under 1 s`, () => {
+  test(`timing: findSecrets and redact of 1 MB of ${name} each take under 1 s (with AIEOS_PERF=1)`, () => {
     for (const [fn, label] of [[(t) => findSecrets(t), 'findSecrets'], [(t) => redact(t), 'redact']]) {
       const started = performance.now();
       fn(text);
       const ms = performance.now() - started;
-      assert.ok(ms < 1000, `${label} took ${ms.toFixed(0)} ms`);
+      assert.ok(ms < bound(1000), `${label} took ${ms.toFixed(0)} ms`);
     }
   });
 }

@@ -13,6 +13,7 @@ import { explainCommand } from '../../plugins/ai-eos/scripts/lib/guardctx.mjs';
 import { actorOf } from '../../plugins/ai-eos/scripts/lib/policy.mjs';
 import { parseCommand } from '../../plugins/ai-eos/scripts/lib/shell.mjs';
 import { cleanup, decisionOf, hook, readJson, tempProject, write } from '../helpers/env.mjs';
+import { PERF, bound } from '../helpers/perf.mjs';
 
 const ACTORS = {
   main: () => actorOf(null, null),
@@ -234,7 +235,7 @@ describe('everyday commands stay allowed', () => {
   });
 });
 
-describe('caps: everything is linear and any input up to 100 KB is judged in under 300 ms', () => {
+describe('caps: everything is linear and any input up to 100 KB is judged in under 300 ms (timings with AIEOS_PERF=1)', () => {
   const cases = {
     'a huge array index': 'a[99999999]=x; cat "${a[@]}"',
     '120 arrays of 2000 elements': Array.from({ length: 120 }, () => `a=(${'x '.repeat(2000)}); echo "\${a[@]}"`).join('; ').slice(0, 100 * 1024),
@@ -247,11 +248,8 @@ describe('caps: everything is linear and any input up to 100 KB is judged in und
     '25000 open array parentheses': 'a=('.repeat(25000) + 'x',
     '25000 nested array parentheses': `${'a=('.repeat(25000)}x${')'.repeat(25000)}`,
   };
-  // 300 ms is the target on a developer machine (every case here takes under 160 ms on one). Shared CI runners are
-  // three to five times slower, and differently so per input (scaling by a reference input left this check flaky), so
-  // the bound is the same 1500 ms the other perf tests in this file use. A hang or quadratic growth still fails it:
-  // before the fixes these inputs took seconds or overflowed the stack.
-  const budgetMs = () => 1500;
+  // 300 ms on a developer machine with AIEOS_PERF=1 (every case takes under 160 ms on one); a hang guard otherwise.
+  const budgetMs = () => bound(300);
   for (const [name, command] of Object.entries(cases)) {
     test(name, () => {
       decide('echo warm', 'impl');
@@ -533,8 +531,8 @@ describe('fifth round: what the guard cannot fully understand is UNKNOWN in both
     // already past 150 ms at 100 KB, so the ratio is checked above that. Every input must stay under 1500 ms.
     for (const [name, make] of Object.entries(inputs)) {
       const [quarter, full] = fastestPair(make(25 * 1024), make(100 * 1024));
-      assert.ok(full < 1500, `${name}: ${full.toFixed(0)} ms at 100 KB`);
-      if (full >= 150) assert.ok(full / Math.max(quarter, 5) < 10, `${name}: ${quarter.toFixed(0)} ms at 25 KB, ${full.toFixed(0)} ms at 100 KB`);
+      assert.ok(full < bound(1500), `${name}: ${full.toFixed(0)} ms at 100 KB`);
+      if (PERF && full >= 150) assert.ok(full / Math.max(quarter, 5) < 10, `${name}: ${quarter.toFixed(0)} ms at 25 KB, ${full.toFixed(0)} ms at 100 KB`);
     }
   });
 });
@@ -632,7 +630,7 @@ describe('sixth round: `<<` inside arithmetic is a shift, and brace expansion is
         runs.push(performance.now() - started);
       }
       const ms = runs.sort((a, b) => a - b)[1];
-      assert.ok(ms < 1500, `${name}: ${ms.toFixed(0)} ms at 100 KB`);
+      assert.ok(ms < bound(1500), `${name}: ${ms.toFixed(0)} ms at 100 KB`);
     }
   });
 });

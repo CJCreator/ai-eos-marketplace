@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { commandVerdict, decide, touchesConsent, commitApprovalIn } from '../../plugins/swarm-orchestrator/scripts/safety-hook.mjs';
 import { planFromInput, save } from '../../plugins/swarm-orchestrator/scripts/ledger.mjs';
+import { bound } from '../helpers/perf.mjs';
 
 delete process.env.SWARM_ROOT;
 delete process.env.CLAUDE_PROJECT_DIR;
@@ -260,7 +261,7 @@ test('a reversed class does not throw: a read of [z-a]/x is allowed during a run
 // ------------------------------------------------------------------ timing: each must finish under 500 ms
 
 const timed = (fn) => { const t0 = performance.now(); const r = fn(); return { r, ms: performance.now() - t0 }; };
-const FAST = 500;
+const FAST = bound(500); // 500 ms with AIEOS_PERF=1, a hang guard otherwise (tests/helpers/perf.mjs)
 
 test('a brace list of 30 pairs followed by git push still blocks, and quickly', () => {
   const braces = '{a,b}'.repeat(30);

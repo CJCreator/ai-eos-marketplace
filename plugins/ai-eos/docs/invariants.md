@@ -189,6 +189,13 @@ normalisation), INV-65 (`archive --force` twice), INV-72 (doctor and cross-file 
 behaviours, the BLOCKED zombie lock (INV-12: a `task set BLOCKED` keeps the lock until `lock sweep`) and INV-15 (a
 VERIFIED task re-locked for rework, a passing counterexample test).
 
+## Speed bounds (`AIEOS_PERF=1`)
+
+The wall-clock limits on hostile inputs (the guard: 300 ms per input and 1500 ms at 100 KB with linear growth; redaction:
+1 s per 1 MB; the Swarm safety hook: 500 ms) apply with `AIEOS_PERF=1`, on a quiet machine. Shared CI runners are 3 to
+10 times slower and vary per input, so a default run still judges every one of those inputs and checks its decision,
+with only a 10 s hang guard (`tests/helpers/perf.mjs`).
+
 ## Deep run (`AIEOS_DEEP=1`)
 
 After the fixes, `AIEOS_DEEP=1 node --test` on the guard, task-locks, inbox-tasks and freshness files: 0 failures,

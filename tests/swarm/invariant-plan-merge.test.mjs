@@ -135,7 +135,7 @@ test('SWARM-INV 1: fixed cases: a 2-cycle, a 3-cycle and a self-loop are refused
 
 // Premise changed from the todo: "after" is not a plan key at all (it is computed), so ANY item carrying it is refused,
 // not only one naming an unknown id. The refusal message points to "needs".
-test('SWARM-INV 1: an "after" list in a plan is refused, with a message to use "needs" (was a todo: the key was ignored and the order dropped)', () => {
+test('SWARM-INV 1: an "after" list in a plan is refused, with a message to use "needs"', () => {
   const plan = { goal: { title: 'After key is refused today' }, items: [{ id: 'a', title: 'A', files: ['src/a/'], check: 'npm test', after: ['zz'] }] };
   assert.throws(() => planFromInput(plan, {}), (e) => REFUSED(e) && /"after".*"needs"/.test(e.message), 'an "after" list naming "zz" was accepted');
 });
@@ -209,7 +209,7 @@ test('SWARM-INV 2: a parent folder overlaps and owns its children, a child never
   }
 });
 
-test('SWARM-INV 2: a "." segment in the middle of a path is the same folder ("src/./email" does not overlap "src/email/x.js" today)', () => {
+test('SWARM-INV 2: a "." segment in the middle of a path is the same folder ("src/./email" overlaps and owns "src/email/x.js")', () => {
   assert.equal(filesOverlap('src/./email', 'src/email/x.js'), true, 'items owning src/./email and src/email/x.js were judged not to clash');
   assert.equal(owns(['src/./email'], 'src/email/x.js'), true, 'owns() does not match "src/./email" against "src/email/x.js"');
 });
@@ -346,12 +346,12 @@ test('SWARM-INV 3: preview leaves a session-stamped folder alone, except that it
   pinMtimes(dir);
   const before = snapshot(dir);
   must(sh(dir, 'preview', '--plan', planAt(dir, 'preview.json')));
+  assert.equal(before['.gitignore'], undefined, 'precondition: this state has no .gitignore yet');
   const after = snapshot(dir);
-  const gitignore = after['.gitignore'];
-  delete after['.gitignore'];
-  delete before['.gitignore'];
-  assert.deepEqual(after, before, 'preview changed something under .swarm/ other than .gitignore');
-  if (gitignore) assert.equal(gitignore.bytes, '*\n', 'the .gitignore preview writes must contain "*"');
+  assert.equal(after['.gitignore']?.bytes, '*\n', 'preview must write .swarm/.gitignore containing "*"');
+  const rest = { ...after };
+  delete rest['.gitignore']; // the one file preview may add
+  assert.deepEqual(rest, before, 'preview changed something under .swarm/ other than .gitignore');
 });
 
 // ------------------------------------------------------------------ 4. the merge question
@@ -493,12 +493,12 @@ holds(INVARIANTS[1].name);
 holds(INVARIANTS[2].name);
 holds(INVARIANTS[5].name);
 
-test('SWARM-INV 4: approve-merge and decline-merge cannot both succeed (COUNTEREXAMPLE, shortest: ask, turn, approve, ask, turn, decline)', (t) => {
+test('SWARM-INV 4: approve-merge and decline-merge cannot both succeed (the shortest trace that once broke it: ask, turn, approve, ask, turn, decline)', (t) => {
   const v = merge(t, 6).violations.find((x) => x.invariant === INVARIANTS[3].name);
   assert.equal(v, undefined, v && `${v.reason}; shortest trace: ${v.trace.join(' -> ')}`);
 });
 
-test('SWARM-INV 4: the merge question is asked once (COUNTEREXAMPLE, shortest: ask, turn, approve, ask)', (t) => {
+test('SWARM-INV 4: the merge question is asked once (the shortest trace that once broke it: ask, turn, approve, ask)', (t) => {
   const v = merge(t, 6).violations.find((x) => x.invariant === INVARIANTS[4].name);
   assert.equal(v, undefined, v && `${v.reason}; shortest trace: ${v.trace.join(' -> ')}`);
 });

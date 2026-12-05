@@ -86,12 +86,22 @@ function log(L, text) {
 export function normFile(p) {
   const s = String(p).trim().replace(/\\/g, '/');
   const parts = [];
-  for (const seg of s.split('/')) {
+  for (const raw of s.split('/')) {
+    const seg = raw.trim(); // spaces around a segment do not make it a different folder
     if (seg === '' || seg === '.') continue; // "." and doubled or trailing slashes name the same folder, wherever they sit
     if (/[*?[\]{}]/.test(seg)) break;
     parts.push(seg);
   }
   return parts.join('/').toLowerCase(); // '' means the whole project
+}
+
+// The one rule for a path a plan or amend names: project-relative, no drive letter, no ".." segment.
+// Returns the message to show, or null when the path is fine.
+export function badFilePath(f) {
+  const s = String(f).trim().replace(/\\/g, '/');
+  if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return `"${f}" must be project-relative: no leading "/" and no drive letter such as "C:". Write the path from the project root.`;
+  if (s.split('/').some((seg) => seg.trim() === '..')) return `"${f}" goes up a folder with "..". Write the path from the project root.`;
+  return null;
 }
 
 export function filesOverlap(a, b) {
@@ -168,8 +178,8 @@ export function planFromInput(input, opts = {}) {
     for (const f of Array.isArray(it?.files) ? it.files : []) {
       if (typeof f !== 'string') continue;
       if (hasWildcard(f)) errors.push(`${where}: "${f}" is a wildcard pattern. List files, or folders ending in "/".`);
-      // ".." would reach outside the project, so the owned folder could not be checked against the work.
-      if (f.split(/[\\/]/).includes('..')) errors.push(`${where}: "${f}" goes up a folder with "..". Write the path from the project root.`);
+      const bad = badFilePath(f); // a path outside the project cannot be checked against the work
+      if (bad) errors.push(`${where}: ${bad}`);
     }
   });
   items.forEach((it) => {
@@ -297,7 +307,7 @@ export function nextActions(L) {
       // a verifier is running the whole-plan check; nothing to hand out
     } else if (git && !L.run.merge.approved && !L.run.merge.declined) {
       actions.push({ do: 'ask-merge', text: 'Every item is verified on its own branch. Record ask-merge with the question, ask the user once, and end your turn.' });
-    } else if (git && unmerged.length) {
+    } else if (git && unmerged.length && !L.run.merge.declined) { // after a decline nothing is merged, so never tell the coordinator to merge
       actions.push({ do: 'merge', ids: unmerged.map((i) => i.id),
         text: `Merge into the user's branch, in this order, one git command at a time, recording "merged <id>" after each: ` +
           [...unmerged].sort((a, b) => a.wave - b.wave).map((i) => `${i.id} (${i.worker?.branch})`).join(', ') + '.' });
@@ -960,6 +970,8 @@ const COMMANDS = {
     if (!allVerified(L)) die('The whole-plan check comes after every item is verified.');
     const fc = L.run.final_check;
     if (L.run.mode === 'git') {
+      // After a decline the check is skipped (decline-merge set it), so there is nothing to run on a merged result.
+      if (L.run.merge.declined) die('The user declined the merge, so there is no whole-plan check on the merged result. Record finish.');
       if (!L.run.merge.approved) die('In git mode the whole-plan check runs on the merged result. Ask the user about merging first (ask-merge).');
       const unmerged = L.items.filter((i) => !i.merged).map((i) => i.id);
       if (unmerged.length) die(`Merge these first and record "merged <id>" for each: ${unmerged.join(', ')}.`);
@@ -989,6 +1001,8 @@ const COMMANDS = {
   reopen({ root, pos, opt }) { // a merge conflict or the whole-plan check showed a verified item is not right after all
     const L = load(root); requireActive(L);
     const i = byId(L, pos[0]);
+    // After a decline nothing is merged and the run can only finish, so reopening would leave it with no way out.
+    if (L.run.merge.declined) die('The user declined the merge for this run; the work stays on its branches. Finish this run and start a new one to rework it.');
     if (i.state !== 'verified') die(`"${i.id}" is ${i.state}, not verified.`);
     if (!opt.why) die('Say why with --why "<text>".');
     i.state = 'rework';
@@ -1029,6 +1043,8 @@ const COMMANDS = {
       if (!files.length) die('--files needs a comma-separated list of files or folders.');
       const bad = files.filter(hasWildcard);
       if (bad.length) die(`Wildcard patterns are not allowed: ${bad.join(', ')}. List files, or folders ending in "/".`);
+      const outside = files.map(badFilePath).find(Boolean); // the same path rule as planFromInput
+      if (outside) die(outside);
       const busy = L.items.filter((x) => x.id !== i.id && x.state === 'building' && x.files.some((a) => files.some((b) => filesOverlap(a, b))));
       if (busy.length) die(`${busy.map((x) => x.id).join(', ')} is being built right now in those files. Wait for it to report first.`);
       i.files = files;

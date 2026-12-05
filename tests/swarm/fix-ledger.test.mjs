@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  runCli, planFromInput, normFile, filesOverlap, owns, load, save, MERGE_TURN_MARK,
+  runCli, planFromInput, normFile, badFilePath, filesOverlap, owns, load, save, MERGE_TURN_MARK,
 } from '../../plugins/swarm-orchestrator/scripts/ledger.mjs';
 
 delete process.env.SWARM_ROOT;
@@ -145,4 +145,74 @@ test('an item with "needs" (and no computed keys) is still accepted', () => {
   const L = planFromInput(plan([item(), item({ id: 'b', files: ['src/b/'], needs: ['a'] })]), {});
   assert.deepEqual(L.items[1].after, ['a']);
   assert.equal(L.items[1].wave, 2);
+});
+
+// ---------------------------------------------------------------- follow-up: decline path, amend, project-relative paths
+
+test('decline path: finish works after a decline, and the next step never asks to merge again', (t) => {
+  const dir = verifiedRun(t);
+  must(sh(dir, 'ask-merge', '--question', 'Merge into your branch?'));
+  turn(dir);
+  must(sh(dir, 'decline-merge', '--words', 'no, leave it'));
+  const next = must(sh(dir, 'next'));
+  assert.doesNotMatch(next, /Merge into the user|ask-merge/, next);
+  assert.match(next, /finish/i, next);
+  must(sh(dir, 'finish'));
+  assert.equal(load(dir).run.status, 'done');
+});
+
+test('decline path: reopen is refused after a decline, and the item stays verified', (t) => {
+  const dir = verifiedRun(t);
+  must(sh(dir, 'ask-merge', '--question', 'Merge into your branch?'));
+  turn(dir);
+  must(sh(dir, 'decline-merge', '--words', 'no, leave it'));
+  const r = sh(dir, 'reopen', 'a', '--why', 'found a bug');
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /declined the merge for this run.*Finish this run and start a new one/);
+  assert.equal(load(dir).items[0].state, 'verified');
+});
+
+test('decline path: the whole-plan check is refused after a decline with a message to finish', (t) => {
+  const dir = verifiedRun(t);
+  must(sh(dir, 'ask-merge', '--question', 'Merge into your branch?'));
+  turn(dir);
+  must(sh(dir, 'decline-merge', '--words', 'no, leave it'));
+  const r = sh(dir, 'final', '--start', '--agent', 'v9');
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /declined the merge.*Record finish/);
+});
+
+test('badFilePath: a leading "/", a drive letter and a ".." segment are refused, even with spaces around the segment', () => {
+  for (const f of ['/etc/x', '\\etc\\x', 'C:\\x', 'C:/x', 'c:x', 'src/ ../x', 'src/..', ' .. /x', '../x']) {
+    assert.ok(badFilePath(f), `${JSON.stringify(f)} was accepted`);
+  }
+  for (const f of ['src/email/', 'src/./email', 'docs/v1.2/x.md', 'src/a..b.js']) {
+    assert.equal(badFilePath(f), null, `${JSON.stringify(f)} was refused`);
+  }
+});
+
+test('planFromInput refuses a leading "/", a drive letter and "src/ ../x" with a project-relative message', () => {
+  for (const f of ['/etc/x.js', 'C:\\x.js', 'C:/x.js', 'src/ ../x.js']) {
+    assert.throws(() => planFromInput(plan([item({ files: [f] })]), {}), (e) => /not ready/.test(e.message) && /project-relative|goes up a folder/.test(e.message), `${f} was accepted`);
+  }
+});
+
+test('"src/ ./email" is the same folder as "src/email" (segments are trimmed before comparing)', () => {
+  assert.equal(normFile('src/ ./email'), 'src/email');
+  assert.equal(filesOverlap('src/ ./email', 'src/email/x.js'), true);
+});
+
+test('amend --files applies the same path rules: "..", a leading "/" and a drive letter are refused', (t) => {
+  const dir = tmpDir(t);
+  const planFile = path.join(dir, 'plan.json');
+  fs.writeFileSync(planFile, JSON.stringify(plan([item({ id: 'a', files: ['src/a/'] })])));
+  must(sh(dir, 'init', '--plan', planFile));
+  for (const files of ['../outside.js', '/etc/x.js', 'C:\\x.js', 'src/ ../x.js']) {
+    const r = sh(dir, 'amend', 'a', '--words', 'user said so', '--files', files);
+    assert.equal(r.code, 1, `${files}: ${r.out}`);
+    assert.match(r.out, /project-relative|goes up a folder/, r.out);
+  }
+  assert.deepEqual(load(dir).items[0].files, ['src/a/'], 'a refused amend changed the item');
+  must(sh(dir, 'amend', 'a', '--words', 'user said so', '--files', 'src/a2/'));
+  assert.deepEqual(load(dir).items[0].files, ['src/a2/']);
 });

@@ -76,11 +76,11 @@ test('P29 control: text without a secret comes back unchanged', () => {
   }, { runs: 300 });
 });
 
-test('P29 a name=value secret followed by another secret after a comma is redacted', { todo: 'PROP: redact("DB_PASSWORD=aaaaaaaa,AKIAAAAAAAAAAAAAAAAA") keeps the password: the AWS rule runs first, the name-value rule then reads the value "aaaaaaaa,[REDACTED:aws-access-key-id]", and the word "redacted" in it counts as a placeholder' }, () => {
+test('P29 a name=value secret followed by another secret after a comma is redacted', () => {
   const input = 'DB_PASSWORD=aaaaaaaa,AKIAAAAAAAAAAAAAAAAA';
   assert.ok(!redact(input).includes('aaaaaaaa'), redact(input));
 });
 
-test('P29 a token whose last character is a dash is redacted', { todo: 'PROP: found with PROP_SEED=4242 and 987654321: redact(" AIza" + "a".repeat(34) + "- ") keeps the Google API key; the same for glpat-, sk-ant-, xoxb-, SG. and JWT tokens whose body ends in "-" at the minimum length: the patterns end in \\b, and there is no word boundary between "-" and a following space' }, () => {
+test('P29 a token whose last character is a dash is redacted', () => {
   for (const token of [`AIza${'a'.repeat(34)}-`, `glpat-${'a'.repeat(19)}-`, `sk-ant-${'a'.repeat(19)}-`]) assert.ok(!redact(` ${token} `).includes(token), token);
 });

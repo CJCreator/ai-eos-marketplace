@@ -59,7 +59,7 @@ describe('P19a relToRoot through an aliased root', () => {
     }, { runs: 400 });
   });
 
-  test('a backslash next to a slash gives the same answer through the alias', { todo: 'PROP: relToRoot("<root>/\\\\/src", "<root>") is "//src" (normalizeAbs turns the backslash into a slash after path.resolve, so the empty segment stays) while relToRoot("<alias>/\\\\/src", "<root>") is "src"' }, () => {
+  test('a backslash next to a slash gives the same answer through the alias', () => {
     assert.equal(relToRoot(`${real}/\\/src`, real), relToRoot(`${alias}/\\/src`, real));
   });
 });

@@ -11,24 +11,24 @@ import { toPosix, workspace } from './paths.mjs';
 // match: a host such as db.example.org must not excuse a real password). Without it the whole match is the secret.
 const SECRET_RULES = [
   { id: 'private-key', severity: 'high', re: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g },
-  { id: 'aws-access-key-id', severity: 'high', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
+  { id: 'aws-access-key-id', severity: 'high', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g },
   { id: 'aws-secret-access-key', severity: 'high', re: /\b(?:aws_)?secret_?access_?key["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?/gi, secret: 1 },
   { id: 'aws-session-token', severity: 'high', re: /\baws_session_token["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{16,})["']?/gi, secret: 1 },
-  { id: 'github-token', severity: 'high', re: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/g },
-  { id: 'gitlab-token', severity: 'high', re: /\bglpat-[A-Za-z0-9_-]{20,}\b/g },
-  { id: 'slack-token', severity: 'high', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g },
+  { id: 'github-token', severity: 'high', re: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})(?![A-Za-z0-9_])/g },
+  { id: 'gitlab-token', severity: 'high', re: /\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_])/g },
+  { id: 'slack-token', severity: 'high', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])/g },
   { id: 'slack-webhook', severity: 'high', re: /\bhooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]{12,}/g },
-  { id: 'stripe-key', severity: 'high', re: /\b[rs]k_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
-  { id: 'google-api-key', severity: 'high', re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
-  { id: 'anthropic-key', severity: 'high', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g },
-  { id: 'openai-key', severity: 'high', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b/g },
-  { id: 'npm-token', severity: 'high', re: /\bnpm_[A-Za-z0-9]{36,}\b/g },
+  { id: 'stripe-key', severity: 'high', re: /\b[rs]k_(?:live|test)_[A-Za-z0-9]{20,}(?![A-Za-z0-9_])/g },
+  { id: 'google-api-key', severity: 'high', re: /\bAIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])/g },
+  { id: 'anthropic-key', severity: 'high', re: /\bsk-ant-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_])/g },
+  { id: 'openai-key', severity: 'high', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_])/g },
+  { id: 'npm-token', severity: 'high', re: /\bnpm_[A-Za-z0-9]{36,}(?![A-Za-z0-9_])/g },
   { id: 'npmrc-auth-token', severity: 'high', re: /_authToken\s*=\s*["']?([^\s"']{8,})/g, secret: 1 },
-  { id: 'sendgrid-key', severity: 'high', re: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g },
-  { id: 'huggingface-token', severity: 'high', re: /\bhf_[A-Za-z0-9]{30,}\b/g },
-  { id: 'twilio-key', severity: 'high', re: /\bSK[0-9a-f]{32}\b/g },
+  { id: 'sendgrid-key', severity: 'high', re: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_])/g },
+  { id: 'huggingface-token', severity: 'high', re: /\bhf_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])/g },
+  { id: 'twilio-key', severity: 'high', re: /\bSK[0-9a-f]{32}(?![A-Za-z0-9_])/g },
   { id: 'azure-account-key', severity: 'high', re: /\bAccountKey=([A-Za-z0-9+/=]{40,})/g, secret: 1 },
-  { id: 'jwt', severity: 'medium', re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
+  { id: 'jwt', severity: 'medium', re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_])/g },
   { id: 'credential-url', severity: 'high', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:([^\s@'"]+)@[^\s'"]+/gi, secret: 1 },
   {
     id: 'generic-secret-assignment',
@@ -57,6 +57,13 @@ const KEY_BLOCK = /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----[\s\S]
 
 // Values that look like secrets but are placeholders.
 const PLACEHOLDER = /(?:x{6,}|\*{4,}|<[^>]+>|\$\{[^}]+\}|changeme|example|placeholder|dummy|your[_-]|redacted|test[_-]?(?:key|token|secret))/i;
+// A [REDACTED:<rule>] marker inserted by an earlier rule is not part of the value (its word "redacted" is no placeholder).
+const REDACTED_MARKER = /\[REDACTED:[^\]]*\]/g;
+// A value that is only a marker has nothing left to redact.
+const isPlaceholder = (value) => {
+  const rest = String(value).replace(REDACTED_MARKER, ' ');
+  return rest.trim() === '' || PLACEHOLDER.test(rest);
+};
 
 export function preview(value) {
   const v = String(value);
@@ -72,7 +79,7 @@ function secretOf(rule, groups) {
 export function redact(text) {
   let out = String(text ?? '').replace(KEY_BLOCK, '[REDACTED:private-key]');
   for (const rule of [...SECRET_RULES, ...REDACT_ONLY_RULES]) {
-    out = out.replace(rule.re, (...args) => (PLACEHOLDER.test(secretOf(rule, args)) ? args[0] : `[REDACTED:${rule.id}]`));
+    out = out.replace(rule.re, (...args) => (isPlaceholder(secretOf(rule, args)) ? args[0] : `[REDACTED:${rule.id}]`));
   }
   return out;
 }
@@ -90,7 +97,7 @@ export function findSecrets(text) {
       rule.re.lastIndex = 0;
       let m;
       while ((m = rule.re.exec(line))) {
-        if (!PLACEHOLDER.test(secretOf(rule, m))) {
+        if (!isPlaceholder(secretOf(rule, m))) {
           findings.push({ rule: rule.id, severity: rule.severity, line: i + 1, preview: preview(m[1] || m[0]), hash: lineHash(line) });
         }
         if (!rule.re.global) break;

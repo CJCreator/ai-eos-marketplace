@@ -51,7 +51,7 @@ test('P12 `$NAME` runs the latest literal value of NAME; a non-literal, blank or
   }, { runs: 400 });
 });
 
-test('P12 a value with a backtick substitution after other text is never expanded', { todo: 'PROP: `A="a`y`"; $A z` parses as the command `a z`: the tokenizer lifts the backticks out of the assignment word, so expandAssignments sees the literal "a" (with `A="rm `echo -rf /`"; $A` the guard judges `rm`, the shell runs `rm -rf /`)' }, () => {
+test('P12 a value with a backtick substitution after other text is never expanded', () => {
   for (const command of ['_v="a`y`"; $_v arg1', 'A="rm `echo -rf /`"; $A']) {
     const seg = parseCommand(command).find((x) => x.raw.startsWith('$'));
     assert.ok(seg.words[0].startsWith('$'), `${command}: got ${JSON.stringify(seg.words)}`);

@@ -115,9 +115,12 @@ function tokenize(input, nested, ps) {
           cur += input.slice(j, end + 1);
           j = end;
         } else if (!ps && input[j] === '`') {
+          // Backquoted substitution: its text stays in the word, so the word is unresolvable like $(...).
           const end = input.indexOf('`', j + 1);
-          nested.push(input.slice(j + 1, end === -1 ? input.length : end));
-          j = end === -1 ? input.length : end;
+          const stop = end === -1 ? input.length : end;
+          nested.push(input.slice(j + 1, stop));
+          cur += input.slice(j, stop + 1);
+          j = stop;
         } else {
           cur += input[j];
         }
@@ -135,9 +138,12 @@ function tokenize(input, nested, ps) {
       continue;
     }
     if (!ps && c === '`') {
+      // Backquoted substitution: its text stays in the word, so the word is unresolvable like $(...).
       const end = input.indexOf('`', i + 1);
-      nested.push(input.slice(i + 1, end === -1 ? input.length : end));
-      i = end === -1 ? input.length : end;
+      const stop = end === -1 ? input.length : end;
+      nested.push(input.slice(i + 1, stop));
+      cur += input.slice(i, stop + 1);
+      i = stop;
       hasCur = true;
       continue;
     }
@@ -228,6 +234,8 @@ function tokenize(input, nested, ps) {
       endSegment(i);
       continue;
     }
+    // A shell function body `f() { … }` is split here: its commands are judged as ordinary calls (with `"$@"` as
+    // written), so a wrapper around the engine is judged by its definition, and an unknown call fails closed.
     if (c === '{' || c === '}') {
       if (hasCur) {
         cur += c;
@@ -348,7 +356,8 @@ function expandAssignments(segments, powershell) {
     if (words.length && words.every((w) => ASSIGN.test(w))) {
       for (const w of words) {
         const [, name, value] = w.match(ASSIGN);
-        if (/[$`()]/.test(value)) vars.delete(name);
+        // A non-literal value is recorded as null: a later `$name` command word is unresolvable, never expanded.
+        if (/[$`()]/.test(value)) vars.set(name, null);
         else vars.set(name, value);
       }
       return seg;
@@ -356,6 +365,7 @@ function expandAssignments(segments, powershell) {
     const m = words.length ? words[0].match(/^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/) : null;
     const name = m && (m[1] || m[2]);
     if (!name || !vars.has(name)) return seg;
+    if (vars.get(name) === null) return { ...seg, unresolvedHead: true };
     const value = vars.get(name).trim();
     if (!value) return seg;
     return { ...seg, words: [...value.split(/\s+/), ...words.slice(1)], expanded: name };
@@ -367,16 +377,21 @@ function expandAssignments(segments, powershell) {
  * su -c, cmd /c, powershell -Command, find -exec. Segments nested deeper than the limit
  * are reported with depthExceeded so the policy can refuse to guess.
  */
-export function parseCommand(command, depth = 0, { powershell = false } = {}) {
-  if (depth > MAX_DEPTH) return [{ words: [], redirects: [], raw: String(command), heredocs: [], herestring: null, piped: false, wrapped: false, via: [], depthExceeded: true }];
-  const nested = [];
-  const segments = expandAssignments(tokenize(String(command ?? ''), nested, powershell), powershell);
+export function parseCommand(command, depth = 0, { powershell = false, nested: inSubst = false } = {}) {
+  if (depth > MAX_DEPTH) return [{ words: [], redirects: [], raw: String(command), heredocs: [], herestring: null, piped: false, wrapped: false, via: [], depthExceeded: true, nested: inSubst }];
+  const subst = [];
+  const segments = expandAssignments(tokenize(String(command ?? ''), subst, powershell), powershell);
   const out = [];
-  for (const seg of segments) {
+  segments.forEach((seg, i) => {
     const { words, wrapped, via } = unwrap(seg.words);
-    out.push({ ...seg, words, wrapped, via });
+    // `pipedTo`: the command this segment's output is piped into (`find … | xargs cat` gives xargs/cat), or null.
+    const next = segments[i + 1];
+    const pipedWords = next && next.piped ? unwrap(next.words) : null;
+    const pipedTo = pipedWords && pipedWords.words.length ? { head: baseName(pipedWords.words[0]), via: pipedWords.via } : null;
+    // `nested`: the segment runs inside $(…), backquotes or <( ), so its output is spliced into another command.
+    out.push({ ...seg, words, wrapped, via, pipedTo, nested: inSubst });
     const head = words.length ? baseName(words[0]) : '';
-    const inner = (text, ps = false) => out.push(...parseCommand(text, depth + 1, { powershell: ps }));
+    const inner = (text, ps = false) => out.push(...parseCommand(text, depth + 1, { powershell: ps, nested: inSubst }));
     if (SHELLS.has(head) || head === 'su' || head === 'script') {
       const idx = words.findIndex((w, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(w));
       if (idx !== -1 && words[idx + 1]) inner(words[idx + 1]);
@@ -397,7 +412,7 @@ export function parseCommand(command, depth = 0, { powershell = false } = {}) {
         inner(words.slice(idx + 1, end === -1 ? undefined : end).join(' '));
       }
     }
-  }
-  for (const n of nested) out.push(...parseCommand(n, depth + 1, { powershell }));
+  });
+  for (const n of subst) out.push(...parseCommand(n, depth + 1, { powershell, nested: true }));
   return out;
 }

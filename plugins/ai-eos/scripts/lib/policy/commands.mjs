@@ -71,6 +71,45 @@ const SECRET_ARG_OK = new Set([
   'ls', 'dir', 'stat', 'test', '[', 'file', 'touch', 'rm', 'del', 'remove-item', 'ri', 'erase', 'chmod', 'chown',
   'source', '.', 'wc', 'du', 'cd', 'pushd', 'mkdir', 'git', 'test-path', 'get-item', 'gi', 'cp', 'copy', 'copy-item', 'cpi',
 ]);
+// Commands that print the contents of the files they are given: a file listing handed to one of them reads those files.
+const CONTENT_READERS = new Set(['cat', 'tac', 'head', 'tail', 'less', 'more', 'bat', 'nl', 'od', 'xxd', 'hexdump', 'strings', 'base64',
+  'grep', 'egrep', 'fgrep', 'rg', 'ag', 'awk', 'sed', 'cut', 'sort']);
+// What reads a piped stream as file names or commands: a find listing piped into one of these is not a plain listing.
+const FILE_CONSUMERS = new Set(['xargs', 'while', 'read', ...SHELLS, ...CONTENT_READERS]);
+// find actions that run or write on what they find, and find's operators that change what a -name filter selects.
+const FIND_ACTIONS = /^(-exec|-execdir|-ok|-okdir|-delete|-fprint.*)$/;
+const FIND_OPERATORS = /^(-o|-or|-not|!|\(|\))$/;
+
+/** find only lists when no action runs on its results and its output is neither piped into a consumer nor spliced into a command. */
+function findMerelyLists(seg, args) {
+  if (seg.nested || args.some((x) => FIND_ACTIONS.test(x))) return false;
+  const next = seg.pipedTo;
+  return !(next && (next.via.includes('xargs') || FILE_CONSUMERS.has(next.head)));
+}
+
+/** Does a find's -name/-iname filter (with no -o or -not) select only names that cannot be secret files? */
+function findNameFiltersOut(args, extraSecret) {
+  if (args.some((x) => FIND_OPERATORS.test(x))) return false;
+  return args.some((x, i) => /^-i?name$/.test(args[i - 1] || '') && !isSecretPath(x, extraSecret) && !(/[*?[{]/.test(x) && globTouchesSecrets(x, extraSecret)));
+}
+
+/**
+ * A content reader fed a find listing that no name filter narrows: `find … | xargs cat`, `find … -exec cat {} +`,
+ * `cat $(find …)` or `cat \`find …\``. The listing can include secret files, and the reader prints them.
+ */
+function findFeedsReader(seg, head, args, extraSecret) {
+  if (head === 'find') {
+    if (findNameFiltersOut(args, extraSecret)) return false;
+    const execAt = args.findIndex((x) => /^-(exec|execdir|ok|okdir)$/.test(x));
+    const execHead = execAt === -1 ? '' : baseName(args[execAt + 1] || '');
+    const piped = seg.pipedTo && seg.pipedTo.via.includes('xargs') && CONTENT_READERS.has(seg.pipedTo.head);
+    return Boolean(piped || CONTENT_READERS.has(execHead));
+  }
+  if (!CONTENT_READERS.has(head) || !/\$\(|`|<\(/.test(seg.raw || '')) return false;
+  // The substitutions of this segment, parsed as commands: their find segments are marked nested.
+  return parseCommand(seg.raw).some((s) => s.nested && baseName(s.words[0] || '') === 'find' && !findNameFiltersOut(s.words.slice(1), extraSecret));
+}
+
 const MUTATORS = new Set([
   'rm', 'rmdir', 'mv', 'cp', 'tee', 'touch', 'truncate', 'mkdir', 'ln', 'install', 'chmod', 'chown', 'patch', 'shred',
   'set-content', 'sc', 'add-content', 'ac', 'out-file', 'remove-item', 'ri', 'del', 'erase', 'rd', 'move-item', 'mi',
@@ -962,6 +1001,11 @@ export function evaluateCommand(command, ctx = {}) {
     }
     let head = baseName(words[0]);
     let args = words.slice(1);
+    // `A="rm \`echo -rf /\`"; $A`: a variable this command set to a non-literal value names no command the guard can judge.
+    if (seg.unresolvedHead) {
+      if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `The command ${words[0]} takes its value from a substitution the guard cannot resolve; run a literal command.`);
+      else push('ask', `The command ${words[0]} takes its value from a substitution the guard cannot resolve; confirm it.`, 'unresolvable');
+    }
 
     // cd within the same command changes where relative targets point.
     if (['cd', 'pushd', 'chdir', 'set-location', 'sl'].includes(head)) {
@@ -1362,7 +1406,7 @@ export function evaluateCommand(command, ctx = {}) {
       const leaves = dest.unknown || dest.outside || (dest.rel === null && dest.abs);
       if (leaves && sources.some((x) => x.rel)) removal(`Moving ${sources.map((x) => x.display).join(', ')} out of the project removes it from the tree; confirm it.`, sources.map((x) => x.rel));
     }
-    if (['cp', 'mv', 'rsync', 'copy-item', 'cpi', 'move-item', 'mi', 'robocopy', 'xcopy', 'tar', 'unzip', 'ln'].includes(head) && /(^|[\\/\s])\.ai-eos([\\/\s]|$)/.test(raw)) {
+    if (['cp', 'mv', 'rsync', 'copy-item', 'cpi', 'move-item', 'mi', 'robocopy', 'xcopy', 'tar', 'unzip', 'ln', 'install'].includes(head) && /(^|[\\/\s])\.ai-eos([\\/\s]|$)/.test(raw)) {
       push('deny', 'Copying or moving AI-EOS engine records is blocked; use the aieos CLI.');
     }
     if (head === 'rsync' && args.some((x) => /^--delete/.test(x))) {
@@ -1383,12 +1427,18 @@ export function evaluateCommand(command, ctx = {}) {
       else if (hasShortFlag(args, 'R') || args.includes('--recursive') || args.includes('777')) push('ask', `${head} ${args.join(' ')} changes permissions broadly.`, 'permissions');
     }
 
+    // A content reader fed an unfiltered find listing can print secret files it never names (see findFeedsReader).
+    if (findFeedsReader(seg, head, args, extraSecret)) {
+      if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `${head} reads every file a find listing returns, which may include secret files; name the files, or filter the find with -name so no secret file is listed.`);
+      else push('ask', `${head} reads every file a find listing returns, which may include secret files; confirm it, or filter the find with -name.`, 'secrets');
+    }
+
     // Secrets: any command touching a secret file except metadata-only commands.
     const envFileValues = new Set(args.filter((x, i) => /^--env-file$/.test(args[i - 1] || '')));
     // Values of exclusion options (--exclude=.env*, -g '!.env', --ignore-file …) keep secrets OUT; they are not reads.
     const exclusionValues = new Set(args.filter((x, i) => /^(--exclude|--exclude-dir|--ignore|--ignore-file|-g|--glob|--iglob)$/.test(args[i - 1] || '') && /^!|exclude|ignore/.test(`${x} ${args[i - 1]}`)));
-    // find's name/path predicates filter listings; they never read file contents.
-    const predicateValues = new Set(head === 'find' ? args.filter((x, i) => /^-(i?name|i?path|i?regex|i?wholename|i?lname|samefile|newer)$/.test(args[i - 1] || '')) : []);
+    // find's name/path predicates filter a plain listing; they are secret reads when the listing is acted on or fed to a reader.
+    const predicateValues = new Set(head === 'find' && findMerelyLists(seg, args) ? args.filter((x, i) => /^-(i?name|i?path|i?regex|i?wholename|i?lname|samefile|newer)$/.test(args[i - 1] || '')) : []);
     const secretArgs = [
       ...args.filter((x) => !isFlag(x) && !envFileValues.has(x) && !exclusionValues.has(x) && !predicateValues.has(x) && !x.startsWith('!')),
       ...args.filter((x) => /^--?[A-Za-z-]+=/.test(x) && !/^--?(exclude|ignore)/.test(x)).map((x) => x.slice(x.indexOf('=') + 1)).filter((x) => !x.startsWith('!')),

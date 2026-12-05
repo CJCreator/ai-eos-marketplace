@@ -26,7 +26,7 @@ import { aieos, cleanup, readJson, tempProject, write } from './env.mjs';
 export const DEEP = process.env.AIEOS_DEEP === '1';
 // A memory-backed temp dir when the platform has one: the model does thousands of small file writes.
 const FAST_TMP = (() => { try { fs.accessSync('/dev/shm', fs.constants.W_OK); return '/dev/shm'; } catch { return null; } })();
-/** True when the model runs on a memory-backed directory; elsewhere the default explorations are capped (see each test). */
+/** True when the model runs on a memory-backed directory (faster); the default explorations complete either way. */
 export const FAST = Boolean(FAST_TMP);
 function fastTempProject(fixture, opts) {
   const before = process.env.TMPDIR;

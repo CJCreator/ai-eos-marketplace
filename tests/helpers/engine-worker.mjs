@@ -3,6 +3,7 @@
 // The test's thread blocks on Atomics.wait until the reply is posted, so `aieos()` and `hook()` stay synchronous.
 // What a call sees is made to match a child process: its own cwd, env, stdin, stdout/stderr capture and exit code,
 // and the reply is posted only when the call left nothing running (a child process exits no earlier either).
+import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { workerData } from 'node:worker_threads';
@@ -27,6 +28,10 @@ process.stderr.write = capture((s) => { err += s; });
 // An error nothing caught ends a child process with exit code 1 and the stack on stderr.
 process.on('uncaughtException', (e) => { crashed = e; });
 process.on('unhandledRejection', (e) => { crashed = e; });
+
+function realpathOr(dir) {
+  try { return fs.realpathSync(dir); } catch { return dir; }
+}
 
 function setEnv(env) {
   for (const k of Object.keys(process.env)) delete process.env[k];
@@ -62,7 +67,9 @@ port.on('message', async (req) => {
   crashed = null;
   process.exitCode = undefined;
   setEnv(req.env);
-  process.cwd = req.cwd ? () => req.cwd : realCwd;
+  // A child process started in a directory reports its real path (macOS: /var/... is /private/var/...).
+  const cwd = req.cwd ? realpathOr(req.cwd) : null;
+  process.cwd = cwd ? () => cwd : realCwd;
   process.argv = [process.execPath, req.kind === 'hook' ? req.script : aieosPath, ...(req.args ?? [])];
   try {
     await (req.kind === 'hook' ? runHook(req) : runAieos(req));

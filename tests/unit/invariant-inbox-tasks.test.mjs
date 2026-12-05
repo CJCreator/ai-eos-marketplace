@@ -13,7 +13,7 @@ import { REFUSALS, RUNNABLE_STATES, answerItem, consumeGrant, loadInbox, openIte
 import { validateWith } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
 import { loadState, setTaskState, setWorkflowState } from '../../plugins/ai-eos/scripts/lib/state.mjs';
 import { cleanup } from '../helpers/env.mjs';
-import { AGENTS, DEEP, FAST, T1, engineModel, modelProject, planTask } from '../helpers/engine-model.mjs';
+import { AGENTS, DEEP, T1, engineModel, modelProject, planTask } from '../helpers/engine-model.mjs';
 import { explore } from '../helpers/explore.mjs';
 
 let m;
@@ -44,7 +44,7 @@ const invariants = () => [
 
 before(() => {
   m = engineModel(DEEP ? { items: 2, workflowMoves: true, agents: AGENTS } : { items: 1, workflowMoves: ['AWAITING_APPROVAL'], agents: [AGENTS[0]], tasks: [planTask(T1, ['src/server/**'])] });
-  r = explore({ initial: m.initial, actions: m.actions, invariants: invariants(), key: m.key, maxStates: DEEP ? 30000 : FAST ? 200000 : 60 });
+  r = explore({ initial: m.initial, actions: m.actions, invariants: invariants(), key: m.key, maxStates: DEEP ? 30000 : 200000 });
   console.log(`# inbox-tasks model: ${r.states} states, ${r.edges} transitions, depth ${r.depth}, complete ${r.complete}${DEEP ? ' (AIEOS_DEEP, capped at 30000 states)' : ''}`);
 });
 after(() => m?.close());
@@ -64,7 +64,7 @@ function* blockedExits() {
 }
 
 describe('inbox x tasks: invariants that hold in every reachable state', () => {
-  test('the exploration is complete', { skip: (DEEP || !FAST) && 'capped run (AIEOS_DEEP uses a 30000-state cap; without a memory-backed temp dir the default is capped at 60)' }, () => {
+  test('the exploration is complete', { skip: DEEP && 'capped run (AIEOS_DEEP uses a 30000-state cap)' }, () => {
     assert.equal(r.complete, true);
   });
   test('INV-21 no task is stranded in BLOCKED: every state with a BLOCKED task has a command that moves it', () => {

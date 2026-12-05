@@ -536,21 +536,21 @@ describe('fifth round: what the guard cannot fully understand is UNKNOWN in both
       'sh -c repeated': (n) => fill("sh -c 'echo x'; ", n),
       'a; repeated': (n) => fill('a;', n),
     };
-    // The median of three runs, after a warm-up run: the suite runs files in parallel, and one slow run is the machine,
-    // not the guard.
-    const median = (command) => {
+    // The fastest of five runs, after a warm-up run: the suite runs files in parallel on shared CI machines, and a
+    // slow run is the machine (other work, a GC pause), not the guard. The fastest run is the guard's own cost.
+    const fastest = (command) => {
       decideIn('all', command, 'impl');
       const runs = [];
-      for (let k = 0; k < 3; k++) {
+      for (let k = 0; k < 5; k++) {
         const started = performance.now();
         decideIn('all', command, 'impl');
         runs.push(performance.now() - started);
       }
-      return runs.sort((a, b) => a - b)[1];
+      return Math.min(...runs);
     };
     for (const [name, make] of Object.entries(inputs)) {
-      const half = median(make(50 * 1024));
-      const full = median(make(100 * 1024));
+      const half = fastest(make(50 * 1024));
+      const full = fastest(make(100 * 1024));
       assert.ok(full < 1500, `${name}: ${full.toFixed(0)} ms at 100 KB`);
       assert.ok(full / Math.max(half, 10) < 4, `${name}: ${half.toFixed(0)} ms at 50 KB, ${full.toFixed(0)} ms at 100 KB`);
     }

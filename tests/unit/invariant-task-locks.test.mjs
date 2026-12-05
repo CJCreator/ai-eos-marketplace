@@ -19,7 +19,7 @@ import { loadPlan, taskById } from '../../plugins/ai-eos/scripts/lib/plan.mjs';
 import { storeReport } from '../../plugins/ai-eos/scripts/lib/reports.mjs';
 import { loadState, setTaskState, setWorkflowState } from '../../plugins/ai-eos/scripts/lib/state.mjs';
 import { cleanup } from '../helpers/env.mjs';
-import { AGENT_TYPE, AGENTS, DEEP, FAST, T1, T2, engineModel, modelProject, planTask, reportOf } from '../helpers/engine-model.mjs';
+import { AGENT_TYPE, AGENTS, DEEP, T1, T2, engineModel, modelProject, planTask, reportOf } from '../helpers/engine-model.mjs';
 import { explore } from '../helpers/explore.mjs';
 
 const ANCHORED = { anchored: true };
@@ -40,7 +40,7 @@ const invariants = () => [
 
 before(() => {
   m = engineModel(DEEP ? { items: 1, workflowMoves: true, agents: AGENTS } : { items: 0, agents: [AGENTS[0]] });
-  r = explore({ initial: m.initial, actions: m.actions, invariants: invariants(), key: m.key, maxStates: DEEP || FAST ? 200000 : 60 });
+  r = explore({ initial: m.initial, actions: m.actions, invariants: invariants(), key: m.key, maxStates: DEEP || 200000 });
   lockedStates = new Set();
   for (const n of r.graph.nodes.values()) { const v = m.view(n.state); for (const l of v.locks) lockedStates.add(v.tasks[l.task].state); }
   console.log(`# task-locks model: ${r.states} states, ${r.edges} transitions, depth ${r.depth}, complete ${r.complete}${DEEP ? ' (AIEOS_DEEP)' : ''}; states a locked task was seen in: ${[...lockedStates].sort().join(', ')}`);
@@ -64,7 +64,7 @@ const violation = (name) => r.violations.find((v) => v.invariant.startsWith(name
 const holds = (name) => assert.deepEqual(violation(name)?.trace ?? null, null);
 
 describe('tasks x locks: invariants that hold in every reachable state', () => {
-  test('the exploration is complete (every reachable state expanded)', { skip: !(FAST || DEEP) && 'no memory-backed temp dir: the default run is capped at 60 states' }, () => {
+  test('the exploration is complete (every reachable state expanded)', () => {
     assert.equal(r.complete, true);
     if (!DEEP) assert.deepEqual([r.states, r.edges], [105, 892]);
   });

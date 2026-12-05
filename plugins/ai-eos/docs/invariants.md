@@ -204,7 +204,7 @@ one `todo` among them (INV-42, git text normalisation), no new counterexample. (
 
 Default run for comparison: B 105 states / 892 transitions / depth 9 (complete), C 125 / 808 / depth 7 (complete),
 guard 5022 wrapped forms, 1452 pairs, 1200 random strings (none throws; 6 did before the fix).
-Without a memory-backed temp directory (`/dev/shm`) the two disk models are capped at 60 states and say so.
+The default models run to completion everywhere; a memory-backed temp directory (`/dev/shm`) only makes them faster.
 
 ## Guard: known limits (2.2.0)
 

@@ -81,7 +81,7 @@ test('control: the bound agent\'s report is taken', () => {
   assert.equal(readJson(dir, LOCKS).locks.length, 0);
 });
 
-test('P15 a report without an agent id does not take over a task another agent holds', { todo: 'PROP: storeReport(root, report, { agentId: null }) while agent "a" holds the lock moves the task IN_PROGRESS -> REPORTED, overwrites the live report and removes a\'s lock: the superseded check requires both ids (reports.mjs `current?.agent_id && agentId`). Reachable when a SubagentStop payload carries no agent_id.' }, () => {
+test('P15 a report without an agent id does not take over a task another agent holds', () => {
   running('a', true);
   const before = snapshot();
   storeReport(dir, reportOf('completed', []), { agentId: null, agentType: 'ai-eos:backend-engineer' });

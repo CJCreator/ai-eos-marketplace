@@ -88,7 +88,8 @@ export function storeReport(root, input, { agentId = null, agentType = null } = 
   // A report from an agent whose lock was released (stale) and re-dispatched to another instance is
   // kept in history only: the running agent owns the task now, and its live report file is not touched.
   const current = task ? loadLocks(root).locks.find((l) => l.task_id === task.task_id) : null;
-  if (task && current?.agent_id && agentId && current.agent_id !== agentId) {
+  // A report without an agent id (a SubagentStop payload may carry none) never takes over a lock another agent holds.
+  if (task && current?.agent_id && current.agent_id !== agentId) {
     reportEvent(root, report, { agentId, agentType }, { transition: null, superseded: true });
     return { task_id: report.task_id, transition: null, findings_added: [], superseded: true };
   }

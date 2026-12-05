@@ -326,7 +326,7 @@ export async function forAllAsync(arb, fn, opts = {}) {
     if (!error) continue;
     let best = { tree, error };
     let steps = 0;
-    let budget = opts.shrinkBudget ?? 200;
+    let budget = opts.shrinkBudget ?? MAX_SHRINK_STEPS;
     outer: for (;;) {
       for (const candidate of best.tree.shrinks()) {
         if (budget-- <= 0) break outer;

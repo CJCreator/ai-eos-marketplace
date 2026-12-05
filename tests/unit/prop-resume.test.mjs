@@ -57,7 +57,7 @@ test('P11 an agent of the current process is never an orphan; with --force every
   }, { runs: 60 });
 });
 
-test('P11 a process joined by more than 20 clears still owns its first agents', { todo: 'PROP: session.json keeps only the last 20 session ids of a process (MAX_PREVIOUS), so after 20 /clear or compactions the agents of the first session count as a previous session: resumeReport({ force: true }) orphans agent-0-0 although its process is still running' }, () => {
+test('P11 a process joined by more than 20 clears still owns its first agents', () => {
   const { agents } = play([{ source: 'startup', agents: 1 }, ...Array.from({ length: 20 }, () => ({ source: 'clear', agents: 0 }))]);
   const report = resumeReport(dir, { force: true, now: Date.UTC(2030, 0, 1) });
   assert.ok(!report.orphans.some((o) => o.agent_id === agents[0].agentId));

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { cleanup, decisionOf, FIXTURES, hook, HOOKS, PLUGIN, read, readJson, tempDir, tempProject, write } from '../helpers/env.mjs';
+// The contract is the one of a hook process (stdin, stdout, exit code), so every hook here is a real child process.
+import { cleanup, decisionOf, FIXTURES, hookSpawn as hook, HOOKS, PLUGIN, read, readJson, tempDir, tempProject, write } from '../helpers/env.mjs';
 
 const dirs = [];
 after(() => dirs.forEach(cleanup));
@@ -83,6 +84,19 @@ test('auto_allow (default "listed"): the hook allows read-only commands and engi
   assert.equal(hook('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'README.md') } }).stdout, '', 'a write outside any plan gets no opinion');
   assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'rm src/server/app.js' } })), 'ask');
   assert.equal(hook('guard-read', { cwd: dir, tool_name: 'Read', tool_input: { file_path: path.join(dir, 'src', 'server', 'app.js') } }).stdout, '');
+});
+
+test('guard-bash decides (exit 0) on a target with an unbalanced "{" and keeps the xargs ask behind a prefix word (docs/invariants.md INV-50, INV-51)', () => {
+  const dir = tempProject('node-web');
+  dirs.push(dir);
+  for (const command of ['rm a{', 'cat ~{', 'echo x > a{b', 'cat "a{"']) {
+    const r = hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command } });
+    assert.equal(r.code, 0, `${command}: ${r.stderr}`);
+  }
+  assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'rm a{' } })), 'ask');
+  for (const command of ['xargs rm < list', 'command xargs rm < list', 'FOO=1 time -p xargs rm < list', 'nohup command time xargs rm < list']) {
+    assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command } })), 'ask', command);
+  }
 });
 
 test('guards never emit allow for ordinary tool calls when auto_allow is off or there is no workspace', () => {
@@ -247,8 +261,10 @@ test('a project reached through a symlink or junction keeps every protection', (
   const at = (rel) => path.join(alias, ...rel.split('/'));
   const guard = (rel, extra = {}) => hook('guard-write', { cwd: alias, tool_name: 'Write', tool_input: { file_path: at(rel) }, ...extra });
   assert.equal(decisionOf(guard('engineering/.ai-eos/approvals.json')), 'deny', 'engine records stay protected');
-  assert.equal(decisionOf(guard('.env')), 'deny');
+  // 2.2.0: user decision — Write asks main for secret files, like the shell; agents are denied, also through an alias.
+  assert.equal(decisionOf(guard('.env')), 'ask');
   const fe = { agent_type: 'ai-eos:frontend-engineer', agent_id: 'fe-alias' };
+  assert.equal(decisionOf(guard('.env', fe)), 'deny', 'an agent writing a secret file through the alias');
   assert.doesNotMatch(guard('src/frontend/x.js', fe).stdout, /outside/, 'in-project files are not treated as outside the project');
   write(dir, 'src/server/broken.js', 'export const = ;\n');
   const post = hook('post-write', { cwd: alias, tool_name: 'Write', tool_input: { file_path: at('src/server/broken.js') } });

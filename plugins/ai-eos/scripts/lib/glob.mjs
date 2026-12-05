@@ -10,7 +10,30 @@ function escapeRe(ch) {
   return /[.+^${}()|[\]\\]/.test(ch) ? '\\' + ch : ch;
 }
 
-export function globToRegExp(glob, { nocase = IS_WINDOWS, anchored = false } = {}) {
+function escapeLiteral(ch) {
+  return /[.*+?^${}()|[\]\\/]/.test(ch) ? '\\' + ch : ch;
+}
+
+function validClass(body) {
+  try {
+    new RegExp(`[${body}]`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the "{" at `open` has a matching "}" later in the pattern (nested groups counted). */
+function closesGroup(g, open) {
+  let depth = 0;
+  for (let i = open; i < g.length; i++) {
+    if (g[i] === '{') depth++;
+    else if (g[i] === '}' && --depth === 0) return true;
+  }
+  return false;
+}
+
+function globToRegExp(glob, { nocase = IS_WINDOWS, anchored = false } = {}) {
   const key = `${nocase ? 'i' : 's'}${anchored ? 'a' : 'f'}:${glob}`;
   if (cache.has(key)) return cache.get(key);
   let g = String(glob).replace(/\\/g, '/').replace(/^\.\//, '');
@@ -43,15 +66,17 @@ export function globToRegExp(glob, { nocase = IS_WINDOWS, anchored = false } = {
       re += '[^/]';
     } else if (c === '[') {
       const end = g.indexOf(']', i + 1);
-      if (end === -1) {
+      let body = end === -1 ? null : g.slice(i + 1, end).replace(/\\/g, '\\\\');
+      if (body?.startsWith('!')) body = '^' + body.slice(1);
+      // A class the regex engine rejects ("[z-a]") is literal text, like an unclosed "[".
+      if (body === null || !validClass(body)) {
         re += '\\[';
       } else {
-        let body = g.slice(i + 1, end).replace(/\\/g, '\\\\');
-        if (body.startsWith('!')) body = '^' + body.slice(1);
         re += `[${body}]`;
         i = end;
       }
-    } else if (c === '{') {
+    } else if (c === '{' && closesGroup(g, i)) {
+      // An unbalanced "{" (no matching "}") is literal text.
       inGroup++;
       re += '(?:';
     } else if (c === '}' && inGroup > 0) {
@@ -63,7 +88,15 @@ export function globToRegExp(glob, { nocase = IS_WINDOWS, anchored = false } = {
       re += escapeRe(c);
     }
   }
-  const compiled = new RegExp(`^${re}$`, nocase ? 'is' : 's');
+  // A group whose "}" was taken by a character class is closed at the end; whatever still fails to compile is matched
+  // as literal text. Compiling never throws: the guard decides on every command line (docs/invariants.md INV-50).
+  re += ')'.repeat(inGroup);
+  let compiled;
+  try {
+    compiled = new RegExp(`^${re}$`, nocase ? 'is' : 's');
+  } catch {
+    compiled = new RegExp(`^${[...g].map(escapeLiteral).join('')}$`, nocase ? 'is' : 's');
+  }
   cache.set(key, compiled);
   return compiled;
 }
@@ -89,7 +122,7 @@ export function staticPrefix(glob) {
 }
 
 /** Literal text before the first wildcard: "test/api*.js" -> "test/api". */
-export function literalPrefix(glob) {
+function literalPrefix(glob) {
   const g = String(glob).replace(/\\/g, '/').replace(/^\.\//, '');
   const idx = g.search(WILDCARD);
   return idx === -1 ? g : g.slice(0, idx);

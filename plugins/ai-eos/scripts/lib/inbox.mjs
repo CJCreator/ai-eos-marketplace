@@ -25,6 +25,7 @@
 //        means the environment was repaired and the check is re-run, leave keeps the failure; lib/checks.mjs).
 import { appendEvent } from './events.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
+import { loadLocks, removeLock } from './locks.mjs';
 import { notifyItem } from './notify.mjs';
 import { workspace } from './paths.mjs';
 import { loadState, setTaskState, taskState } from './state.mjs';
@@ -35,7 +36,7 @@ export const RUNNABLE_STATES = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYIN
 // Answers that refuse the work an item holds back. A refused item keeps its tasks out of dispatch.
 export const REFUSALS = new Set(['deny', 'reject', 'leave', 'stop']);
 export const INBOX_KINDS = ['permission', 'plan', 'recovery', 'question', 'unblock', 'budget', 'environment', 'other'];
-export const DEFAULT_OPTIONS = {
+const DEFAULT_OPTIONS = {
   permission: ['allow', 'deny'],
   plan: ['approve', 'reject'],
   recovery: ['reopen', 'leave'],
@@ -175,18 +176,32 @@ export function answerItem(root, id, option, { by = null, text = null, workflowI
   });
   event(root, 'inbox_answer', { id, kind: item.kind, option: item.answer.option, by, ...(item.feature_grant ? { grant_id: item.feature_grant.id } : {}) });
   // The answer frees the tasks the item held back (or keeps them held when it refuses the work).
-  const { freed, held } = freeBlockedTasks(root, item);
-  return { ...item, freed_tasks: freed, held_tasks: held };
+  const { freed, held, deferred } = freeBlockedTasks(root, item);
+  // Outside a runnable workflow nothing is freed yet: the item remembers which BLOCKED tasks wait for it (with the
+  // length of their history, so a task that moves in between is left alone), and applyDeferredAnswers frees them
+  // when the workflow becomes runnable again.
+  if (deferred.length) {
+    let state = null;
+    try { state = loadState(root); } catch { /* recorded without history below */ }
+    const marks = deferred.map((t) => ({ task_id: t, history: state?.tasks?.[t]?.history?.length ?? 0 }));
+    updateJson(inboxPath(root), EMPTY, (data) => {
+      const it = (data.items || []).find((i) => i.id === id);
+      if (it) it.deferred = marks;
+    });
+    item.deferred = marks;
+  }
+  return { ...item, freed_tasks: freed, held_tasks: held, deferred_tasks: deferred };
 }
 
 /**
  * Apply an answered item to the tasks in its `blocks`. A BLOCKED task goes to READY, with a reason that names the
  * item, while the workflow is runnable (RUNNABLE_STATES) and the answer does not refuse the work. A task the recovery
  * engine blocked is left alone (it needs `/ai-eos:decide reopen`). A refused item sets its PENDING or READY tasks to
- * BLOCKED, so they stay out of dispatch. Appends an `unblock` event with the freed task ids. Returns { freed, held }.
+ * BLOCKED, so they stay out of dispatch. Appends an `unblock` event with the freed task ids. Returns { freed, held,
+ * deferred } (`deferred`: BLOCKED tasks not freed only because the workflow is not runnable; see applyDeferredAnswers).
  */
 export function freeBlockedTasks(root, item) {
-  const none = { freed: [], held: [] };
+  const none = { freed: [], held: [], deferred: [] };
   const blocks = [...new Set(item?.blocks || [])];
   if (!blocks.length || item?.status !== 'answered') return none;
   let state;
@@ -197,6 +212,7 @@ export function freeBlockedTasks(root, item) {
   const why = `${item.id} answered "${option}"`;
   const freed = [];
   const held = [];
+  const deferred = [];
   for (const taskId of blocks) {
     const current = taskState(state, taskId);
     try {
@@ -205,15 +221,67 @@ export function freeBlockedTasks(root, item) {
           setTaskState(root, taskId, 'BLOCKED', { actor: 'engine:task', reason: `${why}: the work stays blocked` });
           held.push(taskId);
         }
-      } else if (current === 'BLOCKED' && RUNNABLE_STATES.includes(state.state)) {
+      } else if (current === 'BLOCKED') {
         if (state.tasks?.[taskId]?.history?.at(-1)?.actor === 'engine:recovery') continue;
-        setTaskState(root, taskId, 'READY', { actor: 'engine:inbox', reason: `${why}: unblocked` });
+        if (!RUNNABLE_STATES.includes(state.state)) {
+          deferred.push(taskId);
+          continue;
+        }
+        unblockTask(root, taskId, `${why}: unblocked`);
         freed.push(taskId);
       }
     } catch { /* an illegal move is left alone; the task keeps its state */ }
   }
   if (freed.length) event(root, 'unblock', { item: item.id, tasks: freed });
-  return { freed, held };
+  return { freed, held, deferred };
+}
+
+/** BLOCKED -> READY by an answer. A lock the task still holds is a zombie (it is not running): it goes too. */
+function unblockTask(root, taskId, reason) {
+  setTaskState(root, taskId, 'READY', { actor: 'engine:inbox', reason });
+  try {
+    if (loadLocks(root).locks.some((l) => l.task_id === taskId)) removeLock(root, taskId, { action: 'zombie' });
+  } catch { /* the next sweep drops it */ }
+}
+
+/**
+ * Apply the answers given while the workflow was not runnable (answerItem records them as `deferred` on the item).
+ * Called by setWorkflowState (lib/state.mjs) whenever the workflow enters a runnable state from a non-runnable one:
+ * every path back to work goes through that transition. A deferred task goes back to READY when it is still BLOCKED
+ * and has not moved since the answer, no open item holds it, and no answered item that names it refused the work.
+ * Clears the marks it looked at. Returns the freed task ids.
+ */
+export function applyDeferredAnswers(root) {
+  const pending = loadInbox(root).items.filter((i) => i.status === 'answered' && Array.isArray(i.deferred) && i.deferred.length);
+  if (!pending.length) return [];
+  let state;
+  try { state = loadState(root); } catch { return []; }
+  if (!state || !RUNNABLE_STATES.includes(state.state)) return [];
+  const items = loadInbox(root).items;
+  const parked = parkedTasks(root);
+  const refusedFor = (taskId) => items.some((i) => i.status === 'answered' && (i.blocks || []).includes(taskId) && REFUSALS.has(String(i.answer?.option ?? '').toLowerCase()));
+  const freed = [];
+  for (const item of pending) {
+    const tasks = [];
+    if (!REFUSALS.has(String(item.answer?.option ?? '').toLowerCase())) {
+      for (const mark of item.deferred) {
+        const entry = loadState(root).tasks?.[mark.task_id];
+        if (entry?.state !== 'BLOCKED' || (entry.history?.length ?? 0) !== mark.history) continue;
+        if (parked[mark.task_id] || refusedFor(mark.task_id)) continue;
+        try {
+          unblockTask(root, mark.task_id, `${item.id} answered "${item.answer.option}" while the workflow was not runnable: unblocked`);
+          tasks.push(mark.task_id);
+        } catch { /* an illegal move is left alone */ }
+      }
+    }
+    updateJson(inboxPath(root), EMPTY, (data) => {
+      const it = (data.items || []).find((i) => i.id === item.id);
+      if (it) delete it.deferred;
+    });
+    if (tasks.length) event(root, 'unblock', { item: item.id, tasks, deferred: true });
+    freed.push(...tasks);
+  }
+  return freed;
 }
 
 /** Replace an item's blocks (plan submit links questions to the tasks of their requirements). */
@@ -363,12 +431,6 @@ export function useFeatureGrants(root, concerns, { command = null, workflowId = 
   if (!used) return null;
   for (const g of used) event(root, 'grant_used', { grant_id: g.id, from_item: g.from_item, category: g.category, scope: g.scope, uses: g.uses, key });
   return used.map((g) => g.id);
-}
-
-/** The feature grants of a workflow (all of them when workflowId is omitted). */
-export function featureGrants(root, workflowId = undefined) {
-  const { grants } = loadInbox(root);
-  return workflowId === undefined ? grants : grants.filter((g) => g.workflow_id === workflowId);
 }
 
 /** One line describing a descriptor's scope, for messages. */

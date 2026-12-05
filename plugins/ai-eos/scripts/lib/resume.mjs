@@ -26,10 +26,14 @@ import { reconcileRecovery } from './recovery.mjs';
 import { noteAndLogPartial } from './snapshot.mjs';
 import { loadState, setTaskState, taskState } from './state.mjs';
 
-export const SESSION_FILE = 'session.json';
+const SESSION_FILE = 'session.json';
+// `previous` is a display list (the last 20 sessions). `process` is what ownership is judged by, so it is not cut
+// short: a process joined by many /clear or compactions must keep owning its first agents. The bound is only a
+// guard against an unbounded file; 5000 ids is far beyond any real session history.
 const MAX_PREVIOUS = 20;
+const MAX_PROCESS = 5000;
 
-export function sessionPath(root) {
+function sessionPath(root) {
   return `${workspace(root).dot}/${SESSION_FILE}`;
 }
 
@@ -63,7 +67,7 @@ export function recordSessionStart(root, sessionId, { now = nowIso(), source = n
     if (cur?.session_id === sessionId) return cur;
     changed = true;
     const continued = Boolean(cur) && SAME_PROCESS.has(source);
-    const process = continued ? [...(Array.isArray(cur.process) ? cur.process : [cur.session_id]), sessionId].slice(-MAX_PREVIOUS) : [sessionId];
+    const process = continued ? [...(Array.isArray(cur.process) ? cur.process : [cur.session_id]), sessionId].slice(-MAX_PROCESS) : [sessionId];
     const processStartedAt = continued ? (cur.process_started_at ?? cur.started_at ?? now) : now;
     const previous = Array.isArray(cur?.previous) ? cur.previous : [];
     if (cur) {
@@ -82,7 +86,7 @@ export function recordSessionStart(root, sessionId, { now = nowIso(), source = n
  * True when the recorded process of a previous session is known to be gone. Unknown (no pid recorded) is not dead:
  * the caller then falls back to the stale rule. EPERM means the process exists but belongs to someone else: alive.
  */
-export function previousSessionDead(session, sessionId) {
+function previousSessionDead(session, sessionId) {
   const entry = (Array.isArray(session?.previous) ? session.previous : []).find((p) => p?.session_id === sessionId);
   const pid = entry?.pid;
   if (!Number.isInteger(pid) || pid <= 0) return false;

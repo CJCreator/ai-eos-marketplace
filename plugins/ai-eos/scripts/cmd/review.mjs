@@ -46,7 +46,7 @@ function clockCommand({ root, flags, out }) {
   out.print(text, { ok: true, ...status });
   return 0;
 }
-export const SKIP_REASON = 'skipped-low-risk';
+const SKIP_REASON = 'skipped-low-risk';
 
 /** Pending code-review tasks that carry the review-required flag (P2, critical or review_required): the review is due for them at once. */
 function reviewRequiredPending(root, config, pending) {

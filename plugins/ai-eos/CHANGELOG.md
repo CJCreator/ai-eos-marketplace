@@ -4,6 +4,97 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [2.2.0] - 2026-12-05
+
+A fail-safe Bash guard, fail-closed guard hooks, fixes for the defects the invariant and property checks found
+(`docs/invariants.md`), and changes from two live unattended runs. One migration note: in a workspace **without
+git**, evidence recorded by an older version is stale once (see the fingerprint entry); re-run the checks.
+
+### Fixed
+
+- **A wrapper word no longer hides `xargs` from the guard.** `xargs rm < list` asks in the main session and is denied
+  for an agent, but `command xargs rm < list` was allowed under `auto_allow: "all"` and got no opinion otherwise; so
+  did `FOO=1`, `env FOO=1`, `time`, `nohup`, `exec` and `builtin` in front. The guard now finds `xargs` behind any
+  of these, nested or not (`nohup command time xargs rm`), and `time -o/-f` and `exec -a` take their value. A wrapper
+  never makes a decision weaker than the bare command (INV-51).
+- **The Bash guard decides on a path with an unbalanced `{`.** `rm a{`, `cat ~{`, `echo x > a{b` and `cat "a{"`
+  made the glob compiler throw "Invalid regular expression", so the `guard-bash` hook exited with an error instead
+  of deciding (the call was blocked, not allowed). An unbalanced brace, and a `[...]` class the regex engine rejects,
+  are now literal text (INV-50).
+- **No lock is left on a task that is not running.** `aieos task set <T> READY` (or `PENDING`) on an `IN_PROGRESS`
+  task kept its lock, and a later `lock acquire <T>` took the "acquisition completed" path, which checked nothing:
+  the task could start while the workflow was `AWAITING_APPROVAL`, or before its dependencies were `VERIFIED`. `task
+  set` to `READY` or `PENDING` now releases the lock as `aieos lock release <T>` does (`BLOCKED` keeps its lock until
+  `lock sweep`, as before), an inbox answer that frees a `BLOCKED` task drops its leftover lock, and a re-run `lock
+  acquire` checks the same workflow, approval, task and dependency conditions as a first one (INV-12, INV-15').
+- **No-git fingerprint collision.** Without git, a file whose content held `\0<name>\0` could give the same tree
+  fingerprint as a tree that has that file (`{a: "x\0b\0y"}` and `{a: "x", b: "y"}`), so a change could leave evidence
+  fresh. Each file is now hashed with the lengths of its name and content. This changes every no-git fingerprint
+  once: evidence recorded by an older version in a workspace without git is stale and its checks need one re-run.
+  Fingerprints in a git checkout are unchanged (INV-42).
+- **`review_required` is accepted in the plan.** `review_required: true` on a plan task (or its state entry) makes the
+  task need a code review before the gate, as the configuration describes, but `task.schema.json` and
+  `workflow-state.schema.json` rejected the field, so `plan check` refused such a plan. Both schemas now accept it
+  as a boolean (INV-71).
+
+### Changed
+
+- **The completion gate fails while an open inbox item holds a planned task.** Before, `aieos gate --complete`
+  passed with an open item (even a security question) about a task that was already `VERIFIED`. Each open item whose
+  `blocks` names a task in the plan, and each open `waiver` question (it holds the whole plan), is now an unmet
+  condition naming the item and its `/ai-eos:decide` line. Open items that block no task are listed as a note
+  (INV-34).
+- **An answer given while the workflow is paused frees its task when work resumes.** `/ai-eos:decide D-NNN ok` while
+  the workflow was not runnable (for example `AWAITING_APPROVAL`) freed nothing, and the task stayed `BLOCKED` with
+  nothing open until `aieos lock release <T>` or `task set <T> READY`. The item now remembers those tasks, and the
+  workflow's next move into a runnable state (approval, `state set`, any path back to work) sets them `READY`,
+  unless the task moved since the answer, another open item still holds it, or an answer refused the work (a `deny`
+  keeps it blocked, as before) (INV-20).
+- **Mandatory categories with no check are named before an unattended run.** `autopilot status` and `propose`
+  report `uncovered_mandatory` (a mandatory category with no registered check and no developer waiver) with the
+  exact `/ai-eos:decide … waive` line, `setup` names them next to the approval line and `go` names them before
+  anything runs. A run no longer finds out at the gate after all the work. Autopilot still never waives.
+- **The plan step writes `plan.md` with Edit/Write, not a script.** A temporary script was parked by the guard and
+  stalled a live run; `plan` now carries the same no-scripts rule as `go` and `setup`.
+- **The Write tool asks the main session for secret files**, as the shell already did. Agents are still denied.
+
+### Security
+
+- **The Bash guard is fail-safe.** Anything it cannot fully understand is unknown: it asks the main session
+  and denies agents. Every `$(…)`, backtick and `<(…)` body is judged as a command wherever it stands (arguments,
+  arrays, declarations, redirect targets, unquoted heredocs, `[[ ]]`, arithmetic). Only literal assignments and
+  `${X:-literal}` are followed; arrays, `read`, `mapfile`, `+=`, substitutions and non-literal loops make a
+  variable unknown. In git, npm, pnpm, yarn, npx, kubectl, terraform, docker, podman, helm, gh, curl and wget an
+  unresolved word asks (`git $(echo push) --force`), and a literal variable is judged as its value
+  (`x=clean; git $x -fdx` decides like `git clean -fdx`). Keywords (`then`, `do`, `coproc`, `time`) no longer hide
+  the command after them; `>& file`, `<>`, `exec` redirections, brace commands (`{rm,-rf,src}`, `cat {.env,}`),
+  `trap`, command-carrying variables (`GIT_SSH_COMMAND`, `PS4`, `BASH_ENV`…), `${A@P}`, subscript evaluation and
+  `hash -p` are judged or unknown. A command with a NUL byte is unknown. Hostile 100 KB inputs that took seconds
+  (or hung the hook, as `a[99999999]=x` did) now take well under a second.
+  Commands you may notice: a listing piped into a loop that runs a file tool (`find … | while read f; do node
+  --check "$f"; done`), `docker build -t x:$(git rev-parse --short HEAD) .`, `npm $X` and `git -C $D status` now
+  ask the main session and are denied for agents. The gaps still open are listed in `docs/invariants.md`
+  ("Guard: known limits").
+- **All three guard hooks fail closed.** Malformed input, a wrong type or an internal error in `guard-bash`,
+  `guard-write` or `guard-read` now ends with a decision (deny, or ask the main session and deny agents); before,
+  `guard-write` and `guard-read` exited with an error and no decision.
+- **Redaction runs in linear time and misses nothing it caught before.** Hostile 1 MB inputs (long `sk-`, `eyJ`,
+  `password=` or `<` runs) took seconds at 100 KB; they now take under 0.11 s. Prefixed tokens (`ghp_`, `xoxb-`,
+  `sk-ant-` and the like) are redacted whole, including bodies ending in `-` or `_`, and an inserted
+  `[REDACTED:…]` marker is never treated as a placeholder.
+- **A report without an agent id no longer takes over a task another agent holds.** The report is kept in history
+  only, and `subagent-stop` says so.
+- **Session ownership is no longer cut to the last 20 ids.** The display list stays at 20; up to 5000 ids are kept.
+- **Prompt timing no longer drops unrelated prompts.** Duplicate prompts are removed using the notification hook's
+  pairing claims, so an unmarked prompt is never dropped.
+- **`normalizeAbs` collapses doubled slashes** left by a backslash-to-slash step.
+
+### Tests
+
+- Property tests for every past fix (`tests/helpers/prop.mjs`, seeded and shrinking, `PROP_SEED` to replay), and
+  invariant tests with a small state-space explorer (`tests/helpers/explore.mjs`). Statuses are in
+  `docs/invariants.md`.
+
 ## [2.1.1] - 2026-11-30
 
 Fixes only. No migration is needed.

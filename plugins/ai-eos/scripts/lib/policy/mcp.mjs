@@ -9,7 +9,7 @@
 import { matchAny } from '../glob.mjs';
 import { isSecretPath, NOCASE, targetTouchesEngine } from './paths.mjs';
 
-export const MUTATING_TOKENS = new Set([
+const MUTATING_TOKENS = new Set([
   'write', 'create', 'update', 'delete', 'remove', 'push', 'merge', 'edit', 'move', 'send', 'post', 'put', 'patch', 'set', 'add',
   'insert', 'append', 'upload', 'publish', 'deploy', 'run', 'exec', 'execute', 'invoke', 'trigger', 'apply', 'commit', 'fork', 'close',
   'rename', 'replace', 'drop', 'trash', 'forward', 'reply', 'comment', 'label', 'archive', 'enable', 'disable', 'submit', 'resolve',
@@ -67,7 +67,7 @@ function normalize(s) {
 }
 
 /** First string of the input that names engine records (or, with `extra`, a secret path); null when none. */
-export function findProtectedReference(toolInput, { relToRoot = null, extraSecret = [] } = {}) {
+function findProtectedReference(toolInput, { relToRoot = null, extraSecret = [] } = {}) {
   for (const raw of collectStrings(toolInput)) {
     const s = normalize(raw);
     if (ENGINE_REF.test(s)) return { kind: 'engine', value: raw };

@@ -7,15 +7,15 @@ import { notifyEvent, newReplyCode, looksLikeCode } from './notify.mjs';
 import { inboxPath, openItems } from './inbox.mjs';
 import { updateJson } from './io.mjs';
 
-export const STUCK_MINUTES = 30;
-export const BULK_KINDS = ['permission', 'question', 'recovery'];
+const STUCK_MINUTES = 30;
+const BULK_KINDS = ['permission', 'question', 'recovery'];
 // Question categories a code never covers (a waiver of a mandatory check category is the developer's own decision).
-export const BULK_EXCLUDED_CATEGORIES = ['waiver'];
+const BULK_EXCLUDED_CATEGORIES = ['waiver'];
 /**
  * Never bulk-answered: a waiver question, and a plan-task permission item (key `plan-task:<id>`, the per-task piece of a
  * plan outside the envelope; a plan item is never bulk-answered, so neither are its pieces).
  */
-export function bulkExcluded(item) {
+function bulkExcluded(item) {
   return BULK_EXCLUDED_CATEGORIES.includes(item?.category) || String(item?.key || '').startsWith('plan-task:');
 }
 const BULK_TTL_MINUTES = 240;

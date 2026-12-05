@@ -93,7 +93,7 @@ async function runChecks(root, { full, scoped }, { config, catalog }) {
 }
 
 /** The text report: one line per group. */
-export function renderSettle(r) {
+function renderSettle(r) {
   if (r.dry_run) {
     return [
       `Dry run: would settle ${r.would_settle.length}: ${r.would_settle.join(', ') || '—'}`,

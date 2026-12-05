@@ -11,8 +11,8 @@ import { changedFiles, taskFiles } from '../lib/review.mjs';
 import { validateReport } from '../lib/reports.mjs';
 import { loadState, setTaskState, taskState } from '../lib/state.mjs';
 import { loadReport } from '../lib/trace.mjs';
-import { reconcileSpeculative } from '../lib/speculative.mjs';
-import { loadLocks } from '../lib/locks.mjs';
+import { reconcileSpeculative, supersedeSpeculative } from '../lib/speculative.mjs';
+import { loadLocks, removeLock } from '../lib/locks.mjs';
 import { appendEvent } from '../lib/events.mjs';
 import { latestSnapshot, restoreTaskSnapshot, undoRevert, updateSnapshot } from '../lib/snapshot.mjs';
 import { lastWriteInfo, loadTouched } from '../lib/touched.mjs';
@@ -54,8 +54,16 @@ export async function run({ root, args, flags, out }) {
     } catch (err) {
       throw new RuleError(err.message);
     }
-    const note = target === 'BLOCKED' ? noteAndLogPartial(root, taskId, 'task set BLOCKED') : null;
-    out.print(`${taskId} -> ${target}${note ? `\n${note}` : ''}`, { ok: true, task_id: taskId, state: target, ...(note ? { partial_work: note } : {}) });
+    // READY / PENDING mean "not running": the task's lock goes with it (as `aieos lock release <T>` does), so no lock is
+    // left on a task that is not IN_PROGRESS and a later `lock acquire` starts it afresh, with every precondition
+    // (docs/invariants.md INV-12). A BLOCKED task keeps its lock as a zombie until `lock sweep` / the next dispatch.
+    let released = false;
+    if (target !== 'BLOCKED' && loadLocks(root).locks.some((l) => l.task_id === taskId)) {
+      released = removeLock(root, taskId);
+      if (released) supersedeSpeculative(root, taskId);
+    }
+    const note = target === 'BLOCKED' || released ? noteAndLogPartial(root, taskId, `task set ${target}`) : null;
+    out.print(`${taskId} -> ${target}${released ? ' (lock released)' : ''}${note ? `\n${note}` : ''}`, { ok: true, task_id: taskId, state: target, ...(released ? { lock_released: true } : {}), ...(note ? { partial_work: note } : {}) });
     return 0;
   }
   if (sub === 'revert') return revertTask({ root, taskId, state, flags, out });

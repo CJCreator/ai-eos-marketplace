@@ -24,7 +24,10 @@ Type one command, then do not type anything until you are asked a question:
 ```
 
 The last part matters only if your own CLAUDE.md says commits need your
-approval; it is your go-ahead for commits on the swarm's own branches.
+approval; it is your go-ahead for commits on the swarm's own branches. Only
+the phrase must stand alone in the message (only a greeting, thanks, the swarm
+command or an emoji may be beside it), and any other sentence means the swarm
+asks again. The README lists the bare replies that also count.
 
 Without a `plan.md`, paste the plan instead:
 

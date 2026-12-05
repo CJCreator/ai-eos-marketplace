@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  runCli, planFromInput, gateDecision, load, save, nextActions, hasWildcard, computeWaves, MERGE_TURN_MARK,
+  runCli, planFromInput, gateDecision, load, save, nextActions, hasWildcard, computeWaves, MERGE_TURN_MARK, lockWaitMs,
 } from '../../plugins/swarm-orchestrator/scripts/ledger.mjs';
 
 delete process.env.SWARM_ROOT;
@@ -143,7 +143,7 @@ test('a normal command leaves no lock behind, and a refused one does not either'
   assert.ok(!fs.existsSync(lock));
 });
 
-test('a fresh lock makes a changing command fail with "busy" after about 8 seconds; read-only commands do not wait', { timeout: 40000 }, (t) => {
+test('a fresh lock makes a changing command fail with "busy" after the configured wait; read-only commands do not wait', { timeout: 40000 }, (t) => {
   const dir = tmp(t);
   init(dir);
   const lock = path.join(dir, '.swarm', '.lock');
@@ -152,13 +152,29 @@ test('a fresh lock makes a changing command fail with "busy" after about 8 secon
   ok(cli(dir, 'status'));
   ok(cli(dir, 'next'));
   assert.ok(Date.now() - quick < 3000, 'read-only commands do not take the lock');
-  const t0 = Date.now();
-  const r = cli(dir, 'start', A, '--agent', 'w1');
-  const waited = Date.now() - t0;
+  const savedWait = process.env.SWARM_LOCK_WAIT_MS;
+  process.env.SWARM_LOCK_WAIT_MS = '300';
+  let r, waited;
+  try {
+    const t0 = Date.now();
+    r = cli(dir, 'start', A, '--agent', 'w1');
+    waited = Date.now() - t0;
+  } finally {
+    if (savedWait === undefined) delete process.env.SWARM_LOCK_WAIT_MS;
+    else process.env.SWARM_LOCK_WAIT_MS = savedWait;
+  }
   refused(r, /ledger is busy/);
-  assert.ok(waited >= 7000 && waited < 20000, `waited ${waited} ms`);
+  assert.ok(waited >= 250 && waited < 20000, `waited ${waited} ms, configured wait 300 ms`);
   assert.ok(fs.existsSync(lock), 'someone else\'s lock is left alone');
   assert.equal(itemOf(dir, A).state, 'queued');
+});
+
+test('the lock wait is 8000 ms unless SWARM_LOCK_WAIT_MS is a positive integer', () => {
+  assert.equal(lockWaitMs({}), 8000, 'unset');
+  assert.equal(lockWaitMs({ SWARM_LOCK_WAIT_MS: '300' }), 300, 'valid value');
+  for (const bad of ['', ' ', '0', '-5', '1.5', '12ms', 'abc', '1e3', ' 300']) {
+    assert.equal(lockWaitMs({ SWARM_LOCK_WAIT_MS: bad }), 8000, `invalid ${JSON.stringify(bad)}`);
+  }
 });
 
 // ------------------------------------------------------------------ one role per agent name

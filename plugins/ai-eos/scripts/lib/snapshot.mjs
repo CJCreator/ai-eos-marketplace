@@ -32,14 +32,14 @@ import { workspace } from './paths.mjs';
 const ANCHORED = { anchored: true };
 const EMPTY = { entries: [] };
 const WALK_SKIP = new Set(['.git', 'node_modules', 'engineering']);
-export const MAX_COPY_FILES = 200;
-export const MAX_COPY_BYTES = 20 * 1024 * 1024;
+const MAX_COPY_FILES = 200;
+const MAX_COPY_BYTES = 20 * 1024 * 1024;
 
-export function snapshotsPath(root) {
+function snapshotsPath(root) {
   return `${workspace(root).dot}/snapshots.json`;
 }
 
-export function snapshotDir(root, id) {
+function snapshotDir(root, id) {
   return `${workspace(root).dot}/snapshots/${id}`;
 }
 
@@ -64,7 +64,7 @@ function git(root, args, opts = {}) {
   });
 }
 
-export function gitBase(root) {
+function gitBase(root) {
   if (git(root, ['rev-parse', '--is-inside-work-tree']).stdout?.trim() !== 'true') return { git: false, base: null };
   const head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']);
   return { git: true, base: head.status === 0 ? head.stdout.trim() : null };

@@ -118,7 +118,10 @@ are, carry on without comment.
    - no approval on record: "Authors need to commit to their own swarm
      branches. If your own rules require approval for commits they may stop
      and ask. Say 'authors may commit' once and it is remembered for this
-     project. Nothing reaches your branch, and nothing is pushed, without your
+     project. Strict: the grant must stand alone (only a greeting, thanks, the
+     swarm command or an emoji may be beside it), or be a bare reply to this
+     question ("yes", "ok", "sure", "go ahead", and the others listed in the
+     README). Any other sentence means ask again. Nothing reaches your branch, and nothing is pushed, without your
      yes."
 
    Then carry on without waiting.

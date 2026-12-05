@@ -59,7 +59,7 @@ function renderPlan(root, check) {
 }
 
 /** One-line parallelism summary: width, critical path and the ideal speedup over running one at a time. */
-export function parallelismLine(p) {
+function parallelismLine(p) {
   return `parallelism: ${p.tasks} task(s), ${p.waves} wave(s), max width ${p.max_width}; critical path ${p.critical_path.join(' → ') || '—'} (weight ${p.critical_length} of ${p.total_weight}); speedup ×${p.speedup}`;
 }
 
@@ -78,7 +78,7 @@ export function estimateLine(e) {
  * none), a warning naming the L/XL tasks on the critical path to split. Mutates check.warnings; returns the
  * estimate or null. `config` is also passed to the estimator so per-model caps apply when it supports them.
  */
-export function addEstimate(root, config, check) {
+function addEstimate(root, config, check) {
   if (!check.plan?.tasks?.length) return null;
   const tasks = check.plan.tasks.filter((t) => t && typeof t.task_id === 'string');
   const estimate = planEstimate({ tasks }, taskMinutes(root, config), { slots: config.max_parallel_agents, config });

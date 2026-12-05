@@ -136,12 +136,12 @@ export const MERGE_KINDS = {
   requirements: { prefix: 'REQAN', file: 'requirements.md', marker: 'requirements' },
 };
 
-export const analysisDir = (root) => `${workspace(root).dot}/analysis`;
+const analysisDir = (root) => `${workspace(root).dot}/analysis`;
 const startMarker = (m) => `<!-- ai-eos:${m}:start -->`;
 const endMarker = (m) => `<!-- ai-eos:${m}:end -->`;
 
 /** Fragment files of one kind, sorted by task number: [{ task_id, file, text }]. */
-export function loadFragments(root, kind) {
+function loadFragments(root, kind) {
   const spec = MERGE_KINDS[kind];
   const dir = analysisDir(root);
   if (!fs.existsSync(dir)) return [];

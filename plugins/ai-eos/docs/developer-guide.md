@@ -164,7 +164,11 @@ and unresolvable targets. Autopilot never allows or decides any of them; they be
 decisions`). Each item is `{ id, kind, summary, detail, options[], recommended, blocks[], created_at, status, answer }`.
 The scheduler skips only the tasks an open item blocks; the rest keep running. An answer releases its work: a plan
 approval, a one-shot allow for the exact command or path, a question answer written to `requirements.md`, a reopen or
-an unblock. `/ai-eos:go` ends every turn with one report listing the open items and the exact line to type.
+an unblock. An answer given while the workflow is not running (for example AWAITING_APPROVAL) frees its BLOCKED tasks
+when the workflow is runnable again, unless one of them moved in between, another open item still holds it, or an
+answer refused the work. The completion gate fails while an open item holds back a planned task (or is a `waiver`
+question, which holds the whole plan); open items that block nothing are a note. `/ai-eos:go` ends every turn with
+one report listing the open items and the exact line to type.
 
 ### `/ai-eos:decide` grammar
 

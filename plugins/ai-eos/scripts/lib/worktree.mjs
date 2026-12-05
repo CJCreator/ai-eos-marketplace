@@ -21,30 +21,30 @@ import { ENGINEERING_FILES, initWorkspace } from './init.mjs';
 import { atomicWrite, atomicWriteJson, exists, nowIso, readJson, updateJson } from './io.mjs';
 import { normalizeAbs, relToRoot, toPosix, workspace } from './paths.mjs';
 
-export const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
-export const BRANCH_PREFIX = 'ai-eos/';
-export const REGISTRY_FILE = 'worktrees.json';
-export const POINTER_FILE = 'worktree.json';
+const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const BRANCH_PREFIX = 'ai-eos/';
+const REGISTRY_FILE = 'worktrees.json';
+const POINTER_FILE = 'worktree.json';
 
 /** Engineering inputs that describe the repository, copied into a new worktree when its base lacks them. */
-export const SHARED_INPUTS = ['ai-eos.config.json', 'requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md'];
+const SHARED_INPUTS = ['ai-eos.config.json', 'requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md'];
 
 /** Workflow Markdown the archive resets: restored to the base's content when a worktree workflow is archived. */
 const WORKFLOW_MARKDOWN = ENGINEERING_FILES.filter((n) => !['requirements.md', 'repo-analysis.md', 'architecture.md', 'risks.md', 'decisions.md'].includes(n));
 
 /** Files a merge of two archived worktree branches may still conflict in, and why (shown by `worktree list`). */
-export const MANUAL_MERGE = [
+const MANUAL_MERGE = [
   'engineering/requirements.md: requirement sections added by both branches (and their REQ ids, which may collide), and Status rows the archive marks implemented when they sit next to each other',
   'engineering/repo-analysis.md, architecture.md, risks.md, decisions.md: edited by both features',
   'engineering/ai-eos.config.json: checks added by both features (`aieos check add`)',
   'application code both features change, as with any two branches',
 ];
 
-export function registryPath(mainRoot) {
+function registryPath(mainRoot) {
   return `${workspace(mainRoot).dot}/${REGISTRY_FILE}`;
 }
 
-export function pointerPath(root) {
+function pointerPath(root) {
   return `${workspace(root).dot}/${POINTER_FILE}`;
 }
 
@@ -87,7 +87,7 @@ function gitOut(cwd, args, what) {
 }
 
 /** The checkouts git knows ([{ path, branch, head }]); the first is the main checkout. */
-export function gitWorktrees(root) {
+function gitWorktrees(root) {
   const r = git(root, ['worktree', 'list', '--porcelain']);
   if (!r.ok) throw new RuleError(`Not a git repository (or git too old for worktrees): ${root}. \`aieos worktree\` needs a git repository with at least one commit.`);
   const out = [];
@@ -117,7 +117,7 @@ export function mainRootOf(root) {
   return normalizeAbs(path.join(list[0].path, offset));
 }
 
-export function validateName(name) {
+function validateName(name) {
   if (typeof name !== 'string' || !NAME_RE.test(name)) {
     throw new UsageError(`Worktree name must be 1-40 characters of lowercase letters, digits and dashes, starting with a letter or digit (got ${JSON.stringify(name ?? '')})`);
   }
@@ -203,12 +203,12 @@ export async function createWorktree(root, name, { base } = {}) {
   }
 }
 
-export function startCommand(p) {
+function startCommand(p) {
   return process.platform === 'win32' ? `cd /d "${p.replace(/\//g, '\\')}" && claude` : `cd '${p.replace(/'/g, `'\\''`)}' && claude`;
 }
 
 /** The archive directory (relative to the worktree root) holding this workflow's archive.json, or null. */
-export function findArchive(wtRoot, workflowId) {
+function findArchive(wtRoot, workflowId) {
   if (!workflowId) return null;
   const dir = path.join(workspace(wtRoot).eng, 'archive');
   let names;
@@ -223,7 +223,7 @@ export function findArchive(wtRoot, workflowId) {
 }
 
 /** True when the branch has commits of its own and all of them are in the main checkout's HEAD. */
-export function isMerged(mainRoot, entry) {
+function isMerged(mainRoot, entry) {
   const tip = git(mainRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${entry.branch}`]);
   if (!tip.ok) return false;
   if (entry.base && tip.stdout.trim() === entry.base) return false;
@@ -231,7 +231,7 @@ export function isMerged(mainRoot, entry) {
 }
 
 /** One registered worktree's status, reading its state.json read-only. */
-export function worktreeStatus(mainRoot, entry, { known = null, self = null } = {}) {
+function worktreeStatus(mainRoot, entry, { known = null, self = null } = {}) {
   const present = fs.existsSync(entry.path) && (known === null || known.some((p) => samePath(p, entry.path) || relToRoot(entry.path, p) !== null));
   const row = {
     name: entry.name, branch: entry.branch, path: entry.path, workflow_id: entry.workflow_id ?? null,

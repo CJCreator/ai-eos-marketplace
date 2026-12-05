@@ -4,6 +4,7 @@ import { autopilotStatus, autoReplanAllowed, DECIDE_LINE, evaluatePlan, maybeApp
 import { loadConfig } from '../lib/config.mjs';
 import { planEstimate, taskMinutes } from '../lib/estimate.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
+import { uncoveredMandatory } from '../lib/gate.mjs';
 import { grantReplanAllowance } from '../lib/guardctx.mjs';
 import { captureReplanScope } from '../lib/replanscope.mjs';
 import { loadPlan } from '../lib/plan.mjs';
@@ -47,7 +48,9 @@ export async function run({ root, args, flags, out }) {
       );
       if (!s.valid && s.enabled) lines.push(`  → ${DECIDE_LINE}`);
     }
-    out.print(lines.join('\n'), publicStatus(s));
+    const uncovered = uncoveredMandatory(root);
+    lines.push(...uncoveredLines(uncovered));
+    out.print(lines.join('\n'), { ...publicStatus(s), uncovered_mandatory: uncovered });
     return 0;
   }
 
@@ -93,8 +96,10 @@ export async function run({ root, args, flags, out }) {
     if (byIntent?.awaiting_typed_confirmation) lines.push('', `Nothing is approved yet. Read the envelope above, then type /ai-eos:go <request> (or ${DECIDE_LINE}) to approve exactly this envelope (your --approve-envelope request is valid for 30 minutes and for this session).`);
     else if (byIntent) lines.push('', `--approve-envelope did not approve the envelope: ${byIntent.intent_refused}.`);
     if (!validAfter && !byIntent?.awaiting_typed_confirmation) lines.push('', `Review the autopilot envelope in engineering/ai-eos.config.json (summary above). To approve it, type ${DECIDE_LINE}`);
+    const uncovered = uncoveredMandatory(root);
+    lines.push(...uncoveredLines(uncovered));
     out.print(lines.join('\n'), {
-      ok: true, dry_run: r.dry_run, written: r.written, hash_changed: r.hash_changed, changed: r.changed,
+      ok: true, uncovered_mandatory: uncovered, dry_run: r.dry_run, written: r.written, hash_changed: r.hash_changed, changed: r.changed,
       approval_voided: r.approval_voided, voided_approval: r.voided_approval,
       autopilot: r.block, limits: { max_tasks: r.block.max_tasks, max_estimate_minutes: r.block.max_estimate_minutes, size: r.facts.size },
       hash: r.hash, facts: r.facts, status: publicStatus(s),
@@ -139,4 +144,15 @@ export async function run({ root, args, flags, out }) {
   }
 
   throw new UsageError(USAGE);
+}
+
+/** Lines naming the mandatory categories no check covers: the gate cannot pass until the developer waives each one. */
+function uncoveredLines(uncovered) {
+  if (!uncovered.length) return [];
+  return [
+    '',
+    `Mandatory categories with no check: ${uncovered.map((u) => u.category).join(', ')}. The completion gate cannot pass until you`,
+    'register a check for each or waive it; autopilot never waives. Decide now, before an unattended run:',
+    ...uncovered.map((u) => `  ${u.decide}`),
+  ];
 }

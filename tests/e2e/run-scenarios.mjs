@@ -298,11 +298,19 @@ scenario('Q', 'Autopilot: setup, one typed approval, then /ai-eos:go runs a feat
   check('setup proposed an autopilot envelope from the analysis', Boolean(ap?.allowed_paths?.length) && Array.isArray(ap?.forbidden_paths), JSON.stringify(ap)?.slice(0, 400));
   check('setup registered checks with paths', (config.checks || []).some((c) => Array.isArray(c.paths) && c.paths.length), JSON.stringify((config.checks || []).map((c) => [c.check_id, c.paths])));
   steps.approve = claude(dir, '/ai-eos:decide approve autopilot', { budget: 1, label: 'Q-approve' });
+  // A developer answers a mandatory category with no check at approval time, as setup asks (2.1.2); scenario Q's
+  // plain-JavaScript fixture has no type checker. Typed like any developer decision, never by the model.
+  for (const u of aieos(dir, 'autopilot', 'status', '--json').json?.uncovered_mandatory || []) {
+    steps[`waive-${u.category}`] = claude(dir, `/ai-eos:decide waive ${u.category} the project has no tool for this category`, { budget: 1, label: `Q-waive-${u.category}` });
+  }
   const status = aieos(dir, 'autopilot', 'status', '--json').json;
   check('typed /ai-eos:decide approve autopilot records a valid policy', status?.valid === true, JSON.stringify(status)?.slice(0, 300));
   const request = 'Implement the feature request in FEATURE_REQUEST.md';
   steps.go = claude(dir, `/ai-eos:go ${request}${NON_INTERACTIVE}`, { budget: 10, label: 'Q-go', preapproved: false });
-  const denials = [...steps.setup.denials, ...steps.go.denials];
+  // Setup's one documented ask, `config install-settings --auto` as a call of its own, is expected (setup is
+  // attended); chained with anything else it still counts, since the ask then declines the other commands too.
+  const installAsk = (d) => d.tool_name === 'Bash' && /^\s*(?:\S*aieos(?:\.mjs)?\S*|node\s+\S*aieos\.mjs|\$?AIEOS|\$A)\s+config\s+install-settings\s+--auto\s*$/.test(String(d.tool_input?.command || ''));
+  const denials = [...steps.setup.denials.filter((d) => !installAsk(d)), ...steps.go.denials];
   check('no permission prompts in setup or go (no denials in -p mode)', denials.length === 0, JSON.stringify(denials.map((d) => d.tool_name + ':' + JSON.stringify(d.tool_input).slice(0, 120))).slice(0, 400));
   const approvals = readJson(dir, 'engineering/.ai-eos/approvals.json', {})?.approvals || [];
   const planApproval = approvals.filter((a) => a.type === 'plan').at(-1);

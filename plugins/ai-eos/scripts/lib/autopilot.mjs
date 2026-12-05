@@ -30,17 +30,17 @@ export const NEVER_TAGS = Object.freeze([
   'git_config', 'git_remote', 'replan', 'config_invalid',
 ]);
 
-export const QUESTION_CATEGORIES = ['security', 'data_loss', 'scope_conflict'];
+const QUESTION_CATEGORIES = ['security', 'data_loss', 'scope_conflict'];
 // A waiver request (a mandatory check category the plan wants waived) is a developer decision: parked and blocking whatever
 // `questions.ask` lists, never answered with a default. Not part of the policy's `questions.ask` (the developer cannot opt out).
-export const ALWAYS_PARKED_CATEGORIES = ['waiver'];
+const ALWAYS_PARKED_CATEGORIES = ['waiver'];
 export const PARKABLE_CATEGORIES = [...QUESTION_CATEGORIES, ...ALWAYS_PARKED_CATEGORIES];
-export const RECOVERY_DEFAULTS = Object.freeze({ auto_reopen: 1, auto_replan: 1 });
+const RECOVERY_DEFAULTS = Object.freeze({ auto_reopen: 1, auto_replan: 1 });
 /** Automatic re-plans of all tasks together in one workflow; more go to the developer. */
 export const MAX_AUTO_REPLANS_PER_WORKFLOW = 3;
 
 // Forbidden by default, grouped for the summary. Root-anchored globs.
-export const FORBIDDEN_GROUPS = Object.freeze([
+const FORBIDDEN_GROUPS = Object.freeze([
   {
     rule: 'CI and infrastructure',
     why: 'pipelines, containers and infrastructure change what runs outside this repository',
@@ -154,7 +154,7 @@ export function autopilotStatus(root) {
 }
 
 /** The hashed part of an autopilot block (without proposed_from and summary): an approval's snapshot. */
-export function hashedEnvelope(block) {
+function hashedEnvelope(block) {
   if (!block || typeof block !== 'object') return null;
   const copy = structuredClone(block);
   for (const k of AUTOPILOT_UNHASHED) delete copy[k];
@@ -196,7 +196,7 @@ export function approveAutopilot(root, { source = 'UserPromptExpansion', session
 const isPlanObject = (x) => x && typeof x === 'object' && Array.isArray(x.tasks);
 
 /** Ecosystem of a dependency manifest path, or null. */
-export function manifestEcosystem(rel) {
+function manifestEcosystem(rel) {
   for (const [eco, globs] of MANIFESTS) if (matchAny(rel, globs)) return eco;
   return null;
 }
@@ -213,12 +213,12 @@ function p2Kind(glob, extraSensitive = []) {
 }
 
 /** Is every path an owned glob can match inside `allowed`? Conservative: the glob text must match. */
-export function globInside(glob, allowed) {
+function globInside(glob, allowed) {
   return allowed.some((a) => matchGlob(glob, a, ANCHORED));
 }
 
 /** Could an owned glob reach a forbidden glob? Literal containment either way, or its directory lies inside. */
-export function globTouches(glob, forbidden) {
+function globTouches(glob, forbidden) {
   const dir = staticPrefix(glob);
   return forbidden.find((f) => matchGlob(glob, f, ANCHORED) || matchGlob(f, glob, ANCHORED) || (dir && matchGlob(`${dir}x`, f, ANCHORED))) || null;
 }
@@ -317,7 +317,7 @@ export function recoveryBudget(root) {
 }
 
 /** Auto re-plans already used for a task (recorded by recovery.recordAutoReplan). */
-export function replansUsed(root, taskId) {
+function replansUsed(root, taskId) {
   const data = readJson(workspace(root).recovery, { items: [] });
   return (data.replans || []).filter((r) => r.task_id === taskId).length;
 }
@@ -350,7 +350,7 @@ function isCode(rel) {
 }
 
 /** Ecosystems detected by `aieos detect` (stack evidence files and package managers). */
-export function detectedEcosystems(detection) {
+function detectedEcosystems(detection) {
   const found = new Map();
   for (const s of detection.stacks || []) {
     for (const ev of s.evidence || []) {
@@ -370,7 +370,7 @@ function analysisSha(root, files) {
  * Derive the envelope from the repository: source files and shards (the survey), `aieos detect`, and the
  * registered checks. Pure apart from reading the tree. Returns { block, facts }.
  */
-export function deriveEnvelope(root, { config, previous = null } = {}) {
+function deriveEnvelope(root, { config, previous = null } = {}) {
   const files = sourceFiles(root);
   const shardCount = defaultShardCount(files.length, config?.max_parallel_agents);
   const { shards } = computeShards(files, shardCount);
@@ -460,7 +460,7 @@ const fmtValue = (v) => (typeof v === 'string' ? v : JSON.stringify(v));
  * change: `+ allowed_paths: lib/**`, `- forbidden_paths: vendor/**`, `~ max_tasks: 12 → 18`. Nested fields
  * are dotted (`+ p2.ecosystems: npm`); an array whose items only moved reads `~ <field>: reordered`.
  */
-export function diffEnvelope(prev, next) {
+function diffEnvelope(prev, next) {
   if (!prev) return ['+ new autopilot envelope'];
   if (!next) return ['- autopilot envelope removed'];
   const lines = [];
@@ -526,8 +526,8 @@ export const DECIDE_LINE = '/ai-eos:decide approve autopilot';
 
 // ---------------------------------------------------------------- approval by typed intent (1.9.1)
 
-export const INTENT_TTL_MS = 30 * 60 * 1000;
-export const intentPath = (root) => path.join(workspace(root).dot, 'autopilot-intent.json');
+const INTENT_TTL_MS = 30 * 60 * 1000;
+const intentPath = (root) => path.join(workspace(root).dot, 'autopilot-intent.json');
 
 /**
  * Record the developer's intent to approve the envelope that the next `aieos autopilot propose` writes.
@@ -557,7 +557,7 @@ const asArr = (v) => (Array.isArray(v) ? v : []);
 const gained = (prev, next) => asArr(next).filter((x) => !asArr(prev).includes(x));
 
 /** Why `next` (a hashed envelope) is wider than the approved `prev` snapshot; [] when equal or narrower. */
-export function wideningReasons(prev, next) {
+function wideningReasons(prev, next) {
   const r = [];
   const p = prev || {};
   const n = next || {};

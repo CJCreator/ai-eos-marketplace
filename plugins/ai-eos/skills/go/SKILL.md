@@ -69,6 +69,10 @@ anything the guards, approvals or this procedure forbid.
    `/ai-eos:decide approve plan`, and the final report names the single `/ai-eos:decide approve autopilot` (after
    `/ai-eos:setup` if the policy is absent or stale) that makes future runs unattended.
 4. `AIEOS inbox --json`: note the open items and what each blocks.
+5. `uncovered_mandatory` from the status call in step 3: if it is not empty, say before anything runs that the
+   completion gate will stop this run at the end, and give each `/ai-eos:decide waive <category> <reason>` line (or
+   registering a check with `AIEOS check add`). Planning parks one waiver question per such category, which holds
+   the plan (plan skill step 4), so the developer's answer comes before any work, not at the gate.
 
 ## 2. Where to start
 

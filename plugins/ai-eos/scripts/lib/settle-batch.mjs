@@ -27,9 +27,9 @@ const ID_RE = /^SB-\d{4,}\.json$/;
 /** Environment variable that carries the batch token to the worker. */
 export const TOKEN_ENV = 'AIEOS_SETTLE_TOKEN';
 
-export const batchDir = (root) => `${workspace(root).dot}/settle`;
+const batchDir = (root) => `${workspace(root).dot}/settle`;
 export const batchFile = (root, id) => `${batchDir(root)}/${id}.json`;
-export const batchLog = (root, id) => `${batchDir(root)}/${id}.log`;
+const batchLog = (root, id) => `${batchDir(root)}/${id}.log`;
 
 export function readBatch(root, id) {
   try {
@@ -40,7 +40,7 @@ export function readBatch(root, id) {
 }
 
 /** Batch ids in the workspace, oldest first. */
-export function listBatchIds(root) {
+function listBatchIds(root) {
   let names;
   try {
     names = fs.readdirSync(batchDir(root));
@@ -82,7 +82,7 @@ export function workflowChanged(root, batch) {
 }
 
 /** Why an active batch is dead (worker gone, never started, or its workflow ended), or null. */
-export function deadReason(root, batch) {
+function deadReason(root, batch) {
   if (!batch || !ACTIVE_STATES.includes(batch.status)) return null;
   if (workflowChanged(root, batch)) return 'workflow changed';
   if (batch.pid == null) return Date.now() - Date.parse(batch.created_at) > SPAWN_GRACE_MS ? 'worker did not start' : null;
@@ -155,7 +155,7 @@ function nextBatchId(root) {
  * (the same executable as this one) in its own process group (POSIX) or detached console (Windows, hidden window),
  * with no stdin and its output in the batch log, so it outlives the command that started it.
  */
-export function spawnWorker(root, id, token) {
+function spawnWorker(root, id, token) {
   const script = path.join(pluginRoot(), 'scripts', 'cmd', 'settle-worker.mjs');
   const logFd = fs.openSync(batchLog(root, id), 'a');
   try {

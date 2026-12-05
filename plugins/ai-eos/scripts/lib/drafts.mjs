@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { workspace } from './paths.mjs';
 import { loadSchema, validate } from './schema.mjs';
 
-export const draftsDir = (root) => `${workspace(root).dot}/drafts`;
+const draftsDir = (root) => `${workspace(root).dot}/drafts`;
 const DRAFT_FILE = /^(PLANDR-(\d{3,}))\.json$/;
 
 /** Schema of one draft: the plan schema's task definition, wrapped as `{ tasks: [task, …] }`. */

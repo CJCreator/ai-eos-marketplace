@@ -27,7 +27,8 @@ skill, never flags of the `aieos` CLI.
    one needs upgrading (`AIEOS migrate --dry-run --json` shows what it would change), run `AIEOS doctor --json` first and report what it finds
    (`--repair` only restores `state.json` from its backup and removes stale lock files).
 1. `AIEOS config install-settings --check --json` → `{ installed, file, missing }` (read-only).
-2. Not installed: run `AIEOS config install-settings --auto` once. It merges the AI-EOS permission rules into the
+2. Not installed: run `AIEOS config install-settings --auto` once, as a Bash call of its own (nothing chained
+   before or after it: a declined ask declines the whole call). It merges the AI-EOS permission rules into the
    project's `.claude/settings.json` and sets auto mode in the user settings. This is a governance action, so the
    guard asks the developer **one** time: that is expected (setup is attended). Without these rules the analysts,
    `detect` and the baselines hit permission prompts.
@@ -86,7 +87,8 @@ skill, never flags of the `aieos` CLI.
    never the merged region, and re-run). Then write the survey's Summary (outside the markers) from the shards'
    Cross-shard lists, and record the analysed commit in its Summary as exactly `Analysed commit: <sha>` (the sha is `git rev-parse HEAD`); `aieos analyze needs` reads it to skip the architecture analyst on the first `/go`.
 8. Read `repo-analysis.md` and `architecture.md`; open at least three cited `path:line` items and correct anything
-   unsupported. Add significant risks to `engineering/risks.md` (stable `RISK-NNN`).
+   unsupported. Never print `.env*` files or keys while doing so (the guard asks for them); name them only.
+   Add significant risks to `engineering/risks.md` (stable `RISK-NNN`).
 
 ## 3. Checks and baselines
 
@@ -162,6 +164,11 @@ run. `AIEOS notify test` sends one test message.
 ## 6. Finish
 
 1. If this setup entered `ANALYZING`: `AIEOS state set DRAFT --reason "setup complete"`.
+   Then read `uncovered_mandatory` from the propose output (or `AIEOS autopilot status --json`): the mandatory
+   categories no registered check covers. The completion gate cannot pass while one is left, and autopilot never
+   waives, so name each one now, next to the approval line, with its exact command (for example
+   `/ai-eos:decide waive typecheck <reason>` for a plain JavaScript project with no type checker). Never park it as
+   an inbox question and never waive it yourself: the developer decides here, before an unattended run.
 2. If the propose call returned `awaiting_typed_confirmation: true`: the envelope is NOT approved yet. Say so, show the
    summary, and give the next line; typing it approves exactly this envelope:
    > **`/ai-eos:go <request>`** (or `/ai-eos:decide approve autopilot`)

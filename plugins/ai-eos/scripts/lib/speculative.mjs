@@ -30,7 +30,7 @@ const EMPTY = { entries: [] };
 // Dependency states that mean "this guess is wrong": the dependency failed, or went back to be redone.
 const FAILED_DEP = ['BLOCKED', 'FAILED', 'IN_PROGRESS', 'READY', 'PENDING'];
 
-export function speculativePath(root) {
+function speculativePath(root) {
   return `${workspace(root).dot}/speculative.json`;
 }
 

@@ -225,8 +225,9 @@ function wantsBackup(p) {
 /**
  * Read-modify-write a JSON file under its lock. mutate receives the current value.
  * For state.json the previous (parseable) content is kept as state.json.bak before it is replaced.
+ * lockOptions ({ timeoutMs, staleMs }) go to withLock; the defaults suit every engine caller.
  */
-export function updateJson(p, fallback, mutate) {
+export function updateJson(p, fallback, mutate, lockOptions = undefined) {
   return withLock(`${p}.lock`, () => {
     const text = readText(p, null);
     let current;
@@ -242,7 +243,7 @@ export function updateJson(p, fallback, mutate) {
     if (text !== null && wantsBackup(p)) atomicWrite(`${p}.bak`, text, { sync: false });
     atomicWriteJson(p, current);
     return result;
-  });
+  }, lockOptions);
 }
 
 export function appendText(p, text) {

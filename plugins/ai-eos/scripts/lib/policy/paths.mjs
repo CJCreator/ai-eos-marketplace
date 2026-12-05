@@ -353,8 +353,11 @@ function baseWriteDecision(ctx) {
       : { decision: 'ask', tag: 'other', category: 'outside_project', reason: `Writing to a network/device path (${abs}); confirm it.` };
   }
   if (isVcsInternal(abs)) return { decision: 'deny', reason: 'Writing inside .git/ is blocked (VCS internals and git hooks).' };
+  // A secret file (also reached through a symlink or junction, since abs is the resolved path): agents are denied; the
+  // main session is asked, as a shell write to it is (commands.mjs write targets). 2.2.0: user decision.
   if (!exempt && isSecretPath(abs, guards.extra_secret_paths || [])) {
-    return { decision: 'deny', reason: `${rel ?? abs} looks like a secret/credential file; AI-EOS never writes secrets. Edit it yourself if needed.` };
+    if (sub) return { decision: 'deny', reason: `${rel ?? abs} looks like a secret/credential file; AI-EOS never writes secrets. Edit it yourself if needed.` };
+    return { decision: 'ask', tag: 'secret', category: 'secret', reason: `${rel ?? abs} looks like a secret/credential file; confirm the change.` };
   }
   if (rel === null) {
     // Another AI-EOS feature runs in a sibling worktree: its files belong to that session, for everyone.

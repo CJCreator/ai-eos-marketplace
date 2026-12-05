@@ -261,8 +261,10 @@ test('a project reached through a symlink or junction keeps every protection', (
   const at = (rel) => path.join(alias, ...rel.split('/'));
   const guard = (rel, extra = {}) => hook('guard-write', { cwd: alias, tool_name: 'Write', tool_input: { file_path: at(rel) }, ...extra });
   assert.equal(decisionOf(guard('engineering/.ai-eos/approvals.json')), 'deny', 'engine records stay protected');
-  assert.equal(decisionOf(guard('.env')), 'deny');
+  // 2.2.0: user decision — Write asks main for secret files, like the shell; agents are denied, also through an alias.
+  assert.equal(decisionOf(guard('.env')), 'ask');
   const fe = { agent_type: 'ai-eos:frontend-engineer', agent_id: 'fe-alias' };
+  assert.equal(decisionOf(guard('.env', fe)), 'deny', 'an agent writing a secret file through the alias');
   assert.doesNotMatch(guard('src/frontend/x.js', fe).stdout, /outside/, 'in-project files are not treated as outside the project');
   write(dir, 'src/server/broken.js', 'export const = ;\n');
   const post = hook('post-write', { cwd: alias, tool_name: 'Write', tool_input: { file_path: at('src/server/broken.js') } });

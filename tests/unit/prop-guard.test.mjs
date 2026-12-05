@@ -155,7 +155,7 @@ describe('P14b a writer form aimed at a secret or engine path', () => {
     assert.equal(decide('install -t engineering/.ai-eos/evidence a', 'main').decision, 'deny');
   });
 
-  test('for the orchestrator, a shell write to a secret file gets the Write tool\'s decision', { todo: 'PROP: `echo x > .env` (and cp a .env, dd of=.env, cp -t . .env) asks the orchestrator ("Creating or changing .env (secret/credential file); confirm it"), while the Write tool on .env, tee .env and mv a .env deny; possibly by design (a person confirms), listed for a decision' }, () => {
+  test('for the orchestrator, a shell write to a secret file gets the Write tool\'s decision', () => {
     const ctx = explainCommand(dir, 'true', { actor: ACTORS.main() }).context;
     assert.equal(decide('echo x > .env', 'main').decision, ctx.writeCheck('.env').decision);
   });

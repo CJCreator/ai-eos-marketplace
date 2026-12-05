@@ -49,5 +49,7 @@ runGuard('guard-bash', async (input) => {
 }, (ti) => {
   // A command that is not a string (or a cwd with a NUL byte) is nothing the guard can parse.
   if (typeof ti.command !== 'string') return 'tool_input.command is not a string';
+  // A NUL byte: the shell and the guard would read the command differently, so it is UNKNOWN.
+  if (ti.command.includes('\0')) return 'tool_input.command contains a NUL byte';
   return null;
 });

@@ -27,19 +27,87 @@ const CLOSE_KEYWORDS = { fi: 'if', done: 'loop', esac: 'case' };
 const ARRAY_START = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=$/;
 const FUNC_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 
+/** Is s[i] the first character of a word (where a `#` starts a comment)? */
+const atWordStart = (s, i, start) => i === start || /[\s;&|()<>]/.test(s[i - 1]);
+
+/**
+ * A heredoc operator `<<` / `<<-` at s[i] inside a substitution: { end (index of the delimiter's last character),
+ * delim (quote-removed, as the shell compares it), dash }, or null for `<<<` or a missing delimiter.
+ */
+function readHeredocOperator(s, i) {
+  if (s[i + 2] === '<') return null;
+  let j = i + 2;
+  const dash = s[j] === '-';
+  if (dash) j++;
+  while (s[j] === ' ' || s[j] === '\t') j++;
+  let delim = '';
+  while (j < s.length && !/[\s;&|()<>]/.test(s[j])) {
+    if (s[j] === "'" || s[j] === '"') {
+      const q = s[j];
+      let k = j + 1;
+      for (; k < s.length && s[k] !== q; k++) {
+        if (q === '"' && s[k] === '\\' && k + 1 < s.length) k++;
+        delim += s[k];
+      }
+      j = k + 1;
+    } else if (s[j] === '\\') {
+      delim += s[j + 1] ?? '';
+      j += 2;
+    } else delim += s[j++];
+  }
+  return delim ? { end: j - 1, delim, dash } : null;
+}
+
 /**
  * Index of the character that closes a construct opened just before `start`: `)` for $( <( >( ('p'), `}` for ${ ('b',
  * or 'B' inside double quotes, where single quotes are literal), the closing backquote ('t'). Quotes, escapes and nested
- * constructs are skipped with an explicit stack (no recursion). -1 when the input ends first.
+ * constructs are skipped with an explicit stack (no recursion). Inside $( … ), as in bash, a `#` at the start of a word
+ * comments out the rest of its line and a heredoc's body is skipped whole (its lines may hold any `)`). -1 when the input
+ * ends first.
  */
 function findClose(s, start, kind) {
   const stack = [kind];
+  // Heredocs opened on the current line of a $( … ): their bodies start after the next newline.
+  let heredocs = [];
   for (let i = start; i < s.length; i++) {
     const c = s[i];
     const top = stack[stack.length - 1];
     if (c === '\\') {
       i++;
       continue;
+    }
+    if (top === 'p') {
+      if (c === '#' && atWordStart(s, i, start)) {
+        // A comment: a `)` or quote on the rest of the line is no syntax. A comment that runs to the end leaves it open.
+        const nl = s.indexOf('\n', i);
+        if (nl === -1) return -1;
+        i = nl - 1;
+        continue;
+      }
+      if (c === '<' && s[i + 1] === '<') {
+        const h = readHeredocOperator(s, i);
+        if (h) {
+          heredocs.push(h);
+          i = h.end;
+          continue;
+        }
+      }
+      if (c === '\n' && heredocs.length) {
+        // Skip each pending heredoc body up to its terminator line; one left open leaves the substitution open.
+        let pos = i + 1;
+        for (const h of heredocs) {
+          for (;;) {
+            const nl = s.indexOf('\n', pos);
+            const line = s.slice(pos, nl === -1 ? s.length : nl).replace(/\r$/, '');
+            pos = nl === -1 ? s.length : nl + 1;
+            if ((h.dash ? line.replace(/^\t+/, '') : line) === h.delim) break;
+            if (nl === -1) return -1;
+          }
+        }
+        heredocs = [];
+        i = pos - 1;
+        continue;
+      }
     }
     if (top === 'q') {
       if (c === '"') stack.pop();
@@ -74,14 +142,56 @@ function findClose(s, start, kind) {
 const unescapeBackquoted = (text) => text.replace(/\\([`$\\])/g, '$1');
 
 /**
+ * `$(( … ))` or `$[ … ]` at s[i]: { end (index of its last character), text }, recorded in subs (when given) for the
+ * arithmetic check; null when s[i] starts neither (`$( (a) )` is a substitution).
+ */
+function readArith(s, i, subs, scan) {
+  let text;
+  let end;
+  if (s[i + 1] === '(' && s[i + 2] === '(') {
+    const inner = findClose(s, i + 3, 'p');
+    if (inner === -1 || s[inner + 1] !== ')') return null;
+    text = s.slice(i + 3, inner);
+    end = inner + 1;
+  } else if (s[i + 1] === '[') {
+    let depth = 0;
+    end = -1;
+    for (let j = i + 1; j < s.length; j++) {
+      if (s[j] === '[') depth++;
+      else if (s[j] === ']' && --depth === 0) { end = j; break; }
+    }
+    if (end === -1) {
+      scan.unterminated = true;
+      end = s.length - 1;
+    }
+    text = s.slice(i + 2, end);
+  } else return null;
+  if (subs) subs.push({ text, arith: true });
+  return { end, text };
+}
+
+/** Note a `${…}` text that holds a subscript (evaluated as arithmetic) or `@P` (prompt expansion) for parseCommand. */
+function noteExpansionText(text, subs) {
+  if (text.includes('[') || text.includes('@P')) subs.push({ text, expansion: true });
+}
+
+/**
  * Collect every $( … ) and backquoted body in text whose quotes do not protect them (an unquoted heredoc body, the
  * operand of ${…}). Single and double quotes are not special here, so this finds a superset of what the shell runs.
+ * Arithmetic ($(( … )), $[ … ]) is recorded for its own check; its substitutions are collected when it is checked.
  */
 function scanSubsts(text, subs, scan) {
+  if (text.includes('${')) noteExpansionText(text, subs);
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === '\\') {
       i++;
+      continue;
+    }
+    // $(( … )) / $[ … ]: noted for the arithmetic check, with the substitutions inside it.
+    const arith = c === '$' ? readArith(text, i, subs, scan) : null;
+    if (arith) {
+      i = arith.end;
     } else if (c === '$' && text[i + 1] === '(') {
       const end = findClose(text, i + 2, 'p');
       subs.push({ text: text.slice(i + 2, end === -1 ? text.length : end), proc: false });
@@ -151,6 +261,12 @@ function readAnsiC(s, i, scan) {
  */
 function readDollar(s, i, dq, subs, scan) {
   const n = s[i + 1];
+  const arith = n === '(' || n === '[' ? readArith(s, i, subs, scan) : null;
+  if (arith) {
+    // An arithmetic expansion is a number; the values it evaluates are checked in parseCommand.
+    const raw = s.slice(i, arith.end + 1);
+    return { end: arith.end, raw, part: { type: 'arith', raw } };
+  }
   if (n === '(') {
     const end = findClose(s, i + 2, 'p');
     const stop = end === -1 ? s.length : end;
@@ -164,6 +280,7 @@ function readDollar(s, i, dq, subs, scan) {
     const stop = end === -1 ? s.length : end;
     if (end === -1) scan.unterminated = true;
     const text = s.slice(i + 2, stop);
+    noteExpansionText(`\${${text}}`, subs);
     scanSubsts(text, subs, scan);
     const raw = s.slice(i, stop + 1);
     return { end: stop, raw, part: { type: 'brace', text, raw, dq } };
@@ -274,6 +391,8 @@ function tokenize(input, ps, opts = {}) {
   const levels = [{ pipeStart: 0, hasPipe: false }];
   let words = [];
   let metas = [];
+  // Per word: { brace: an unquoted `{` (brace expansion may apply), split: an unquoted expansion (word splitting applies) }.
+  let wordFlags = [];
   let redirects = [];
   let redirectMetas = [];
   let heredocs = [];
@@ -284,8 +403,12 @@ function tokenize(input, ps, opts = {}) {
   let parts = null;
   let hasCur = false;
   let quoted = false;
+  let braceWord = false;
+  let splitWord = false;
   let segStart = 0;
   let pendingRedirect = null;
+  // A redirection written in a form the guard does not take at face value (`>& file`, `<>`).
+  let pendingObscure = false;
   let pendingHeredocs = [];
   let piped = false;
   let lastSep = null;
@@ -312,6 +435,11 @@ function tokenize(input, ps, opts = {}) {
     cur += raw;
     hasCur = true;
     parts.push(p);
+  };
+  // An expansion outside double quotes: its value is split into words.
+  const partU = (raw, p) => {
+    if (typeof p !== 'string') splitWord = true;
+    part(raw, p);
   };
   const closePipeline = (level) => {
     if (level.hasPipe) intervals.push([level.pipeStart, segments.length]);
@@ -348,6 +476,8 @@ function tokenize(input, ps, opts = {}) {
     parts = null;
     hasCur = false;
     quoted = false;
+    braceWord = false;
+    splitWord = false;
   };
   const endWord = () => {
     if (!hasCur) return;
@@ -357,13 +487,16 @@ function tokenize(input, ps, opts = {}) {
         herestring = cur;
         herestringMeta = meta;
       } else {
-        redirects.push({ op: pendingRedirect, target: cur });
+        redirects.push(pendingObscure ? { op: pendingRedirect, target: cur, obscure: true } : { op: pendingRedirect, target: cur });
         redirectMetas.push(meta);
         if (pendingRedirect === '<<' || pendingRedirect === '<<-') {
-          pendingHeredocs.push({ delim: cur, dash: pendingRedirect === '<<-', bodies: heredocs, substs, literal: quoted || Boolean(meta) });
+          // Only quoting makes a heredoc literal: a delimiter with an expansion (`<<$X`, `` <<`x` ``) leaves the body
+          // expanded, and its terminator is the delimiter as written.
+          pendingHeredocs.push({ delim: cur, dash: pendingRedirect === '<<-', bodies: heredocs, substs, literal: quoted });
         }
       }
       pendingRedirect = null;
+      pendingObscure = false;
       resetWord();
       return;
     }
@@ -411,6 +544,7 @@ function tokenize(input, ps, opts = {}) {
     }
     words.push(cur);
     metas.push(meta);
+    wordFlags.push(braceWord || splitWord ? { brace: braceWord, split: splitWord } : null);
     resetWord();
   };
   const endSegment = (i, sep = null) => {
@@ -421,6 +555,7 @@ function tokenize(input, ps, opts = {}) {
       if (synthetic) {
         words = [redirects.some((r) => /^\d*<{1,2}-?$/.test(r.op)) || herestring !== null ? 'cat' : ':'];
         metas = [null];
+        wordFlags = [null];
       }
       const own = pendingHeader;
       // The frames around this segment: a loop or case header is not inside its own frame.
@@ -431,7 +566,7 @@ function tokenize(input, ps, opts = {}) {
         around = { allPiped: enclosing.some((f) => f.piped), allCond: enclosing.some((f) => f.kind !== 'brace' || f.func), allLoopy: enclosing.some((f) => f.kind === 'loop' || f.func) };
       }
       segments.push({
-        words, metas, redirects, redirectMetas, raw: input.slice(segStart, i).trim(), heredocs, herestring, herestringMeta, substs,
+        words, metas, wordFlags, redirects, redirectMetas, raw: input.slice(segStart, i).trim(), heredocs, herestring, herestringMeta, substs,
         piped: piped || Boolean(around?.allPiped),
         sepBefore: lastSep,
         cond: Boolean(around?.allCond),
@@ -446,6 +581,7 @@ function tokenize(input, ps, opts = {}) {
       piped = false;
       words = [];
       metas = [];
+      wordFlags = [];
       redirects = [];
       redirectMetas = [];
       heredocs = [];
@@ -513,21 +649,21 @@ function tokenize(input, ps, opts = {}) {
     if (c === '$' && input[i + 1] === '(') {
       const r = readDollar(input, i, false, substs, scan);
       if (ps) lit(r.raw);
-      else part(r.raw, r.part);
+      else partU(r.raw, r.part);
       i = r.end;
       continue;
     }
     if (c === '$' && !ps) {
       const r = readDollar(input, i, false, substs, scan);
       if (r) {
-        part(r.raw, r.part);
+        partU(r.raw, r.part);
         i = r.end;
       } else lit('$');
       continue;
     }
     if (!ps && c === '`') {
       const r = readBacktick(input, i, substs, scan);
-      part(r.raw, r.part);
+      partU(r.raw, r.part);
       i = r.end;
       continue;
     }
@@ -561,7 +697,17 @@ function tokenize(input, ps, opts = {}) {
         }
         op += input[++i];
       }
-      if (op === 'dup' || /&$/.test(op)) continue; // 2>&1 style duplication
+      if (op === 'dup' || /&-$/.test(op)) continue; // 2>&1 style duplication, or closing a descriptor (`2>&-`)
+      if (!ps && /&$/.test(op)) {
+        // `>& file` / `<& file` with a word that is no descriptor number: `>& file` writes the file (like `&> file`); any
+        // other form is one the guard does not take at face value. Either way the target is judged as a file.
+        pendingRedirect = op.startsWith('<') || /^\d*<&$/.test(op) ? '<' : '>';
+        pendingObscure = true;
+        continue;
+      }
+      if (/&$/.test(op)) continue;
+      // `<>` opens the file for reading and writing; judged as both, and as a form the guard does not take at face value.
+      if (/^\d*<>$/.test(op)) pendingObscure = true;
       pendingRedirect = op.replace(/^&/, '');
       continue;
     }
@@ -607,6 +753,12 @@ function tokenize(input, ps, opts = {}) {
       i++;
       continue;
     }
+    if (!ps && c === '{' && (hasCur || !/[\s;&|()<>]/.test(input[i + 1] ?? ' '))) {
+      // `{` inside a word, or starting one (`{cat,.env}`, `cat {.env,}`): a word character the shell may brace-expand.
+      lit(c);
+      braceWord = true;
+      continue;
+    }
     if (c === '|') {
       if (input[i + 1] === '|') {
         endSegment(i, '||');
@@ -617,6 +769,17 @@ function tokenize(input, ps, opts = {}) {
       piped = true;
       if (input[i + 1] === '&') i++;
       continue;
+    }
+    if (c === '(' && !ps && input[i + 1] === '(' && !hasCur && !pendingRedirect && (!words.length || (words.length === 1 && words[0] === 'for' && !metas[0]))) {
+      // `(( … ))` / `for (( … ))`: arithmetic. Its text is checked like $(( … )); the command itself runs nothing.
+      const inner = findClose(input, i + 2, 'p');
+      if (inner !== -1 && input[inner + 1] === ')') {
+        const text = input.slice(i + 2, inner);
+        substs.push({ text, arith: true });
+        lit('((…))');
+        i = inner + 1;
+        continue;
+      }
     }
     if (c === '(' && !ps) {
       // `a=( … )`: an array assignment. Its elements are words; their substitutions are collected for judging.
@@ -643,6 +806,7 @@ function tokenize(input, ps, opts = {}) {
         resetWord();
         words = [];
         metas = [];
+        wordFlags = [];
         pendingFunc = true;
         pendingFuncName = false;
         continue;
@@ -711,74 +875,62 @@ const VALUE_FLAGS = {
  * would show. The result is always a suffix of the input words.
  */
 function unwrap(words) {
-  let w = [...words];
+  // An index into words, never a copy per wrapper: a thousand wrappers cost a thousand steps.
+  let at = 0;
   let wrapped = false;
   const via = [];
-  for (let guard = 0; guard < 12 && w.length; guard++) {
-    const head = baseName(w[0]);
-    if (/^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(w[0])) {
-      w = w.slice(1);
+  while (at < words.length) {
+    const head = baseName(words[at]);
+    let k = at + 1;
+    if (/^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[at])) {
       via.push('=');
-      wrapped = true;
     } else if (head === 'env') {
-      let k = 1;
-      while (k < w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[k]) || w[k].startsWith('-'))) {
-        if (/^-(u|C|S)$/.test(w[k])) k++;
+      while (k < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]) || words[k].startsWith('-'))) {
+        if (/^-(u|C|S)$/.test(words[k])) k++;
         k++;
       }
-      if (k >= w.length) return { words: w, wrapped, via }; // bare `env` prints the environment
-      w = w.slice(k);
+      if (k >= words.length) break; // bare `env` prints the environment
       via.push(head);
-      wrapped = true;
     } else if (WRAPPERS.has(head)) {
-      let k = 1;
       const valueFlag = VALUE_FLAGS[head];
-      while (k < w.length && w[k].startsWith('-')) {
-        if (valueFlag && valueFlag.test(w[k]) && k + 1 < w.length) k++;
+      while (k < words.length && words[k].startsWith('-')) {
+        if (valueFlag && valueFlag.test(words[k]) && k + 1 < words.length) k++;
         k++;
       }
-      w = w.slice(k);
       via.push(head);
-      wrapped = true;
     } else if (head === 'timeout') {
-      let k = 1;
-      while (k < w.length && w[k].startsWith('-')) {
-        if (/^-[sk]$/.test(w[k])) k++;
+      while (k < words.length && words[k].startsWith('-')) {
+        if (/^-[sk]$/.test(words[k])) k++;
         k++;
       }
-      w = w.slice(k + 1); // skip the duration
+      k++; // skip the duration
       via.push(head);
-      wrapped = true;
     } else if (head === 'xargs') {
-      let k = 1;
-      while (k < w.length && w[k].startsWith('-')) {
-        if (w[k] === '--') {
+      while (k < words.length && words[k].startsWith('-')) {
+        if (words[k] === '--') {
           k++;
           break;
         }
         // An option that takes a value in the next word (`-a list`, `-0a list`, `--arg-file list`): the value is no command.
-        const cluster = /^-([^-]+)$/.exec(w[k]);
+        const cluster = /^-([^-]+)$/.exec(words[k]);
         const shortValue = cluster && /[IdEsLnPa]$/.test(cluster[1]) && !/[IdEsLnPa]/.test(cluster[1].slice(0, -1));
-        if (shortValue || /^--(arg-file|delimiter|max-args|max-procs|max-chars|process-slot-var)$/.test(w[k])) k++;
+        if (shortValue || /^--(arg-file|delimiter|max-args|max-procs|max-chars|process-slot-var)$/.test(words[k])) k++;
         k++;
       }
-      w = w.slice(k);
       via.push(head);
-      wrapped = true;
     } else if (head === 'wsl') {
-      let k = 1;
-      while (k < w.length && (w[k].startsWith('-') || w[k] === '--')) {
-        if (/^(-d|--distribution|-u|--user|--cd)$/.test(w[k])) k++;
+      while (k < words.length && (words[k].startsWith('-') || words[k] === '--')) {
+        if (/^(-d|--distribution|-u|--user|--cd)$/.test(words[k])) k++;
         k++;
       }
-      w = w.slice(k);
       via.push(head);
-      wrapped = true;
     } else {
       break;
     }
+    at = Math.min(k, words.length);
+    wrapped = true;
   }
-  return { words: w, wrapped, via };
+  return { words: words.slice(at), wrapped, via };
 }
 
 // ---------------------------------------------------------------- shell variables (fail-safe tracking)
@@ -790,6 +942,17 @@ const DEFAULT_LITERAL = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([A-Za-z0-9_./+-]*)\}$/;
 const headLiteral = (text) => !/[$`()]/.test(text) || DEFAULT_LITERAL.test(text);
 const UNKNOWN = Object.freeze({ u: true, hints: [] });
 const ENVIRONMENT = Object.freeze({ vals: [], env: true, pure: true });
+// A number that only arithmetic assigned (`((i++))`, `for ((i=0; …))`): UNKNOWN as a word, safe to evaluate as arithmetic.
+const NUMERIC = Object.freeze({ u: true, hints: [], numeric: true });
+// The output of a read-only git inspection (`$(git rev-parse HEAD)`, see benignGitBody): UNKNOWN, but a sha or ref name.
+const GIT_VALUE = Object.freeze({ u: true, hints: [], gitValue: true });
+/** The flag (numeric, gitValue) a joined state keeps: only one both sides carry, an unset name counting as either. */
+function joinedFlag(old, state) {
+  for (const flag of ['numeric', 'gitValue']) {
+    if (state[flag] && (old[flag] || old === ENVIRONMENT)) return flag === 'numeric' ? NUMERIC : GIT_VALUE;
+  }
+  return null;
+}
 
 /**
  * An UNKNOWN value that remembers literals it may hold (`a=(x .env)`: ${a[1]} is UNKNOWN, but may be .env). The hints
@@ -826,11 +989,11 @@ function define(scope, name, state, kill) {
   scope.version++;
   const old = scope.vars.get(name) || ENVIRONMENT;
   if (scope.sticky.has(name)) {
-    scope.vars.set(name, unknownWith(hintsOf(old), hintsOf(state)));
+    scope.vars.set(name, joinedFlag(old, state) || unknownWith(hintsOf(old), hintsOf(state)));
     return;
   }
   if (state.u) {
-    scope.vars.set(name, kill ? state : unknownWith(hintsOf(old), hintsOf(state)));
+    scope.vars.set(name, kill ? state : joinedFlag(old, state) || unknownWith(hintsOf(old), hintsOf(state)));
     return;
   }
   const fresh = { vals: state.vals, env: false, pure: state.pure };
@@ -851,7 +1014,15 @@ function resolvePart(p, scope, level) {
       return { vals: st.env ? [...st.vals, p.raw] : st.vals, env: st.env, pure: st.pure };
     }
     case 'special': return { vals: [p.raw], env: true, pure: false };
-    case 'subst': case 'proc': return { vals: [p.type === 'proc' ? '<(…)' : `$(${p.text})`], env: false, subst: true, pure: false };
+    // An arithmetic expansion is a number (what it evaluates is checked on its own): it stays as written.
+    case 'arith': return { vals: [p.raw], env: true, pure: false };
+    case 'subst': {
+      // `git $(echo push)`, `git $(printf cle%s an)`: a substitution whose output the guard can compute is that literal.
+      const literal = substLiteral(p);
+      if (literal !== null) return { vals: [literal], env: false, pure: headLiteral(literal) };
+      return { vals: [`$(${p.text})`], env: false, subst: true, pure: false };
+    }
+    case 'proc': return { vals: ['<(…)'], env: false, subst: true, pure: false };
     case 'brace': return resolveBrace(p, scope, level);
     case 'array': {
       // Arrays are UNKNOWN; their literal elements are remembered as hints.
@@ -908,9 +1079,14 @@ function expandParts(parts, scope, level = 0) {
   let subst = false;
   let pure = true;
   let unknown = false;
+  // A word made only of one flagged UNKNOWN piece (and literal text) keeps the flag (see NUMERIC, GIT_VALUE).
+  let flagged = null;
   for (const p of parts) {
     let r = resolvePart(p, scope, level);
-    if (r.u) {
+    if (r.u && (r.numeric || r.gitValue) && !unknown && !flagged) {
+      flagged = r;
+      r = { vals: [''], pure: false };
+    } else if (r.u) {
       if (!r.hints?.length) return UNKNOWN;
       unknown = true;
       r = { vals: r.hints, pure: false };
@@ -936,6 +1112,7 @@ function expandParts(parts, scope, level = 0) {
     }
     cands = next;
   }
+  if (flagged) return unknown || (flagged.numeric && parts.length > 1) ? UNKNOWN : flagged;
   return unknown ? unknownWith(cands) : { vals: cands, env, subst, pure };
 }
 
@@ -961,6 +1138,9 @@ function assignedState(word, meta, scope) {
     }
     r = expandParts(parts, scope);
     if (r.u) return r;
+    // `B=$(git rev-parse HEAD)`: the output of a read-only git inspection (see benignGitBody).
+    const substs = parts.filter((p) => typeof p !== 'string' && p.type === 'subst' && substLiteral(p) === null);
+    if (r.subst && !r.env && substs.length && parts.every((p) => typeof p === 'string' || (p.type === 'subst' && (substLiteral(p) !== null || benignGitBody(p.text))))) return GIT_VALUE;
     if (r.env || r.subst) return unknownWith(r.vals.filter((v) => !/[$`]/.test(v)));
     r = { vals: r.vals, pure: headLiteral(text) };
   }
@@ -1044,13 +1224,295 @@ function assignFrom(seg, scope, kill) {
   for (const name of unknownTargets(words)) define(scope, name, UNKNOWN, kill);
 }
 
+/**
+ * The literal output of a substitution, computed only where the part is marked `literalOk` (a git argument: see
+ * parseCommand); elsewhere null, so the substitution stays a value the guard cannot resolve.
+ */
+function substLiteral(p) {
+  if (!p.literalOk) return null;
+  if (p.literal === undefined) p.literal = literalSubstValue(p.text);
+  return p.literal;
+}
+
+/**
+ * The output of a substitution body that is one plain `echo` or `printf` of literal words (`echo push`, `printf cle%s an`),
+ * as the shell computes it (trailing newlines removed), or null for anything else.
+ */
+function literalSubstValue(text) {
+  if (text.length > MAX_VALUE || !/^\s*(echo|printf)\s/.test(text)) return null;
+  const { segments, unterminated } = tokenize(text, false);
+  if (unterminated || segments.length !== 1) return null;
+  const seg = segments[0];
+  if (seg.metas.some(Boolean) || seg.wordFlags.some(Boolean) || seg.redirects.length || seg.heredocs.length || seg.herestring !== null || seg.substs.length) return null;
+  const [head, ...args] = seg.words;
+  if (args.some((w) => /[*?[]/.test(w))) return null; // a glob: its output depends on the files present
+  let value;
+  if (head === 'echo') {
+    let k = 0;
+    let escapes = false;
+    while (k < args.length && /^-[neE]+$/.test(args[k])) escapes ||= args[k++].includes('e');
+    value = args.slice(k).join(' ');
+    if (escapes && value.includes('\\')) return null;
+  } else {
+    if (!args.length || args[0].startsWith('-')) return null;
+    const [format, ...rest] = args;
+    // Only %s, %% and the escapes \n \t \\ are computed; any other directive or escape is left to the shell.
+    if (/[%\\]/.test(format.replace(/%[s%]|\\[nt\\]/g, ''))) return null;
+    const directives = (format.match(/%s/g) || []).length;
+    value = '';
+    let k = 0;
+    do {
+      value += format.replace(/%[s%]|\\[nt\\]/g, (m) => ({ '%s': rest[k++] ?? '', '%%': '%', '\\n': '\n', '\\t': '\t', '\\\\': '\\' })[m]);
+    } while (directives && k < rest.length && value.length <= MAX_VALUE);
+  }
+  value = value.replace(/\n+$/, '');
+  return value.length <= MAX_VALUE ? value : null;
+}
+
+// Read-only git inspections whose output is a sha, a ref name, a count or a path, never an option (see benignGitBody).
+const GIT_VALUE_SUBS = new Set(['rev-parse', 'merge-base', 'describe', 'rev-list', 'symbolic-ref', 'branch']);
+const GIT_VALUE_FLAGS = /^(--short(=\d+)?|--verify|--quiet|-q|--abbrev-ref|--symbolic-full-name|--show-toplevel|--git-dir|--absolute-git-dir|--git-common-dir|--show-prefix|--show-cdup|--is-inside-work-tree|--tags|--always|--abbrev=\d+|--dirty|--long|--exact-match|--count|--max-count=\d+|--all|--fork-point|--octopus|--is-ancestor|--first-parent|-n\d*)$/;
+const GIT_VALUE_REF = /^(?!-)[A-Za-z0-9_./@{}^~:-]+$/;
+// `node -p "require('./package.json').version"`: a field of the project's manifest (a version, a name).
+const PACKAGE_FIELD = /^node\s+(-p|--print)\s+(["'])require\((["'])\.\/package\.json\3\)(\.[A-Za-z_$][\w$]*)+\2$/;
+
+/**
+ * Is a substitution body a command whose output is a harmless value for a git argument (`git log $(git rev-parse HEAD)`,
+ * `git diff $(git merge-base main HEAD)`, `git tag v$(node -p "require('./package.json').version")`)? Deliberately
+ * narrow, and used for git only: one plain read-only git inspection from a fixed list (rev-parse, merge-base, describe,
+ * rev-list, `symbolic-ref` of one ref, `branch --show-current`) with known flags and ref names, or a package.json field.
+ * Anything else given to git (`$(git config a.b)`, `$(cat x)`) is UNKNOWN.
+ */
+export function benignGitBody(text) {
+  const t = String(text).trim();
+  if (t.length > 1024) return false;
+  if (PACKAGE_FIELD.test(t)) return true;
+  if (!/^git\s/.test(t) || /[$`;&|<>()*?[\]'"\\#,\n]/.test(t)) return false;
+  const [, sub, ...rest] = t.split(/\s+/);
+  if (!GIT_VALUE_SUBS.has(sub)) return false;
+  if (sub === 'branch') return rest.length === 1 && rest[0] === '--show-current';
+  if (!rest.every((w) => GIT_VALUE_FLAGS.test(w) || GIT_VALUE_REF.test(w))) return false;
+  // `git symbolic-ref A B` sets A; only the one-ref form reads.
+  return sub !== 'symbolic-ref' || rest.filter((w) => !w.startsWith('-')).length <= 1;
+}
+
+const PLAIN_NUMBER = /^\s*[+-]?(\d+|0[xX][0-9a-fA-F]+|\d+#[0-9A-Za-z@_]+)\s*$/;
+
+/** May a variable's value be evaluated as arithmetic safely: a number, empty, or a name whose own value is safe. */
+function arithValueSafe(name, scope, level) {
+  const st = lookup(scope, name);
+  if (st === ENVIRONMENT || st.numeric) return true; // the environment is the user's; arithmetic assigns numbers
+  if (st.u || level > 4) return false;
+  return st.vals.every((v) => v.trim() === '' || PLAIN_NUMBER.test(v) || (/^\s*[A-Za-z_][A-Za-z0-9_]*\s*$/.test(v) && arithValueSafe(v.trim(), scope, level + 1)));
+}
+
+/**
+ * Can arithmetic over this text run nothing? Bash evaluates the value of every variable an expression names as an
+ * expression itself, so `a='x[$(cmd)]'; echo $((a))` runs cmd. Safe: numbers, operators, and names whose values are
+ * numbers or safe names (or come from the environment); a substitution inside, or a value the guard does not know, is not.
+ */
+function arithSafe(text, scope, level = 0) {
+  const t = String(text);
+  if (/\$\(|`|\$\[/.test(t)) return false;
+  for (const m of t.matchAll(/\$\{([^{}]*)\}/g)) {
+    const inner = m[1];
+    if (/^#[A-Za-z_][A-Za-z0-9_]*(\[[@*]\])?$/.test(inner) || /^([0-9]+|[@*#?$!-])$/.test(inner)) continue; // a length, a special
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner) || !arithValueSafe(inner, scope, level)) return false;
+  }
+  const rest = t.replace(/\$\{[^{}]*\}/g, ' ');
+  if (/\$\{/.test(rest)) return false;
+  // Names: `$name` and bare names (not the digits of a number in some base, `16#ff`).
+  for (const m of rest.matchAll(/(^|[^A-Za-z0-9_#$])\$?([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    if (!arithValueSafe(m[2], scope, level)) return false;
+  }
+  return true;
+}
+
+/** Names an arithmetic text assigns (`i=0`, `i += 2`, `i++`, `--i`). */
+function arithAssigned(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*)/g)) out.push(m[1] || m[2]);
+  return out;
+}
+
+/** Is a name given to read, unset, printf -v, test -v … plain (`x`, `x[1]`, `x[@]`) and its subscript safe arithmetic? */
+function plainName(v, scope) {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(v)) return true;
+  const m = /^[A-Za-z_][A-Za-z0-9_]*\[([^]*)\]$/.exec(v);
+  return Boolean(m) && (m[1] === '@' || m[1] === '*' || arithSafe(m[1], scope));
+}
+
+/**
+ * The `${…}` texts in s that hold a subscript (`${a[$i]}`, evaluated as arithmetic) or `@P` (prompt expansion, which runs
+ * the substitutions in the value): a reason the guard cannot judge them, or null. Linear: a subscript nested in another
+ * one is checked as part of the outer one.
+ */
+function expansionIssue(s, scope) {
+  if (/\$\{[^{}]*@P\}/.test(s)) return 'a ${…@P} prompt expansion runs the command substitutions held in a value';
+  let done = 0;
+  for (const m of s.matchAll(/\$\{[!#]?[A-Za-z_][A-Za-z0-9_]*\[/g)) {
+    const from = m.index + m[0].length;
+    if (from < done) continue;
+    let depth = 1;
+    let j = from;
+    for (; j < s.length && depth; j++) {
+      if (s[j] === '[') depth++;
+      else if (s[j] === ']') depth--;
+    }
+    done = j;
+    const sub = s.slice(from, j - 1);
+    if (sub !== '@' && sub !== '*' && !arithSafe(sub, scope)) return 'an array subscript evaluates a value the guard cannot know as arithmetic';
+  }
+  return null;
+}
+
+/**
+ * Brace expansion of one word (`{rm,-rf,src}`, `cat {.env,}`, `x{1..3}`), as the shell does it before any other
+ * expansion; at most MAX_CANDIDATES words (null past that). Quoting inside the word is not modelled: a superset.
+ */
+function expandBraces(word) {
+  if (word.length > MAX_VALUE) return null;
+  for (let i = 0; i < word.length; i++) {
+    if (word[i] !== '{' || word[i - 1] === '$') continue;
+    let depth = 0;
+    let end = -1;
+    const commas = [];
+    for (let j = i; j < word.length; j++) {
+      if (word[j] === '{') depth++;
+      else if (word[j] === '}' && --depth === 0) { end = j; break; } else if (word[j] === ',' && depth === 1) commas.push(j);
+    }
+    if (end === -1) continue; // an unmatched `{` is a plain character
+    const inner = word.slice(i + 1, end);
+    let items = null;
+    if (commas.length) {
+      items = [];
+      let from = i + 1;
+      for (const c of [...commas, end]) {
+        items.push(word.slice(from, c));
+        from = c + 1;
+      }
+    } else {
+      const m = /^(-?\d+)\.\.(-?\d+)(?:\.\.-?\d+)?$/.exec(inner) || /^([A-Za-z])\.\.([A-Za-z])$/.exec(inner);
+      if (m) {
+        const num = /\d/.test(m[1]);
+        const a = num ? Number(m[1]) : m[1].charCodeAt(0);
+        const b = num ? Number(m[2]) : m[2].charCodeAt(0);
+        if (Math.abs(b - a) + 1 > MAX_CANDIDATES) return null;
+        items = [];
+        for (let v = a; ; v += a <= b ? 1 : -1) {
+          items.push(num ? String(v) : String.fromCharCode(v));
+          if (v === b) break;
+        }
+      }
+    }
+    if (!items) continue; // `{a}` is no expansion; a later brace may be
+    const out = [];
+    for (const it of items) {
+      const sub = expandBraces(word.slice(0, i) + it + word.slice(end + 1));
+      if (!sub) return null;
+      out.push(...sub);
+      if (out.length > MAX_CANDIDATES) return null;
+    }
+    return out;
+  }
+  return [word];
+}
+
+/** A word quoted for the shell, so a variant command line re-reads exactly these words. */
+const quoteWord = (w) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
+
+// Variables whose value the shell or a tool runs as a command (or reads as a prompt with substitutions in it).
+const COMMAND_VARS = new Set(['PS0', 'PS1', 'PS2', 'PS3', 'PS4', 'PROMPT_COMMAND', 'GIT_SSH_COMMAND', 'GIT_SSH',
+  'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_PAGER', 'GIT_ASKPASS', 'SSH_ASKPASS', 'SUDO_ASKPASS', 'GIT_EXTERNAL_DIFF', 'GIT_PROXY_COMMAND',
+  'PAGER', 'MANPAGER', 'EDITOR', 'VISUAL', 'FCEDIT', 'LESSOPEN', 'LESSCLOSE', 'BROWSER']);
+// Variables that load code into every program started with them (a library, or a script a shell sources first, as
+// BASH_ENV and ENV do): the guard cannot judge what that code does.
+const LOADER_VARS = new Set(['BASH_ENV', 'ENV', 'LD_PRELOAD', 'LD_AUDIT', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH',
+  'PERL5OPT', 'RUBYOPT', 'BASH_LOADABLES_PATH']);
+
 /** Split the candidates of an expanded argument into the words they may become. */
 const splitVals = (vals) => vals.flatMap((v) => v.split(/\s+/).filter(Boolean));
 
+// Builtins that take variable names (a subscript in a name is evaluated as arithmetic): where the names stand.
+const NAME_BUILTINS = new Set(['read', 'unset', 'mapfile', 'readarray', 'getopts', 'printf', 'test', '[', '[[', 'let', ...DECLARATIONS]);
+const ARITH_TEST_OPS = /^-(eq|ne|lt|le|gt|ge)$/;
+// Commands that only print or test their words: a variant of them with literal values says nothing new.
+const PRINTERS = new Set(['echo', 'printf', 'test', '[', '[[', 'true', 'false', ':']);
+
+/**
+ * What a builtin that names variables or evaluates arithmetic (read, unset, printf -v, test -v, [[ -v ]], [[ a -eq b ]],
+ * let, declare …) would evaluate that the guard cannot know: a reason, or null. `values(j)` gives the candidate values
+ * of word j, or null when it is not a literal the guard knows.
+ */
+function builtinIssue(uw, values, scope) {
+  const head = uw[0];
+  const args = uw.slice(1);
+  const names = [];
+  const ariths = [];
+  if (head === 'let') ariths.push(...args.map((_, k) => k + 1));
+  else if (head === 'test' || head === '[' || head === '[[') {
+    args.forEach((a, k) => {
+      if (a === '-v' && k + 1 < args.length) names.push(k + 2);
+      if (head === '[[' && ARITH_TEST_OPS.test(a)) ariths.push(k, k + 2);
+    });
+  } else if (head === 'printf') {
+    const k = args.indexOf('-v');
+    if (k !== -1) names.push(k + 2);
+  } else if (head === 'read') {
+    for (let k = 0; k < args.length; k++) {
+      if (args[k] === '-a') names.push(++k + 1);
+      else if (READ_VALUE_FLAGS.test(args[k])) k++;
+      else if (!args[k].startsWith('-')) names.push(k + 1);
+    }
+  } else if (head === 'mapfile' || head === 'readarray') {
+    let last = -1;
+    for (let k = 0; k < args.length; k++) {
+      if (/^-[dnOsuCc]$/.test(args[k])) k++;
+      else if (!args[k].startsWith('-')) last = k + 1;
+    }
+    if (last !== -1) names.push(last);
+  } else if (head === 'getopts') {
+    if (args.length > 1) names.push(2);
+  } else if (head === 'unset' || DECLARATIONS.has(head)) {
+    args.forEach((a, k) => {
+      if (!a.startsWith('-')) names.push(k + 1);
+    });
+  }
+  for (const j of ariths) {
+    if (j < 1 || j >= uw.length) continue;
+    // The word as written: bash expands it, then evaluates the result as an expression.
+    if (!arithSafe(uw[j], scope)) return `${head} evaluates ${uw[j]} as arithmetic, which may run a command substitution held in a value`;
+  }
+  for (const j of names) {
+    if (j < 1 || j >= uw.length) continue;
+    const vals = values(j);
+    const named = (v) => {
+      const m = DECLARATIONS.has(head) ? ASSIGN.exec(v) : null;
+      return plainName(m ? `${m[1]}${m[2] || ''}` : v, scope);
+    };
+    if (!vals || !vals.every(named)) return `${head} is given the name ${uw[j]}, whose subscript or value the guard cannot know`;
+  }
+  return null;
+}
+
+// A segment's `pipeline` (the stages after it), computed when read, by a getter all segments share: a getter defined on
+// each segment gave every one its own shape, and every rule reading a segment slowed down.
+const PIPELINE_AT = Symbol('pipelineAt');
+const SEGMENT_PROTO = {
+  get pipeline() {
+    const at = this[PIPELINE_AT];
+    return at ? at.stages.slice(at.from, at.end) : [];
+  },
+};
+
 /**
  * Flatten a command line into segments, following $(), backticks, <( ), bash -c, eval,
- * su -c, cmd /c, powershell -Command, find -exec. Segments nested deeper than the limit
+ * su -c, cmd /c, powershell -Command, find -exec, trap. Segments nested deeper than the limit
  * are reported with depthExceeded so the policy can refuse to guess.
+ * A segment the guard cannot judge (arithmetic over an unknown value, a ${…@P}, a command-carrying variable set to a
+ * value it cannot read, `hash -p`, too many alternatives) is reported with `unknownReason`. A command whose words hold
+ * literal values the guard knows (`x=clean; git $x -fdx`, `{rm,-rf,src}`, `git $(echo push)`) is also reported as each
+ * literal command it may be, so every rule sees the words the shell would run.
  */
 export function parseCommand(command, depth = 0, { powershell = false, nested: inSubst = false, fromWrapper = false, loneSubst = false, wrapperHead = '', scope = newScope() } = {}) {
   if (depth > MAX_DEPTH) return [{ words: [], redirects: [], raw: String(command), heredocs: [], herestring: null, piped: false, wrapped: false, via: [], depthExceeded: true, nested: inSubst, pipeline: [] }];
@@ -1068,31 +1530,61 @@ export function parseCommand(command, depth = 0, { powershell = false, nested: i
       pipeEnd[k] = reach > k + 1 ? reach : k + 1;
     }
   }
+  // lastRef: the last segment that names each variable (`find … | read f; cat $f` uses what read set after the pipeline).
+  const lastRef = new Map();
+  if (!ps) {
+    segments.forEach((seg, k) => {
+      for (const text of [seg.raw, ...seg.heredocs]) for (const m of text.matchAll(/\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*)/g)) lastRef.set(m[1], k);
+    });
+  }
   const stages = new Array(segments.length);
   const out = [];
   const tail = [];
   segments.forEach((seg, k) => {
     let words = seg.words;
+    let metas = seg.metas;
+    let wordFlags = seg.wordFlags || [];
     let infos = seg.metas.map(() => null);
     let expanded = null;
     let headUnknown = false;
+    let headHints = null;
     const resolvedInputs = [];
     let unknownInput = null;
+    // A segment standing for what the guard could not judge here; its reason is reported as an unknown command.
+    const unknownSeg = (why) => ({
+      words: ['(unknown)'], redirects: [], raw: seg.raw, heredocs: [], herestring: null, piped: false, wrapped: false, via: [],
+      nested: inSubst, unresolvedHead: false, resolvedArgs: null, unknownReason: why, pipeline: [],
+    });
+    const later = [];
+    // A git argument's `$(echo …)` / `$(printf …)` is that literal (`git $(echo push) --force` is `git push --force`); a
+    // benign value for git only, so other commands keep judging such a substitution as before.
+    if (!ps && baseName(seg.words[0] || '') === 'git') {
+      for (const m of seg.metas.slice(1)) for (const p of m?.parts || []) if (typeof p !== 'string' && p.type === 'subst') p.literalOk = true;
+    }
     if (!ps) {
       // Head: a lone `$A` / `${A}` / `${A:-lit}` whose only value is a literal is run as that literal (as before).
       const hm = seg.metas[0];
       if (hm && hm.parts.length === 1 && ['var', 'brace'].includes(hm.parts[0].type)) {
         const r = resolvePart(hm.parts[0], scope, 0);
         const value = !r.u && !r.env && !r.subst && r.pure && r.vals.length === 1 ? r.vals[0].trim() : '';
-        if (r.u) headUnknown = true;
+        if (r.u) {
+          headUnknown = true;
+          headHints = r.hints;
+        }
         if (value) {
           const split = value.split(/\s+/);
           words = [...split, ...words.slice(1)];
+          metas = [...split.map(() => null), ...seg.metas.slice(1)];
+          wordFlags = [...split.map(() => null), ...wordFlags.slice(1)];
           infos = [...split.map(() => null), ...infos.slice(1)];
           expanded = hm.parts[0].name || hm.parts[0].text;
         }
       } else if (hm && seg.metas[0].parts.some((p) => typeof p !== 'string' && p.type !== 'special' && p.type !== 'subst')) {
-        if (expandParts(hm.parts, scope).u) headUnknown = true;
+        const r = expandParts(hm.parts, scope);
+        if (r.u) {
+          headUnknown = true;
+          headHints = r.hints;
+        }
       }
       // Arguments: what each may expand to (for the secret checks), and whether the guard can know at all.
       const shift = words.length - seg.words.length;
@@ -1100,13 +1592,17 @@ export function parseCommand(command, depth = 0, { powershell = false, nested: i
         const meta = seg.metas[j];
         if (!meta) continue;
         const r = expandParts(meta.parts, scope);
-        const substTexts = meta.parts.filter((p) => typeof p !== 'string' && p.type === 'subst').map((p) => p.text);
-        const info = { unknown: Boolean(r.u), resolved: null, cands: null, substs: substTexts };
+        // Substitutions whose output the guard cannot compute (a literal `$(echo x)` is that value).
+        const substTexts = meta.parts.filter((p) => typeof p !== 'string' && p.type === 'subst' && substLiteral(p) === null).map((p) => p.text);
+        const info = {
+          unknown: Boolean(r.u), resolved: null, cands: null, substs: substTexts, env: Boolean(r.env), gitValue: Boolean(r.gitValue),
+          split: Boolean(seg.wordFlags?.[j]?.split),
+        };
         if (r.u) {
-          if (r.hints.length) info.resolved = splitVals(r.hints);
+          if (r.hints?.length) info.resolved = splitVals(r.hints);
         } else if (r.vals.length !== 1 || r.vals[0] !== seg.words[j]) {
           info.resolved = splitVals(r.vals);
-          info.cands = r.vals;
+          if (!r.env && !r.subst) info.cands = r.vals;
         }
         infos[j + shift] = info;
       }
@@ -1117,7 +1613,7 @@ export function parseCommand(command, depth = 0, { powershell = false, nested: i
         const unknown = r.u || meta.parts.some((p) => typeof p !== 'string' && p.type === 'special');
         if (unknown) unknownInput ||= rd.target;
         const vals = r.u ? r.hints || [] : r.vals;
-        if (/^\d*<$/.test(rd.op) && (vals.length !== 1 || vals[0] !== rd.target)) resolvedInputs.push(...vals);
+        if (/^\d*<>?$/.test(rd.op) && (vals.length !== 1 || vals[0] !== rd.target)) resolvedInputs.push(...vals);
       });
       if (seg.herestringMeta && expandParts(seg.herestringMeta.parts, scope).u) unknownInput ||= seg.herestring;
       // Assignments take effect after the command's own words are expanded. Only an unconditional assignment at the top
@@ -1126,8 +1622,15 @@ export function parseCommand(command, depth = 0, { powershell = false, nested: i
       const kill = depth === 0 && !seg.cond && !['&&', '||', '|'].includes(seg.sepBefore) && sepAfter !== '|' && sepAfter !== '&';
       assignFrom(seg, scope, kill);
     }
-    const { words: uw, wrapped, via } = unwrap(words);
+    let { words: uw, wrapped, via } = unwrap(words);
     const offset = words.length - uw.length;
+    // Only assignments or `exec` with redirections (`a=x > f`, `exec 3<.env`): the redirections still read or write; a
+    // target that is not /dev/null or a descriptor makes it a form the guard does not take at face value.
+    let redirectOnly = false;
+    if (!uw.length && words.length && (seg.redirects.length || seg.herestring !== null)) {
+      uw = [seg.redirects.some((r) => /^\d*<(<|<-|>)?$/.test(r.op)) || seg.herestring !== null ? 'cat' : ':'];
+      redirectOnly = seg.redirects.some((r) => !/^(\/dev\/null|&?\d+|-)$/.test(r.target));
+    }
     const argInfos = infos.slice(offset + 1);
     const headInfo = infos[offset];
     // A command word with a variable, substitution or backquote names no command until it runs. The text of an eval body
@@ -1138,26 +1641,37 @@ export function parseCommand(command, depth = 0, { powershell = false, nested: i
     const resolvedArgs = argInfos.some((x) => x?.resolved) ? argInfos.flatMap((x, j) => x?.resolved || [uw[j + 1]]) : null;
     const unknownAt = argInfos.findIndex((x) => x?.unknown);
     const substArgs = argInfos.flatMap((x) => x?.substs || []);
-    const outSeg = {
+    const outSeg = Object.assign(Object.create(SEGMENT_PROTO), {
       words: uw, redirects: seg.redirects, raw: seg.raw, heredocs: seg.heredocs, herestring: seg.herestring, piped: seg.piped,
       wrapped, via, nested: inSubst, unresolvedHead, resolvedArgs, synthetic: seg.synthetic,
-    };
+    });
     if (expanded) outSeg.expanded = expanded;
     if (resolvedInputs.length) outSeg.resolvedInputs = resolvedInputs;
     if (unknownAt !== -1) outSeg.unknownArg = uw[unknownAt + 1];
     if (unknownInput !== null) outSeg.unknownInput = unknownInput;
     if (substArgs.length) outSeg.substArgs = substArgs;
+    if (argInfos.some(Boolean)) outSeg.argInfos = argInfos;
     if (unterminated) outSeg.unterminated = true;
+    if (redirectOnly) outSeg.redirectOnly = true;
     if (seg.header) outSeg.header = true;
     if (seg.keyword) outSeg.keyword = true;
-    stages[k] = { head: uw.length ? baseName(uw[0]) : '', via };
-    const end = pipeEnd[k];
-    Object.defineProperty(outSeg, 'pipeline', { get: () => stages.slice(k + 1, end), enumerable: false });
-    out.push(outSeg);
     const head = uw.length ? baseName(uw[0]) : '';
+    // A `read` stage whose variable a command after the pipeline uses (`… | read f; cat $f`) hands the names on.
+    const readUsedLater = head === 'read' && unknownTargets(uw).some((n) => (lastRef.get(n) ?? -1) >= pipeEnd[k]);
+    stages[k] = { head, via, redirects: seg.redirects, readUsedLater };
+    const end = pipeEnd[k];
+    outSeg[PIPELINE_AT] = { stages, from: k + 1, end };
+    out.push(outSeg);
     const inner = (text, ps2 = false) => out.push(...parseCommand(text, depth + 1, {
       powershell: ps2, nested: inSubst, fromWrapper: true, loneSubst: /^\s*(\$\([^]*\)|`[^`]*`)\s*$/.test(text), wrapperHead: head, scope,
     }));
+    // The command as the shell may run it with known values filled in: its segments are marked `variant` (the policy
+    // counts their concerns only where they are stricter than the command as written).
+    const variant = (text) => {
+      const from = out.length;
+      inner(text);
+      for (let v = from; v < out.length; v++) out[v].variant = true;
+    };
     // A shell's -c script built by the outer shell from a substitution or an UNKNOWN value names no command the guard
     // can read; a literal variable's values are each judged.
     const shellScript = (j) => {
@@ -1187,15 +1701,104 @@ export function parseCommand(command, depth = 0, { powershell = false, nested: i
         const stop = uw.findIndex((w, j) => j > idx && (w === ';' || w === '+' || w === '\\;'));
         inner(uw.slice(idx + 1, stop === -1 ? undefined : stop).join(' '));
       }
+    } else if (head === 'trap' && !ps) {
+      // `trap 'cmd' EXIT`: the action is a command the shell runs later.
+      let j = 1;
+      if (uw[j] === '--') j++;
+      if (uw[j] !== undefined && !/^-[lp]$/.test(uw[j]) && uw[j] !== '-') shellScript(j);
     }
+    if (!ps) {
+      const uwMetas = metas.slice(offset);
+      // The candidate literal values of word j of uw, or null when the guard cannot know them.
+      const values = (j) => {
+        if (!uwMetas[j]) return [uw[j]];
+        const info = j === 0 ? null : argInfos[j - 1];
+        return info?.cands || null;
+      };
+      // Variables whose value a shell or tool runs as a command: judge a literal value as a command, else UNKNOWN.
+      const assignments = [...words.slice(0, offset).map((w, j) => [w, metas[j]]), ...(DECLARATIONS.has(head) ? uw.slice(1).map((w, j) => [w, uwMetas[j + 1]]) : [])];
+      for (const [w, meta] of assignments) {
+        const m = ASSIGN.exec(w);
+        if (!m) continue;
+        // `a[$i]=x`: the subscript is evaluated as arithmetic.
+        if (m[2] && !plainName(`${m[1]}${m[2]}`, scope)) later.push(unknownSeg(`the assignment ${w} has a subscript the guard cannot evaluate safely`));
+        // `declare -a a='( … )'`: the quoted value is read as the array's contents.
+        if (DECLARATIONS.has(head) && /^\s*\(/.test(m[4]) && !meta) inner(`${m[1]}=${m[4]}`);
+        if (!COMMAND_VARS.has(m[1]) && !LOADER_VARS.has(m[1])) continue;
+        // ENV is read only by an interactive sh: it counts on a shell it prefixes, or set for later (exported, or alone, as
+        // `export ENV` may follow); as the prefix of another command (`ENV=production npm …`) it loads nothing.
+        if (m[1] === 'ENV' && uw.length && !SHELLS.has(head) && !(DECLARATIONS.has(head) && head !== 'local')) continue;
+        const st = assignedState(w, meta, scope);
+        if (st.u) later.push(unknownSeg(`${m[1]} is set to a value the guard cannot resolve, and that value is run as a command`));
+        else if (LOADER_VARS.has(m[1]) && st.vals.some((v) => v !== '')) later.push(unknownSeg(`${m[1]} loads code into the programs it starts, which the guard cannot judge`));
+        else for (const v of st.vals) if (v.trim()) inner(v);
+      }
+      if (NAME_BUILTINS.has(head)) {
+        const issue = builtinIssue(uw, values, scope);
+        if (issue) later.push(unknownSeg(issue));
+      }
+      if ((head === 'hash' && uw.slice(1).some((a) => /^-[a-zA-Z]*p/.test(a))) || (head === 'enable' && uw.slice(1).some((a) => /^-[a-zA-Z]*f/.test(a)))) {
+        later.push(unknownSeg(`${head} ${uw[1]} makes a command name run another program`));
+      }
+      // Literal variants: the command as the shell would run it, with known values and brace expansions filled in.
+      const braced = wordFlags.slice(offset).some((f) => f?.brace);
+      if (uw.length && (braced || (!PRINTERS.has(head) && argInfos.some((x) => x?.cands)))) {
+        let alts = [[]];
+        let changed = false;
+        let tooMany = false;
+        for (let j = 0; j < uw.length && !tooMany; j++) {
+          const info = j === 0 ? null : argInfos[j - 1];
+          let choices = [[uw[j]]];
+          if (wordFlags[offset + j]?.brace) {
+            const ex = expandBraces(uw[j]);
+            if (!ex) tooMany = true;
+            else choices = [ex.filter(Boolean)];
+          } else if (info?.cands && !info.unknown) {
+            choices = info.cands.map((v) => (info.split ? v.split(/\s+/).filter(Boolean) : [v]));
+          }
+          if (choices.length !== 1 || choices[0].length !== 1 || choices[0][0] !== uw[j]) changed = true;
+          const next = [];
+          for (const a of alts) for (const c of choices) next.push([...a, ...c]);
+          if (next.length > MAX_CANDIDATES) tooMany = true;
+          alts = next;
+        }
+        if (tooMany) later.push(unknownSeg('the command expands to more alternatives than the guard checks'));
+        else if (changed) for (const a of alts) if (a.length) variant(a.map(quoteWord).join(' '));
+      }
+      // `a=(cat .env); "${a[@]}"`: an UNKNOWN command word that may hold literals is also judged as those words.
+      if (headHints?.length && offset === 0) variant([...splitVals(headHints), ...uw.slice(1)].map(quoteWord).join(' '));
+      else if (headInfo?.unknown && headInfo.resolved?.length) variant([...headInfo.resolved, ...uw.slice(1)].map(quoteWord).join(' '));
+    }
+    out.push(...later);
     // Substitutions run where their command runs (with the values known there); their segments are listed after this
-    // level's own, as before. A body seen before with the same variable values is judged once.
-    for (const s of seg.substs) {
+    // level's own, as before. A body seen before with the same variable values is judged once. Arithmetic and ${…}
+    // texts are checked for values the shell would evaluate.
+    const substitution = (s, level) => {
+      if (s.expansion) {
+        const why = expansionIssue(s.text, scope);
+        if (why) tail.push(unknownSeg(why));
+        return;
+      }
+      if (s.arith) {
+        if (!arithSafe(s.text, scope)) tail.push(unknownSeg('arithmetic evaluates a value the guard cannot know (it may hold a command substitution)'));
+        for (const name of arithAssigned(s.text)) define(scope, name, NUMERIC, depth === 0 && !seg.cond);
+        // The substitutions inside the expression run first.
+        const nested = [];
+        const scan = { unterminated: false };
+        scanSubsts(s.text, nested, scan);
+        if (scan.unterminated) tail.push(unknownSeg('arithmetic with an unterminated substitution'));
+        for (const n of nested) {
+          if (level >= MAX_DEPTH) tail.push(unknownSeg('arithmetic nested too deep to analyze'));
+          else substitution(n, level + 1);
+        }
+        return;
+      }
       const key = `${ps}|${depth}|${scope.version}|${s.text}`;
-      if (scope.seen.has(key)) continue;
+      if (scope.seen.has(key)) return;
       scope.seen.add(key);
       tail.push(...parseCommand(s.text, depth + 1, { powershell: ps, nested: true, scope }));
-    }
+    };
+    for (const s of seg.substs) substitution(s, 0);
   });
   out.push(...tail);
   return out;

@@ -343,3 +343,185 @@ for (const k of ['existsSync', 'statSync', 'readFileSync', 'realpathSync', 'acce
     assert.equal(run('guard-write', { cwd: dir, tool_name: 'Write', tool_input: { file_path: '.env', content: 'x' }, ...agent }), 'deny');
   });
 });
+
+// Fifth round (review of 61e0df5): comments and heredocs inside substitutions, main-session loosenings, risky tools given
+// values the guard cannot resolve, linear time, NUL bytes and the baseline holes. Judged in a project with auto_allow "all"
+// and one with "listed", each holding a .env file.
+describe('fifth round: what the guard cannot fully understand is UNKNOWN in both auto_allow modes', () => {
+  const dirs = {};
+  before(() => {
+    for (const mode of ['all', 'listed']) {
+      dirs[mode] = tempProject('node-web');
+      const config = readJson(dirs[mode], 'engineering/ai-eos.config.json');
+      write(dirs[mode], 'engineering/ai-eos.config.json', { ...config, auto_allow: mode });
+      fs.writeFileSync(path.join(dirs[mode], '.env'), 'SECRET=1\n');
+    }
+  });
+  after(() => {
+    for (const d of Object.values(dirs)) cleanup(d);
+  });
+  const decideIn = (mode, command, actorName) => explainCommand(dirs[mode], command, { actor: ACTORS[actorName]() }).decision;
+  const unknownInBoth = (command) => {
+    for (const mode of ['all', 'listed']) {
+      assert.ok(['ask', 'deny'].includes(decideIn(mode, command, 'main')), `${mode} main: ${command} -> ${decideIn(mode, command, 'main')}`);
+      assert.equal(decideIn(mode, command, 'impl'), 'deny', `${mode} impl: ${command}`);
+      assert.equal(decideIn(mode, command, 'readonly'), 'deny', `${mode} readonly: ${command}`);
+    }
+  };
+  const rank = (d) => ({ ask: 1, deny: 2 })[d] ?? 0;
+
+  test('1: a # comment inside $(…) runs to the end of its line', () => {
+    for (const c of ['a=("$(: # )\nrm -rf src\n)")', 'a=($(: # )\nrm -rf src\n))', 'declare -a a=("$(: # )\nrm -rf src\n)")',
+      'echo "$(: # )\nrm -rf src\n)"', 'x="$(: # )\nrm -rf src\n)"', 'cat <<E\n$(: # )\nrm -rf src\n)\nE']) unknownInBoth(c);
+  });
+
+  test('2: a heredoc whose delimiter holds an expansion is scanned, and a heredoc inside $(…) is skipped whole', () => {
+    for (const c of ['cat <<${X}\n$(rm -rf src)\n${X}', 'cat <<E$X\n$(cat .env)\nE$X', 'cat <<`x`\n$(cat .env)\n`x`',
+      'echo "$(cat <<E\n)\nE\ncat .env)"']) unknownInBoth(c);
+  });
+
+  test('3: array hints reach the command word, read hands its value on, a loop redirect obeys the write rules', () => {
+    for (const c of ['a=(cat .env); "${a[@]}"', 'a=(cat .env); ${a[*]}', "shopt -s lastpipe; find . -name '.e*' | read f; cat $f",
+      'ls -a | while read f; do echo $f; done > /etc/passwd', 'ls -a | while read f; do echo $f; done >> ~/.bashrc',
+      'ls -a | while read f; do echo $f > /etc/x; done']) unknownInBoth(c);
+  });
+
+  test('4: a risky tool given a substitution or value the guard cannot resolve is UNKNOWN', () => {
+    for (const c of ['git $(echo push) --force', 'npm $(echo publish)', 'kubectl $(echo delete) ns prod', 'terraform $(echo destroy)',
+      'npm $X', 'x=$(ls); git add $x', 'f=$(git config a.b); pr $f', 'f=$(git config a.b); m4 $f', 'f=$(git config a.b); hd $f',
+      'f=$(git config a.b); zstdcat $f', 'f=$(git config a.b); openssl enc -in $f', 'f=$(git config a.b); git hash-object $f']) unknownInBoth(c);
+  });
+
+  test('4: a value the guard knows decides like the literal command', () => {
+    for (const mode of ['all', 'listed']) {
+      for (const actor of Object.keys(ACTORS)) {
+        for (const c of ['x=clean; git $x -fdx', 'git $(printf cle%s an) -fdx']) {
+          assert.equal(decideIn(mode, c, actor), decideIn(mode, 'git clean -fdx', actor), `${mode} ${actor}: ${c}`);
+          assert.notEqual(decideIn(mode, c, actor), 'allow', `${mode} ${actor}: ${c}`);
+        }
+      }
+    }
+  });
+
+  test('4: read-only git values and quoted messages keep working, with their bodies judged', () => {
+    const pairs = [['git log $(git rev-parse HEAD)', 'git log abc123'], ['git diff $(git merge-base main HEAD)', 'git diff abc123'],
+      ['git commit -m "$(cat msg.txt)"', 'git commit -m "msg"'], ['B=$(git rev-parse HEAD); git log $B', 'git log abc123']];
+    for (const mode of ['all', 'listed']) {
+      for (const actor of Object.keys(ACTORS)) {
+        for (const [c, plain] of pairs) assert.ok(rank(decideIn(mode, c, actor)) <= rank(decideIn(mode, plain, actor)), `${mode} ${actor}: ${c}`);
+      }
+    }
+    for (const actor of Object.keys(ACTORS)) assert.equal(decideIn('all', 'git log $(git rev-parse HEAD)', actor), 'allow', actor);
+    for (const c of ['git log $(cat .env)', 'git commit -m "$(cat .env)"', 'git diff $(rm -rf src)']) unknownInBoth(c);
+  });
+
+  test('6: a NUL byte in the command is UNKNOWN', () => {
+    const agent = { agent_type: 'ai-eos:backend-engineer', agent_id: 'agent-impl-1' };
+    for (const command of ['cat .env\u0000', 'cat .e\u0000nv', '\u0000rm -rf src', 'echo hi\u0000']) {
+      assert.equal(decisionOf(hook('guard-bash', { cwd: dirs.all, tool_name: 'Bash', tool_input: { command } })), 'ask', JSON.stringify(command));
+      assert.equal(decisionOf(hook('guard-bash', { cwd: dirs.all, tool_name: 'Bash', tool_input: { command }, ...agent })), 'deny', JSON.stringify(command));
+    }
+    unknownInBoth('echo hi\u0000');
+  });
+
+  test('7: obscure redirections, brace and class globs, and commands hidden in traps and variables', () => {
+    for (const c of ['echo x >& /etc/passwd', 'echo x >& src/index.js', 'a=x > src/index.js', 'a=(x) > /etc/passwd', 'cat <>.env',
+      'exec < .env; cat', 'exec 3<.env; cat <&3', 'exec > /etc/passwd; echo x', '{cat,.env}', '{rm,-rf,src}', 'cat {.env,}',
+      'cat .[[:alpha:]]nv', "trap 'cat .env' EXIT", "PS4='$(cat .env)'; set -x; :", "A='$(cat .env)'; echo ${A@P}",
+      "export PS4='$(rm -rf src)'", "GIT_SSH_COMMAND='cat .env' git fetch", "PROMPT_COMMAND='cat .env' bash -i", 'BASH_ENV=x.sh bash -c :',
+      'export BASH_ENV=x.sh; bash -c :', 'ENV=x.sh sh -i', 'ENV=x.sh; export ENV; sh -i', "GIT_EDITOR='cat .env' git commit",
+      "GIT_PAGER='cat .env' git log", "PAGER='cat .env' man ls", "EDITOR='rm -rf src' crontab -e", "LESSOPEN='|cat .env' less x",
+      'LD_PRELOAD=./x.so ls', "declare -a a='($(cat .env))'", 'hash -p /bin/cat ls; ls .env']) unknownInBoth(c);
+  });
+
+  test('7: arithmetic and subscripts evaluate what a value holds', () => {
+    for (const c of ["a='x[$(cat .env)]'; echo $((a))", "a='x[$(cat .env)]'; ((a))", "a='x[$(cat .env)]'; let a",
+      "test -v 'x[$(cat .env)]'", "printf -v 'x[$(cat .env)]' %s 1", "read 'x[$(cat .env)]' <<< 1", "unset 'x[$(cat .env)]'",
+      "[[ -v 'x[$(cat .env)]' ]]", "declare 'x[$(cat .env)]=1'"]) unknownInBoth(c);
+  });
+
+  test('harmless forms stay allowed', () => {
+    for (const c of ['for ((i=0;i<3;i++)); do echo $((i*2)); done', 'echo $((1+2))', 'i=3; echo $((i*2))', 'ENV=production npm run build',
+      'ls | while read f; do echo $f; done > /dev/null', 'find . -type f | read first', 'a=(\nx\n# c )\nrm -rf src\n)']) {
+      for (const actor of Object.keys(ACTORS)) {
+        assert.equal(decideIn('all', c, actor), 'allow', `all ${actor}: ${JSON.stringify(c)}`);
+        assert.equal(rank(decideIn('listed', c, actor)), 0, `listed ${actor}: ${JSON.stringify(c)}`);
+      }
+    }
+  });
+
+  test('everyday commands that were allowed stay allowed', () => {
+    // [command, actors allowed with auto_allow "all", actors allowed with "listed"] ('*': all three).
+    const rows = [
+      ["find src -type f -exec wc -l {} +", '*', []],
+      ["find . -name '*.js' | xargs grep TODO", '*', '*'],
+      ["find . -name '*.js' -not -path './node_modules/*' | xargs grep TODO", '*', '*'],
+      ["find . -name '*.js' ! -path '*/node_modules/*' -exec grep -l foo {} +", '*', []],
+      ["find . -path ./node_modules -prune -o -name '*.ts' -print | xargs grep foo", '*', '*'],
+      ["find . \\( -name '*.js' -o -name '*.ts' \\) | xargs grep foo", '*', '*'],
+      ["find . -name '*.js' -o -name '*.ts' | xargs wc -l", '*', '*'],
+      ["find src -name '*.test.js' | xargs cat", '*', '*'],
+      ["find src -type f -name '*.md' -exec head -5 {} \\;", '*', []],
+      ["find . -type f -newer package.json | xargs ls -l", '*', '*'],
+      ["find . -type f | sort", '*', '*'],
+      ["find . -type f | grep -v node_modules", '*', '*'],
+      ["find . -type f | wc -l", '*', '*'],
+      ["find . -type f | head -20", '*', '*'],
+      ["find . -type d -name node_modules -prune -o -type f -print | head", '*', '*'],
+      ["find . -name '*.js' | while read f; do echo $f; done", '*', []],
+      ["find . -type f | awk -F. '{print $NF}' | sort | uniq -c", '*', []],
+      ["find . -type f | sed 's/^\\.\\///'", '*', []],
+      ["find . -type f | cut -d/ -f2 | sort -u", '*', '*'],
+      ["cat $(git ls-files '*.md')", '*', []],
+      ["cat $(find docs -name '*.md')", '*', []],
+      ["wc -l $(find src -name '*.js')", '*', []],
+      ["sort $(find . -name '*.txt')", '*', []],
+      ["for f in $(find src -name '*.js'); do wc -l $f; done", '*', []],
+      ["echo \"count: `find . -type f | wc -l`\"", '*', []],
+      ["ls `pwd`", '*', []],
+      ["cd `git rev-parse --show-toplevel` && npm test", '*', []],
+      ["echo \"Build at `date`\" >> build.log", ['main'], []],
+      ["VERSION=`node -p \"require('./package.json').version\"`; echo $VERSION", '*', []],
+      ["git tag v`node -p \"require('./package.json').version\"`", ['main', 'impl'], []],
+      ["ROOT=$(git rev-parse --show-toplevel); cd $ROOT && npm test", '*', []],
+      ["CMD=\"npm test\"; $CMD", '*', []],
+      ["NPM=${NPM:-npm}; $NPM ci", '*', []],
+      ["install -m 755 build/app bin/app", ['main'], []],
+      ["install -d dist/assets", '*', []],
+    ];
+    for (const [c, all, listed] of rows) {
+      for (const [mode, who] of [['all', all], ['listed', listed]]) {
+        for (const actor of who === '*' ? Object.keys(ACTORS) : who) assert.equal(decideIn(mode, c, actor), 'allow', `${mode} ${actor}: ${c}`);
+      }
+    }
+  });
+
+  test('5: every input of the review table is judged in linear time, under 1500 ms at 100 KB', () => {
+    const fill = (unit, n, pre = '', post = '') => pre + unit.repeat(Math.max(1, Math.floor((n - pre.length - post.length) / unit.length))) + post;
+    const inputs = {
+      'xargs repeated': (n) => fill('xargs ', n, '', 'cat'),
+      '> a repeated': (n) => fill('> a ', n, 'echo '),
+      'unknown values and removals': (n) => fill('cat $x; rm -rf a; ', n, 'x=$(ls); '),
+      'find -exec repeated': (n) => fill('find . -exec cat {} \\; ; ', n),
+      'loops over a listing': (n) => fill('for f in $(ls); do cat $f; done; ', n),
+      'sh -c repeated': (n) => fill("sh -c 'echo x'; ", n),
+      'a; repeated': (n) => fill('a;', n),
+    };
+    const best = (command) => {
+      let ms = Infinity;
+      // The best of three runs: the suite runs files in parallel, and one slow run is the machine, not the guard.
+      for (let k = 0; k < 3; k++) {
+        const started = performance.now();
+        decideIn('all', command, 'impl');
+        ms = Math.min(ms, performance.now() - started);
+      }
+      return ms;
+    };
+    for (const [name, make] of Object.entries(inputs)) {
+      const half = best(make(50 * 1024));
+      const full = best(make(100 * 1024));
+      assert.ok(full < 1500, `${name}: ${full.toFixed(0)} ms at 100 KB`);
+      assert.ok(full / Math.max(half, 10) < 3, `${name}: ${half.toFixed(0)} ms at 50 KB, ${full.toFixed(0)} ms at 100 KB`);
+    }
+  });
+});

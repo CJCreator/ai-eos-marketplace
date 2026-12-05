@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { matchAny } from '../glob.mjs';
 import { normalizeAbs, toPosix } from '../paths.mjs';
-import { baseName, parseCommand, SHELLS } from '../shell.mjs';
+import { baseName, benignGitBody, MAX_COMMAND_LENGTH, parseCommand, SHELLS } from '../shell.mjs';
 import { GOVERNANCE_FILES, globTouchesSecrets, isSecretPath, isVcsInternal, NOCASE, opts, targetTouchesEngine } from './paths.mjs';
 import { hasShortFlag, isFlag, positional, verbArgs } from './args.mjs';
 import { gitParse, gitRules } from './git.mjs';
@@ -72,9 +72,10 @@ const SECRET_ARG_OK = new Set([
   'source', '.', 'wc', 'du', 'cd', 'pushd', 'mkdir', 'git', 'test-path', 'get-item', 'gi', 'cp', 'copy', 'copy-item', 'cpi',
 ]);
 // Commands that print the contents of the files they are given: a listing handed to one of them reads those files.
-const CONTENT_READERS = new Set(['cat', 'tac', 'head', 'tail', 'less', 'more', 'bat', 'nl', 'od', 'xxd', 'hexdump', 'strings', 'base64',
-  'grep', 'egrep', 'fgrep', 'rg', 'ag', 'awk', 'sed', 'cut', 'sort', 'diff', 'paste', 'md5sum', 'sha1sum', 'sha224sum', 'sha256sum',
-  'sha384sum', 'sha512sum', 'b2sum', 'cksum']);
+const CONTENT_READERS = new Set(['cat', 'tac', 'head', 'tail', 'less', 'more', 'bat', 'nl', 'od', 'xxd', 'hexdump', 'hd', 'strings', 'base64',
+  'base32', 'basenc', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'awk', 'gawk', 'mawk', 'nawk', 'zcat', 'bzcat', 'xzcat', 'zstdcat', 'lzcat',
+  'lz4cat', 'zstd', 'sed', 'cut', 'sort', 'diff', 'cmp', 'paste', 'pr', 'm4', 'md5sum', 'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum',
+  'sha512sum', 'b2sum', 'cksum', 'shasum', 'sum', 'openssl', 'gpg', 'uuencode', 'view', 'ex', 'ed']);
 // Commands that read the contents of the files they are given (as arguments, through xargs or -exec): the readers above,
 // and the ones that copy, archive, compress or run them.
 const FILE_READERS = new Set([...CONTENT_READERS, 'cp', 'tar', 'zip', 'gzip', 'bzip2', 'xz', 'python', 'python3', 'py', 'node',
@@ -94,13 +95,70 @@ const GROUPING = /^(\(|\)|\\\(|\\\))$/;
 
 /** Is this path a secret file, in its spelling or in lower case (`.ENV` and `.Env` name `.env` on many systems)? */
 function secretPathAnyCase(p, extra) {
-  return isSecretPath(p, extra) || isSecretPath(String(p).toLowerCase(), extra);
+  return memoized('path', p, extra, () => isSecretPath(p, extra) || isSecretPath(String(p).toLowerCase(), extra));
+}
+
+// Answers shared by one evaluateCommand call (and the calls nested in it): the filesystem lookups and the secret-name
+// tests of a word the command repeats (`find . -exec cat {} \; ; …`, `> a > a …`) run once. Null outside a call.
+let callMemo = null;
+/** fn(), remembered for this call under (kind, extra, value). */
+function memoized(kind, value, extra, fn) {
+  if (!callMemo) return fn();
+  let byExtra = callMemo.get(extra);
+  if (!byExtra) callMemo.set(extra, (byExtra = new Map()));
+  const key = `${kind}\0${value}`;
+  if (!byExtra.has(key)) byExtra.set(key, fn());
+  return byExtra.get(key);
+}
+
+// The longest word the secret-name check judges; a longer one is treated as secret.
+const MAX_SECRET_WORD = 4096;
+
+/**
+ * A glob with each bracket expression that holds a character class (`[[:alpha:]]`, `[[=e=]]`) replaced by `?`, which
+ * matches the one character it stands for. Linear: an unclosed bracket ends the rewriting.
+ */
+function bracketClassesToAny(v) {
+  let out = '';
+  for (let i = 0; i < v.length; i++) {
+    if (v[i] !== '[') {
+      out += v[i];
+      continue;
+    }
+    let j = i + 1;
+    if (v[j] === '!' || v[j] === '^') j++;
+    if (v[j] === ']') j++;
+    let hasClass = false;
+    while (j < v.length && v[j] !== ']') {
+      if (v[j] === '[' && /[:=.]/.test(v[j + 1] ?? '')) {
+        const close = v.indexOf(`${v[j + 1]}]`, j + 2);
+        if (close === -1) break;
+        hasClass = true;
+        j = close + 2;
+      } else j++;
+    }
+    if (v[j] !== ']') return out + v.slice(i);
+    out += hasClass ? '?' : v.slice(i, j + 1);
+    i = j;
+  }
+  return out;
 }
 
 /** Could this name or glob select a secret file? Case-insensitive: `.ENV` and `.Env` name the secret file on many systems. */
 function mayBeSecretName(value, extra) {
+  return memoized('name', value, extra, () => mayBeSecretNameUncached(value, extra));
+}
+
+function mayBeSecretNameUncached(value, extra) {
   const v = String(value);
+  // A word too long to check cheaply (a glob that size could not even be compiled) may name anything: treat it as secret.
+  if (v.length > MAX_SECRET_WORD) return true;
   const lower = v.toLowerCase();
+  // No wildcard: the glob test is the plain path test, so run it once per spelling.
+  if (!/[*?[{]/.test(v)) return isSecretPath(v, extra) || (lower !== v && isSecretPath(lower, extra));
+  // A bracket expression with a character class (`.[[:alpha:]]nv`) matches one character the glob test cannot read: `?`.
+  const classless = bracketClassesToAny(v);
+  if (classless !== v) return mayBeSecretName(classless, extra);
   return isSecretPath(v, extra) || globTouchesSecrets(v, extra) || isSecretPath(lower, extra) || globTouchesSecrets(lower, extra);
 }
 
@@ -149,35 +207,89 @@ function findExecReads(args, extra) {
   return execHeads.some((h) => FILE_READERS.has(h)) && !findExecNarrowed(args, extra);
 }
 
-/** Is this command a listing of file names? */
+/**
+ * Is this command a listing of file names? find, ls, fd, tree, locate, `compgen -f`, `git ls-files` / `ls-tree` / `status`,
+ * and producers that name every file or the names they are given: `du -a`, `stat x`, `rg --files`, and a file whose lines
+ * are names (`cat list.txt | xargs cat`). `du` without -a lists directories only.
+ */
 function isListing(head, args) {
-  return LISTING_COMMANDS.has(head) || (head === 'git' && args[0] === 'ls-files');
+  if (LISTING_COMMANDS.has(head)) return true;
+  if (head === 'compgen') return args.includes('-f');
+  if (head === 'git') return ['ls-files', 'ls-tree', 'status'].includes(gitParse(args).args[0]);
+  if (head === 'du') return args.some((x) => /^-[A-Za-z]*a|^--all$/.test(x));
+  if (head === 'stat') return args.length > 0;
+  if (head === 'rg') return args.includes('--files');
+  if (head === 'cat') return args.some((x) => !x.startsWith('-'));
+  return false;
+}
+
+const FD_EXEC = /^(-x|--exec|-X|--exec-batch)$/;
+/** Does fd run a file reader on each name (`fd -x cat`, `fd --exec cat`)? */
+function fdExecReads(args) {
+  return args.some((x, i) => FD_EXEC.test(x) && FILE_READERS.has(baseName(args[i + 1] || '')));
+}
+
+/**
+ * Does a git pathspec name the whole tree or more than it selects? `.`, `*`, `:/`, `:(top)`, `:(glob)*` name it all; an
+ * exclude (`:!x`, `:^x`, `:(exclude)x`) selects everything but x, so it narrows nothing either.
+ */
+function wholeTreePathspec(p) {
+  if (/^:[!^]|^:\([^)]*exclude/.test(p)) return true;
+  const bare = p.replace(/^:(\([^)]*\))?\/?/, '');
+  return bare === '' || /^(\.\/?|\*|\*\*)$/.test(bare);
 }
 
 /** Does the listing name files that no -name test or pathspec narrows? */
 function listingUnnarrowed(head, args, extra) {
   if (head === 'find') return !findOutputNarrowed(args, extra);
   if (head === 'git') {
-    const pathspecs = args.slice(1).filter((x) => !x.startsWith('-'));
-    return !(pathspecs.length && pathspecs.every((p) => !mayBeSecretName(p, extra)));
+    const { args: g } = gitParse(args);
+    const operands = g.slice(1).filter((x) => !x.startsWith('-'));
+    // `git ls-tree <tree-ish> [paths]`: the first operand names the tree, not a path.
+    const pathspecs = g[0] === 'ls-tree' ? operands.slice(1) : operands;
+    return !(pathspecs.length && pathspecs.every((p) => !wholeTreePathspec(p) && !mayBeSecretName(p, extra)));
   }
-  return true; // ls, fd, tree, locate: every name in the directory
+  return true; // ls, fd, tree, locate, du -a, stat, rg --files, a name list: every name they produce
 }
 
-/** A pipeline stage that opens the files its input names: a loop, a shell, or xargs running a file reader. */
+/** A pipeline stage that opens the files its input names: a loop, a shell, parallel, or xargs running a file reader. */
 function opensListedFiles(stage) {
-  if (STREAM_LOOPS.has(stage.head) || SHELLS.has(stage.head)) return true;
+  if (STREAM_LOOPS.has(stage.head) || SHELLS.has(stage.head) || stage.head === 'parallel') return true;
   return stage.via.includes('xargs') && FILE_READERS.has(stage.head);
 }
 
+// Pipeline stages that never open the names they are fed: a loop made only of these prints or tests them.
+const BENIGN_STAGES = new Set(['echo', 'printf', 'test', '[', '[[', 'true', 'false', ':', 'read', 'for']);
+/** A redirection that opens no file (`2>&1`, `>/dev/null`). */
+const harmlessRedirect = (r) => /^(\/dev\/null|&?\d+|-)$/.test(String(r.target ?? '')) && !/<$/.test(r.op);
+/**
+ * Is a pipeline stage benign: it only prints or tests the names (not through xargs), a `read` whose variable nothing after
+ * the pipeline uses, and every redirection on it opens no file or writes a project file the write rules allow
+ * (`redirectOk`; without it, any such redirection counts against it).
+ */
+function benignStage(s, redirectOk) {
+  if (!BENIGN_STAGES.has(s.head) || s.via.includes('xargs') || (s.head === 'read' && s.readUsedLater)) return false;
+  return (s.redirects || []).every((r) => harmlessRedirect(r) || Boolean(redirectOk?.(r)));
+}
+/** Does a stage further down the pipeline open the names (and not every stage merely prints or tests them)? */
+function pipelineOpens(seg, redirectOk = null) {
+  const stages = seg.pipeline || [];
+  return stages.some(opensListedFiles) && !stages.every((s) => benignStage(s, redirectOk));
+}
+
 /** A listing whose names reach, through the pipeline, a stage that opens them (`find . | sort | xargs cat`). */
-function listingFeedsReader(seg, head, args, extra) {
-  return isListing(head, args) && listingUnnarrowed(head, args, extra) && (seg.pipeline || []).some(opensListedFiles);
+function listingFeedsReader(seg, head, args, extra, redirectOk) {
+  // Accepted residual: `git diff --name-only | xargs cat` is not a listing (diff names tracked files only).
+  if (!isListing(head, args) || !listingUnnarrowed(head, args, extra)) return false;
+  // A file piped as names (`cat list | xargs cat`) reaches readers through xargs, parallel and loops; a shell reading it is
+  // judged by its own pipe rule.
+  if (head === 'cat') return pipelineOpens({ pipeline: (seg.pipeline || []).filter((s) => !SHELLS.has(s.head)) }, redirectOk);
+  return pipelineOpens(seg, redirectOk);
 }
 
 /** A listing spliced into a reader or loop: `cat $(find …)`, `` cat `ls -a` ``, `for f in $(find …)`. */
 function listingSplicedInto(seg, head, extra) {
-  if (!(FILE_READERS.has(head) || STREAM_LOOPS.has(head)) || !/\$\(|`|<\(/.test(seg.raw || '')) return false;
+  if (!(FILE_READERS.has(head) || STREAM_LOOPS.has(head) || head === 'parallel') || !/\$\(|`|<\(/.test(seg.raw || '')) return false;
   return parseCommand(seg.raw).some((s) => {
     const sh = baseName(s.words[0] || '');
     return s.nested && isListing(sh, s.words.slice(1)) && listingUnnarrowed(sh, s.words.slice(1), extra);
@@ -188,15 +300,17 @@ function listingSplicedInto(seg, head, extra) {
  * Could a content reader print secret files it never names? A listing (find, ls -a, git ls-files, fd …) whose names
  * no -name test or pathspec narrows, handed to a reader through a pipe, -exec, xargs, a loop or a substitution.
  */
-function feedsFileReader(seg, head, args, extra) {
+function feedsFileReader(seg, head, args, extra, redirectOk) {
   if (head === 'find' && findExecReads(args, extra)) return true;
-  return listingFeedsReader(seg, head, args, extra) || listingSplicedInto(seg, head, extra);
+  // fd runs its -x/--exec command on every name it lists (`fd -H env -x cat`).
+  if ((head === 'fd' || head === 'fdfind') && fdExecReads(args) && listingUnnarrowed(head, args, extra)) return true;
+  return listingFeedsReader(seg, head, args, extra, redirectOk) || listingSplicedInto(seg, head, extra);
 }
 
 /** A find only lists when no action runs on its results and its output is neither piped into a stage that opens files nor spliced. */
-function findMerelyLists(seg, args) {
+function findMerelyLists(seg, args, redirectOk) {
   if (seg.nested || args.some((x) => FIND_ACTIONS.test(x))) return false;
-  return !(seg.pipeline || []).some(opensListedFiles);
+  return !pipelineOpens(seg, redirectOk);
 }
 
 /**
@@ -524,7 +638,12 @@ function resolveTarget(target, cwd, ctx) {
  * Project-relative real path of `rel` after resolving symlinks in its existing ancestors.
  * Returns rel unchanged when nothing is a symlink, undefined when it escapes the project, null on error.
  */
+// realRel answers are remembered per evaluateCommand call (see memoized).
 function realRel(root, rel) {
+  return memoized('real', `${root}\0${rel}`, null, () => realRelUncached(root, rel));
+}
+
+function realRelUncached(root, rel) {
   try {
     let probe = path.join(root, rel);
     const missing = [];
@@ -569,6 +688,10 @@ function isTempPath(abs, display = '') {
     .some((a) => a.startsWith(`${tmp}/`) || a.startsWith('/tmp/') || a.startsWith('/var/tmp/') || /^\$(env:)?(tmp|temp|tmpdir)\b/.test(a));
 }
 
+// Redirections that write a file (`>`, `>>`, `>|`, `2>`, and `<>`, which opens it for reading and writing) and that read one.
+const WRITE_REDIRECT = /^\d*>{1,2}\|?$|^>\|$|^\d*<>$/;
+const READ_REDIRECT = /^\d*<>?$/;
+
 /** Files a segment writes: mutator targets, sed/perl -i files, dd of=, and output redirects. */
 function segmentWriteWords(seg, head, args) {
   const out = [];
@@ -584,7 +707,7 @@ function segmentWriteWords(seg, head, args) {
   if (head === 'perl' && args.some((x) => /^-[a-zA-Z]*i/.test(x))) out.push(...positional(args).slice(1));
   if (head === 'dd') out.push(...args.filter((x) => x.startsWith('of=')).map((x) => x.slice(3)));
   for (const r of seg.redirects) {
-    if (/^\d*>{1,2}\|?$|^>\|$/.test(r.op)) out.push(r.target);
+    if (WRITE_REDIRECT.test(r.op)) out.push(r.target);
   }
   return out;
 }
@@ -598,7 +721,8 @@ export function shellWriteTargets(command, ctx = {}) {
   const targets = new Set();
   let cwd = '';
   for (const seg of segments) {
-    if (!seg.words.length) continue;
+    // The command as written is tracked; its variants (known values filled in) are only for judging it.
+    if (!seg.words.length || seg.variant) continue;
     const head = baseName(seg.words[0]);
     const args = seg.words.slice(1);
     if (['cd', 'pushd', 'chdir', 'set-location', 'sl'].includes(head)) {
@@ -1000,6 +1124,86 @@ function scriptRisk(rel, ctx) {
   }
 }
 
+// Commands that print or test their arguments and never open them: an unresolvable value given to one is harmless.
+const HARMLESS_ANY_ARGS = new Set(['echo', 'printf', 'test', '[', '[[', 'true', 'false', ':', 'read', 'basename', 'dirname',
+  'cd', 'pushd', 'popd', 'shift', 'return', 'exit', 'break', 'continue', 'sleep', 'export', 'declare', 'typeset', 'local',
+  'readonly', 'unset', 'for', 'select', 'case', 'in']);
+// Commands that read, write, remove, send or run the files they are given: an unresolvable value given to one is unknown.
+const FILE_TOUCHERS = new Set([...FILE_READERS, ...MUTATORS, ...SCRIPT_RUNNERS, ...BULK_WRITERS, 'rmdir', 'unlink', 'shred', 'trash',
+  'trash-put', 'rimraf', 'dd', 'tee', 'source', '.', 'curl', 'wget', 'scp', 'sftp', 'rsync', 'nc', 'ncat', 'netcat', 'socat', 'parallel',
+  'xargs', 'open', 'xdg-open', 'vi', 'vim', 'nvim', 'nano', 'emacs', 'code', 'gunzip', 'bunzip2', 'unxz', 'zless', 'zmore', 'jq', 'yq',
+  'patch', 'iconv', 'uniq', 'comm', 'join', 'fold', 'fmt', 'column', 'expand', 'unexpand', 'rev', 'look', 'split', 'csplit']);
+
+// Tools where one word the guard cannot resolve can turn a harmless call into a destructive or outward one (`git $(…) -fdx`,
+// `npm $(…)`, `kubectl $X ns prod`): any UNKNOWN word or substitution makes the call UNKNOWN (with the file commands above).
+const RISKY_TOOLS = new Set(['git', 'npm', 'pnpm', 'yarn', 'npx', 'pnpx', 'bunx', 'kubectl', 'terraform', 'tofu', 'docker', 'podman', 'helm',
+  'gh', 'curl', 'wget']);
+// Of those, the ones with a subcommand: an environment variable in its place (`git $X`) names no subcommand the guard knows.
+const SUBCOMMAND_TOOLS = new Set(['git', 'npm', 'pnpm', 'yarn', 'npx', 'pnpx', 'bunx', 'kubectl', 'terraform', 'tofu', 'docker', 'podman',
+  'helm', 'gh']);
+// git global options that take the next word as their value (`git -C dir status`).
+const GIT_VALUE_GLOBALS = /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/;
+// Options whose value is a message text: a quoted value (no word splitting) cannot become an option or a path.
+const MESSAGE_OPTIONS = { git: /^(-m|--message)$/, gh: /^(-b|--body|-t|--title|-n|--notes)$/ };
+const MESSAGE_GIT_SUBS = new Set(['commit', 'tag', 'merge', 'notes', 'stash']);
+
+// The segment fields plainRepeatKey knows; a segment with any other (argInfos, unknownReason, expanded …) is never skipped.
+const PLAIN_SEGMENT_KEYS = 'words,redirects,raw,heredocs,herestring,piped,wrapped,via,nested,unresolvedHead,resolvedArgs,synthetic';
+/**
+ * A key under which a segment decides exactly as an earlier one with the same key: plain words only (no redirection,
+ * heredoc, pipe, wrapper, substitution, resolved value or parser note) in the same directory. Null for any other.
+ */
+function plainRepeatKey(seg, cwd) {
+  if (seg.piped || seg.wrapped || seg.nested || seg.unresolvedHead || seg.resolvedArgs || seg.synthetic || seg.herestring) return null;
+  if (seg.redirects?.length || seg.heredocs?.length || seg.via?.length || !seg.words?.length) return null;
+  if (Object.keys(seg).join(',') !== PLAIN_SEGMENT_KEYS || (seg.pipeline || []).length) return null;
+  if (seg.words.some((w) => /[$`\\'"(){}[\]*?<>|&;!~=]/.test(w)) || /[$`\\'"(){}[\]*?<>|&;!~=]/.test(seg.raw)) return null;
+  return `${cwd}\0${seg.raw}\0${seg.words.join('\0')}`;
+}
+
+/**
+ * The first word of a risky tool's call the guard cannot resolve, or null: an UNKNOWN value, or a substitution whose
+ * output it cannot compute, anywhere in the arguments; an environment variable in a subcommand tool's subcommand place.
+ * Exempt: a file command's substitution that is a listing narrowed by -name; for git, a value from a read-only git
+ * inspection (benignGitBody); a quoted message value (`git commit -m "$(cat msg.txt)"`, `gh pr create --body "$(…)"`).
+ * A substitution's body is always judged as a command of its own.
+ */
+function riskyUnresolvedWord(seg, head, extra) {
+  const args = seg.words.slice(1);
+  const infos = seg.argInfos || [];
+  const message = MESSAGE_OPTIONS[head];
+  const sub = head === 'git' ? args.find((x, j) => !x.startsWith('-') && !GIT_VALUE_GLOBALS.test(args[j - 1] || '')) : null;
+  const messageOk = (j, info) => Boolean(message) && !info.split && (message.test(args[j - 1] || '') || /^--(message|body|title|notes)=/.test(args[j]))
+    && (head !== 'git' || MESSAGE_GIT_SUBS.has(sub));
+  // The subcommand's place: the words up to the first that is no option (git's global option values skipped).
+  let verb = -1;
+  if (SUBCOMMAND_TOOLS.has(head)) {
+    for (let j = 0; j < args.length; j++) {
+      if (head === 'git' && GIT_VALUE_GLOBALS.test(args[j - 1] || '')) continue;
+      if (!args[j].startsWith('-') || infos[j]) { verb = j; break; }
+    }
+  }
+  for (let j = 0; j < args.length; j++) {
+    const info = infos[j];
+    if (!info || messageOk(j, info)) continue;
+    if (info.unknown && !(head === 'git' && info.gitValue)) return args[j];
+    if (info.env && j <= verb) return args[j];
+    const unresolved = info.substs.filter((text) => !(head === 'git' && benignGitBody(text)) && !(FILE_TOUCHERS.has(head) && narrowedListingText(text, extra)));
+    if (unresolved.length) return args[j];
+  }
+  return null;
+}
+
+/** Is a substitution's text a listing that a -name test or pathspec narrows (`$(find src -name '*.js')`)? */
+function narrowedListingText(text, extra) {
+  const segs = parseCommand(text);
+  return segs.length > 0 && segs.every((s) => {
+    const sh = baseName(s.words[0] || '');
+    const args = s.words.slice(1);
+    return !s.depthExceeded && isListing(sh, args) && !listingUnnarrowed(sh, args, extra) && !s.unknownArg && !(s.substArgs || []).length;
+  });
+}
+
 /**
  * Evaluate one command line.
  * ctx: { actor, config, releaseApproved, toolName, aieosPath, root, relToRoot(abs), checkCommand(id, recId),
@@ -1007,6 +1211,28 @@ function scriptRisk(rel, ctx) {
  * Returns { decision, reasons[], claim: taskId|null, aieosOnly: bool }.
  */
 export function evaluateCommand(command, ctx = {}) {
+  // The filesystem lookups of one call (and the calls nested in it) are shared; the next call starts afresh.
+  const outer = callMemo === null;
+  if (outer) callMemo = new Map();
+  try {
+    return evaluateCommandOnce(command, ctx);
+  } finally {
+    if (outer) callMemo = null;
+  }
+}
+
+function evaluateCommandOnce(command, ctx) {
+  // One ownership decision per distinct path in a call.
+  if (ctx.writeCheck && !ctx.writeCheck.memo) {
+    const check = ctx.writeCheck;
+    const memo = new Map();
+    const writeCheck = (rel) => {
+      if (!memo.has(rel)) memo.set(rel, check(rel));
+      return memo.get(rel);
+    };
+    writeCheck.memo = true;
+    ctx = { ...ctx, writeCheck };
+  }
   const config = ctx.config || {};
   const guards = config.guards || {};
   const protectedBranches = guards.protected_branches || ['main', 'master', 'production', 'prod', 'release/*'];
@@ -1014,7 +1240,9 @@ export function evaluateCommand(command, ctx = {}) {
   const sub = actor.kind !== 'main';
   const ps = ctx.toolName === 'PowerShell';
   const extraSecret = guards.extra_secret_paths || [];
-  const segments = parseCommand(command, 0, { powershell: ps });
+  // A command line too long to judge in time is a command the guard cannot understand (see unknownCommand below).
+  const tooLong = String(command ?? '').length > MAX_COMMAND_LENGTH;
+  const segments = tooLong ? [] : parseCommand(command, 0, { powershell: ps });
   const results = [];
   let claim = null;
   let aieosOnly = segments.length > 0;
@@ -1036,7 +1264,12 @@ export function evaluateCommand(command, ctx = {}) {
   const deployExtra = regexes(guards.extra_deploy_commands);
   const deployConfigured = (config.deploy?.commands || []).map((c) => c.trim()).filter(Boolean);
   const allowList = regexes(guards.allow_commands);
-  const push = (decision, reason, tag = null, extra = {}) => results.push({ decision, reason, tag, ...extra });
+  // A variant segment (the command with known values or brace expansions filled in, see parseCommand) records its concerns
+  // apart: they count only where they are stricter than everything else (below), so a variant never adds a reason to a
+  // decision the command as written already reaches.
+  const variantResults = [];
+  let sink = results;
+  const push = (decision, reason, tag = null, extra = {}) => sink.push({ decision, reason, tag, ...extra });
   // Deletions the guard does not otherwise object to. With ctx.autoAllow they still need a
   // confirmation (auto-allow covers everything except removing things and off-plan changes).
   const removals = [];
@@ -1078,6 +1311,32 @@ export function evaluateCommand(command, ctx = {}) {
     }
   };
   const gctx = { ...ctx, extraSecret };
+  // A redirection a benign pipeline stage may carry: a write to a project file the write rules allow (see benignStage).
+  const redirectOk = (r) => {
+    if (!WRITE_REDIRECT.test(r.op) || READ_REDIRECT.test(r.op) || r.obscure) return false;
+    const t = resolveTarget(r.target, cwd, ctx);
+    if (t.devnull) return true;
+    if (t.unknown || typeof t.rel !== 'string' || !t.rel || (ctx.root && realRel(ctx.root, t.rel) !== t.rel)) return false;
+    return relIsArtifact(t.rel) || writeAllowed(t.rel, ctx);
+  };
+  // Fail safe: what the guard cannot fully understand denies an AI-EOS agent and asks everyone else.
+  // These are judged after every other rule: one that is already as strict (a deny, or an ask the guard could not resolve)
+  // says the same thing, so only a call nothing else stops gets this reason.
+  const unknowns = [];
+  // A NUL byte: the shell and the guard would read the line differently.
+  if (String(command ?? '').includes('\0')) {
+    unknowns.push(actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly'
+      ? { decision: 'deny', reason: 'The command contains a NUL byte, which the guard cannot read as the shell would; run a plain command.', tag: null }
+      : { decision: 'ask', reason: 'The command contains a NUL byte, which the guard cannot read as the shell would; confirm it.', tag: 'unresolvable' });
+  }
+  const unknownCommand = (why) => {
+    if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') unknowns.push({ decision: 'deny', reason: `${why}; run a literal command the guard can read.`, tag: null });
+    else unknowns.push({ decision: 'ask', reason: `${why}; confirm it.`, tag: 'unresolvable' });
+  };
+  if (tooLong) {
+    unknownCommand(`The command is longer than ${MAX_COMMAND_LENGTH} characters, too long for the guard to analyze`);
+    aieosOnly = false;
+  }
 
   if (/(^|[\s;&|])([\w:.-]+)\s*\(\)\s*\{\s*\2\s*\|\s*\2\s*&\s*\}\s*;?\s*\2(?![\w])/.test(rawAll)) push('deny', 'Fork bomb pattern.');
   if (/\b(iex|invoke-expression)\b[\s\S]*\b(downloadstring|irm|iwr|invoke-restmethod|invoke-webrequest|net\.webclient)\b|\b(downloadstring|irm|iwr|invoke-restmethod|invoke-webrequest)\b[\s\S]*\|\s*(iex|invoke-expression)\b/i.test(rawAll)) {
@@ -1091,9 +1350,36 @@ export function evaluateCommand(command, ctx = {}) {
     push('deny', 'Scripts may not touch AI-EOS engine records; use the aieos CLI.');
   }
 
+  // A plain segment repeated in the same directory (`a; a; a …`) decides the same each time: its concerns are already
+  // recorded (reasons are deduplicated), so only its share of the listed bookkeeping is replayed (see plainRepeatKey).
+  const repeats = new Map();
+  let pending = null;
+  const settle = () => {
+    if (pending && cwd === pending.cwd) repeats.set(pending.key, { listed: segListed.length > pending.listedAt ? segListed[pending.listedAt] : undefined, download: pipelineDownload });
+    pending = null;
+  };
   for (const seg of segments) {
+    settle();
+    sink = seg.variant ? variantResults : results;
+    const repeatKey = plainRepeatKey(seg, cwd);
+    const seen = repeatKey === null ? undefined : repeats.get(repeatKey);
+    if (seen) {
+      if (seen.listed !== undefined) {
+        listedCount++;
+        segListed.push(seen.listed);
+      }
+      pipelineDownload = seen.download;
+      continue;
+    }
+    if (repeatKey !== null) pending = { key: repeatKey, cwd, listedAt: segListed.length };
     if (seg.depthExceeded) {
       push('ask', 'Command nesting is too deep to analyze safely; split it into simple separate commands (one step per call), or confirm it.', 'nesting');
+      aieosOnly = false;
+      continue;
+    }
+    // Something the parser found it cannot judge (arithmetic over an unknown value, ${…@P}, a command-carrying variable …).
+    if (seg.unknownReason) {
+      unknownCommand(`The command has ${seg.unknownReason}`);
       aieosOnly = false;
       continue;
     }
@@ -1101,17 +1387,38 @@ export function evaluateCommand(command, ctx = {}) {
     const raw = seg.raw || words.join(' ');
     const body = [...(seg.heredocs || []), seg.herestring || ''].join('\n');
     if (!seg.piped) pipelineDownload = false;
+    // An unterminated quote or substitution (or an array literal hiding commands): the shell would not run what the guard read.
+    if (seg.unterminated) unknownCommand('The command has an unterminated quote or substitution, or a construct the guard cannot parse, so it cannot tell what runs');
     if (!words.length) {
       aieosOnly = false;
       continue;
     }
     let head = baseName(words[0]);
     let args = words.slice(1);
+    // `sh -c "$(…)"`: a script the guard cannot read is an unknown command.
+    if (seg.unknownScript) {
+      unknownCommand(`The script ${words[0]} takes its value from a substitution or variable the guard cannot resolve`);
+      continue;
+    }
     // `A="rm \`echo -rf /\`"; $A`: a variable this command set to a non-literal value names no command the guard can judge.
     if (seg.unresolvedHead) {
       if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `The command ${words[0]} takes its value from a substitution the guard cannot resolve; run a literal command.`);
       else push('ask', `The command ${words[0]} takes its value from a substitution the guard cannot resolve; confirm it.`, 'unresolvable');
     }
+    // An input (or output) the command reads from a value the guard cannot know (`while read f; do cat < "$f"; done`).
+    if (seg.unknownInput !== undefined) unknownCommand(`${head} redirects to or from ${seg.unknownInput}, a value the guard cannot resolve (read, an array, a substitution, a loop over a listing)`);
+    // A file reader, writer or remover given a value the guard cannot know: a variable from a substitution, read, mapfile,
+    // an array or a loop over a listing (`for f in $(ls -a); do cat $f; done`), or a substitution that is not a listing
+    // narrowed by -name (`cat $(cat list.txt)`). Printing or testing such a value (echo, printf, test) is harmless.
+    // tee's arguments are write targets, judged by the write-target rules below; the engine CLI's arguments are no file names.
+    // The same holds for the risky tools (git, npm, kubectl, docker, curl …): see riskyUnresolvedWord.
+    if (!HARMLESS_ANY_ARGS.has(head) && (FILE_TOUCHERS.has(head) || RISKY_TOOLS.has(head)) && head !== 'tee' && !looseAieosArgs(words)) {
+      const word = riskyUnresolvedWord(seg, head, extraSecret);
+      if (word !== null) unknownCommand(`${head} is given ${word}, a value the guard cannot resolve (a variable, an array, read, or the output of a command substitution)`);
+    }
+    // Redirections in a form the guard does not take at face value (`>& file`, `<>`), or on a command that is only
+    // assignments or `exec` (`a=x > f`, `exec 3<.env`): judged by the read and write rules below, and UNKNOWN.
+    if (seg.redirectOnly || seg.redirects.some((r) => r.obscure)) unknownCommand(`${head} has a redirection in a form the guard does not take at face value (\`>& file\`, \`<>\`, or on a command that is only assignments or exec)`);
 
     // cd within the same command changes where relative targets point.
     if (['cd', 'pushd', 'chdir', 'set-location', 'sl'].includes(head)) {
@@ -1128,7 +1435,8 @@ export function evaluateCommand(command, ctx = {}) {
     listedCount++;
     {
       const filterOk = seg.piped && PIPE_FILTERS.has(head) && !args.some((x) => /^(-o|--output(=.*)?|-i|--in-place)$/.test(x));
-      const ok = !body.trim() && harmlessRedirects(seg) && (readOnlyCommand(head, args) || filterOk) && !/\$\(|`|<\(|>\(/.test(raw);
+      // A command with shell grammar (if/while/for … done) is never a plain listing.
+      const ok = !seg.keyword && !body.trim() && harmlessRedirects(seg) && (readOnlyCommand(head, args) || filterOk) && !/\$\(|`|<\(|>\(/.test(raw);
       segListed.push(ok);
     }
 
@@ -1291,9 +1599,19 @@ export function evaluateCommand(command, ctx = {}) {
     const viaXargs = (seg.via || []).includes('xargs');
     if (!seg.piped && (viaXargs || head === 'xargs' || /(^|[|;&]\s*)xargs\s/.test(raw))) {
       const changer = viaXargs && (XARGS_CHANGERS.has(head) || (head === 'sed' && args.some((a) => /^-[a-zA-Z]*i/.test(a))));
-      if (changer || /\bxargs\b[^|;&]*\b(rm|rmdir|shred|unlink|mv|chmod|chown|truncate)\b|\bxargs\b[^|;&]*\bsed\s+-[a-zA-Z]*i/.test(raw)) {
+      // The text after the first xargs of each |;& piece (one scan, not one per xargs: `xargs xargs … cat` stays linear).
+      const afterXargs = raw.split(/[|;&]/).map((piece) => piece.slice(piece.search(/\bxargs\b/))).filter((_, i, all) => /\bxargs\b/.test(all[i]));
+      if (changer || afterXargs.some((t) => /\b(rm|rmdir|shred|unlink|mv|chmod|chown|truncate)\b|\bsed\s+-[a-zA-Z]*i/.test(t))) {
         if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', 'xargs feeds files the guard cannot enumerate to a command that changes them; agents change files with the Write/Edit tools only.');
         else push('ask', 'xargs feeds files the guard cannot enumerate to a command that changes or deletes them; confirm it.', 'bulk_delete');
+      }
+      // xargs reading its names from a file or redirected input (`xargs -a list cat`, `-alist`, `-0a list`, `--arg-file list`,
+      // `xargs cat < list`): the names are not enumerable, so a reader among them may open secret files.
+      const firstXargs = raw.search(/\bxargs\b/);
+      const namesFromFile = (firstXargs !== -1 && /(?:^|\s)(?:--arg-file(?:=|\s|$)|-[0-9A-Za-z]*a)/.test(raw.slice(firstXargs))) || seg.redirects.some((r) => READ_REDIRECT.test(r.op));
+      if (viaXargs && FILE_READERS.has(head) && namesFromFile) {
+        if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `xargs ${head} reads the names in a file the guard cannot enumerate, which may include secret files; name the files instead.`);
+        else push('ask', `xargs ${head} reads the names in a file the guard cannot enumerate, which may include secret files; confirm it.`, 'secrets');
       }
     }
     // eval of computed text, find that writes, awk programs that run commands.
@@ -1534,7 +1852,7 @@ export function evaluateCommand(command, ctx = {}) {
     }
 
     // A content reader fed a listing that no -name test narrows can print secret files it never names (see feedsFileReader).
-    if (feedsFileReader(seg, head, args, extraSecret)) {
+    if (feedsFileReader(seg, head, args, extraSecret, redirectOk)) {
       if (actor.kind === 'aieos-impl' || actor.kind === 'aieos-readonly') push('deny', `${head} reads every file a listing names, which may include secret files; name the files, or narrow the listing with -name so no secret file is listed.`);
       else push('ask', `${head} reads every file a listing names, which may include secret files; confirm it, or narrow the listing with -name.`, 'secrets');
     }
@@ -1545,7 +1863,7 @@ export function evaluateCommand(command, ctx = {}) {
     // Values of exclusion options (--exclude=.env*, -g '!.env', --ignore-file …) keep secrets OUT; they are not reads.
     const exclusionValues = new Set(args.filter((x, i) => /^(--exclude|--exclude-dir|--ignore|--ignore-file|-g|--glob|--iglob)$/.test(args[i - 1] || '') && /^!|exclude|ignore/.test(`${x} ${args[i - 1]}`)));
     // find's name/path predicates are secret reads only where the listing is acted on or fed to a reader (findExemptValues).
-    const predicateValues = head === 'find' ? findExemptValues(args, findMerelyLists(seg, args)) : new Set();
+    const predicateValues = head === 'find' ? findExemptValues(args, findMerelyLists(seg, args, redirectOk)) : new Set();
     // Names fed to a reader on stdin (`xargs cat <<< .env`) and the input of dd (`dd if=.env`) are file reads.
     const fedNames = seg.herestring && (seg.via || []).includes('xargs') && FILE_READERS.has(head) ? seg.herestring.trim().split(/\s+/) : [];
     const secretArgs = [
@@ -1555,10 +1873,12 @@ export function evaluateCommand(command, ctx = {}) {
       // Arguments with literal variables filled in (`A=.env; cat $A`), checked like the arguments as written.
       ...(seg.resolvedArgs || []).filter((x) => !isFlag(x) && !predicateValues.has(x) && !exclusionValues.has(x)),
       ...fedNames,
-      ...seg.redirects.filter((r) => /^\d*<$/.test(r.op)).map((r) => r.target),
+      ...seg.redirects.filter((r) => READ_REDIRECT.test(r.op)).map((r) => r.target),
+      // Input redirected from a literal variable (`A=.env; cat < $A`), with the variable filled in.
+      ...(seg.resolvedInputs || []),
     ].map((x) => x.replace(/^@/, '')).filter((x) => !envFileValues.has(x));
     // Case-insensitive: `cat .ENV` reads the secret file wherever the filesystem folds case.
-    const touchesSecret = secretArgs.find((x) => mayBeSecretName(x, extraSecret) || (/^[^:\s]+:[^/\\]/.test(x) && !/^[A-Za-z]:/.test(x) && mayBeSecretName(x.slice(x.indexOf(':') + 1), extraSecret)));
+    const touchesSecret = [...new Set(secretArgs)].find((x) => mayBeSecretName(x, extraSecret) || (/^[^:\s]+:[^/\\]/.test(x) && !/^[A-Za-z]:/.test(x) && mayBeSecretName(x.slice(x.indexOf(':') + 1), extraSecret)));
     if (touchesSecret && !SECRET_ARG_OK.has(head) && !['docker', 'podman', 'docker-compose', 'dotenv'].includes(head)) {
       push('deny', `${head} on ${touchesSecret} would expose secret file contents. Ask the developer for variable NAMES instead.`);
     }
@@ -1608,9 +1928,23 @@ export function evaluateCommand(command, ctx = {}) {
     if (head === 'sponge') writeWords.push(...positional(args));
     if (head === 'curl' && args.some((x) => /^-[a-zA-Z]*O/.test(x) || x === '--remote-name')) writeWords.push(...positional(args).filter((x) => /^https?:/.test(x)).map((x) => x.split('/').pop().split('?')[0]).filter(Boolean));
     for (const r of seg.redirects) {
-      if (/^\d*>{1,2}\|?$|^>\|$/.test(r.op)) writeWords.push(r.target);
+      if (WRITE_REDIRECT.test(r.op)) writeWords.push(r.target);
     }
+    // A target named again (`> a > a …`) repeats the concerns its first naming recorded, without judging it again.
+    const targetConcerns = new Map();
+    let judging = null;
+    const recordTarget = () => {
+      if (judging) targetConcerns.set(judging.w, sink.slice(judging.at));
+      judging = null;
+    };
     for (const w of writeWords.filter(Boolean)) {
+      recordTarget();
+      const seen = targetConcerns.get(w);
+      if (seen) {
+        sink.push(...seen.map((x) => ({ ...x })));
+        continue;
+      }
+      judging = { w, at: sink.length };
       const r = resolveTarget(w, cwd, ctx);
       if (r.devnull) continue;
       if (r.unknown) {
@@ -1672,6 +2006,7 @@ export function evaluateCommand(command, ctx = {}) {
         if (d?.decision === 'deny' || d?.decision === 'ask') push(d.decision, d.reason, d.category || d.tag || (d.decision === 'ask' ? 'off_plan' : null), { paths: [relPath], ...(d.plan_first ? { plan_first: true } : {}) });
       }
     }
+    recordTarget();
 
     // Read-only agents may not mutate the project through tools either.
     if (actor.kind === 'aieos-readonly') {
@@ -1775,6 +2110,25 @@ export function evaluateCommand(command, ctx = {}) {
     }
   }
 
+  settle();
+  sink = results;
+  const severityOf = (list) => list.reduce((acc, r) => (SEVERITY[r.decision] > SEVERITY[acc] ? r.decision : acc), null);
+  if (SEVERITY[severityOf(variantResults)] > SEVERITY[severityOf(results)]) results.push(...variantResults);
+
+  // What the guard could not understand counts unless another rule already denies, or already asks as unresolvable.
+  // (The worst decision so far is kept as it grows: one pass over the results, not one per unknown.)
+  let now = results.reduce((acc, r) => (SEVERITY[r.decision] > SEVERITY[acc] ? r.decision : acc), null);
+  let unresolvedAtNow = results.some((r) => r.decision === now && r.tag === 'unresolvable');
+  for (const u of unknowns) {
+    if (SEVERITY[now] > SEVERITY[u.decision]) continue;
+    if (now === u.decision && (now === 'deny' || unresolvedAtNow)) continue;
+    results.push(u);
+    if (SEVERITY[u.decision] > SEVERITY[now]) {
+      now = u.decision;
+      unresolvedAtNow = false;
+    }
+    if (u.tag === 'unresolvable') unresolvedAtNow = true;
+  }
   const worst = results.reduce((acc, r) => (SEVERITY[r.decision] > SEVERITY[acc] ? r.decision : acc), null);
   const atWorst = results.filter((r) => r.decision === worst);
   const reasons = [...new Set(atWorst.map((r) => r.reason))];

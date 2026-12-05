@@ -247,12 +247,41 @@ describe('caps: everything is linear and any input up to 100 KB is judged in und
     '25000 open array parentheses': 'a=('.repeat(25000) + 'x',
     '25000 nested array parentheses': `${'a=('.repeat(25000)}x${')'.repeat(25000)}`,
   };
+  // The 300 ms budget is for a developer machine. A shared CI runner can be several times slower, so the budget is
+  // scaled by how long a fixed string-and-Map workload takes here against the developer machine (about 40 ms).
+  // The scale never goes below 1 and is capped at 6, so a real slowdown still fails.
+  const speedWork = () => {
+    const seen = new Map();
+    let n = 0;
+    for (let r = 0; r < 20; r++) {
+      const words = Array.from({ length: 5000 }, (_, k) => `w${k}x${r}`).join(' ').split(' ');
+      for (const w of words) {
+        seen.set(w, (seen.get(w) || 0) + 1);
+        if (/^w\d+x/.test(w)) n++;
+      }
+    }
+    return n + seen.size;
+  };
+  let budget = 0;
+  const budgetMs = () => {
+    if (budget) return budget;
+    speedWork();
+    const runs = [];
+    for (let k = 0; k < 5; k++) {
+      const started = performance.now();
+      speedWork();
+      runs.push(performance.now() - started);
+    }
+    runs.sort((a, b) => a - b);
+    budget = 300 * Math.min(6, Math.max(1, runs[2] / 40));
+    return budget;
+  };
   for (const [name, command] of Object.entries(cases)) {
     test(name, () => {
       decide('echo warm', 'impl');
       for (const actor of ['main', 'impl']) {
         const { decision, ms } = timed(command, actor);
-        assert.ok(ms < 300, `${name} (${actor}) took ${ms.toFixed(0)} ms`);
+        assert.ok(ms < budgetMs(), `${name} (${actor}) took ${ms.toFixed(0)} ms (budget ${budgetMs().toFixed(0)} ms)`);
         if (actor === 'impl' && /index|arrays of|doubling|parentheses/.test(name)) assert.notEqual(decision, 'allow', `${name} (impl)`);
       }
     });

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
 import { readEvents } from '../../plugins/ai-eos/scripts/lib/events.mjs';
-import { aieos, cleanup, hook, readJson, tempProject, write } from '../helpers/env.mjs';
+import { aieos, cleanup, hook, hookSpawn, readJson, tempProject, write } from '../helpers/env.mjs';
 
 const dirs = [];
 after(() => dirs.forEach(cleanup));
@@ -24,7 +24,8 @@ const lock = (task_id, agent_id, acquiredMin) => ({
   task_id, agent: 'backend-engineer', agent_type: 'ai-eos:backend-engineer', files_owned: [`src/${task_id}/**`],
   acquired_at: ago(acquiredMin), agent_id, bound_at: ago(acquiredMin),
 });
-const sessionStart = (dir, sessionId, source = 'startup') => hook('session-start', { cwd: dir, hook_event_name: 'SessionStart', session_id: sessionId, source });
+// SessionStart records the pid of the hook's parent process, so here the hook is a real child process of this test.
+const sessionStart = (dir, sessionId, source = 'startup') => hookSpawn('session-start', { cwd: dir, hook_event_name: 'SessionStart', session_id: sessionId, source });
 const subagentStart = (dir, agentId, sessionId) => hook('subagent-start', { cwd: dir, hook_event_name: 'SubagentStart', session_id: sessionId, agent_id: agentId, agent_type: 'ai-eos:backend-engineer' });
 
 /** Session A drives BE-001 through a live agent; session B then starts in the same project. */

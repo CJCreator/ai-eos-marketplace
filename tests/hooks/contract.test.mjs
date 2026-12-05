@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { cleanup, decisionOf, FIXTURES, hook, HOOKS, PLUGIN, read, readJson, tempDir, tempProject, write } from '../helpers/env.mjs';
+// The contract is the one of a hook process (stdin, stdout, exit code), so every hook here is a real child process.
+import { cleanup, decisionOf, FIXTURES, hookSpawn as hook, HOOKS, PLUGIN, read, readJson, tempDir, tempProject, write } from '../helpers/env.mjs';
 
 const dirs = [];
 after(() => dirs.forEach(cleanup));

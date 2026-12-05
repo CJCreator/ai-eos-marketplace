@@ -30,8 +30,13 @@ export function tempProject(fixture = 'node-web', { git = true, init = true } = 
   if (fixture) fs.cpSync(path.join(FIXTURES, fixture), dir, { recursive: true });
   if (git) {
     spawnSync('git', ['init', '-q'], { cwd: dir });
-    spawnSync('git', ['config', 'user.name', 'AI-EOS Test'], { cwd: dir });
-    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    // The same as `git config user.name …` and `git config user.email …`, without two more processes per project.
+    try {
+      fs.appendFileSync(path.join(dir, '.git', 'config'), '[user]\n\tname = AI-EOS Test\n\temail = test@example.com\n');
+    } catch {
+      spawnSync('git', ['config', 'user.name', 'AI-EOS Test'], { cwd: dir });
+      spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    }
   }
   if (init) {
     const r = aieos(dir, ['init']);

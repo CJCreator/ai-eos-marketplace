@@ -58,10 +58,6 @@ export function loadRequirements(root) {
   return parseRequirements(text);
 }
 
-export function activeRequirements(root) {
-  return loadRequirements(root).requirements.filter((r) => !INACTIVE_STATUSES.has(r.status));
-}
-
 /**
  * Record an assumption made for a requirement: appends `- REQ-NNN: <text>` under an "## Assumptions" heading
  * in requirements.md, creating the heading at the end when it is missing. An identical line is not added twice.

@@ -365,12 +365,6 @@ export function useFeatureGrants(root, concerns, { command = null, workflowId = 
   return used.map((g) => g.id);
 }
 
-/** The feature grants of a workflow (all of them when workflowId is omitted). */
-export function featureGrants(root, workflowId = undefined) {
-  const { grants } = loadInbox(root);
-  return workflowId === undefined ? grants : grants.filter((g) => g.workflow_id === workflowId);
-}
-
 /** One line describing a descriptor's scope, for messages. */
 export function describeSimilar(similar) {
   const s = similar?.scope || {};

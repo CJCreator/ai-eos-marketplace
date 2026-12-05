@@ -23,7 +23,6 @@ import { validateWith } from './schema.mjs';
 import { redact } from './secrets.mjs';
 import { loadState, taskState } from './state.mjs';
 
-export const VERDICTS = ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED', 'NOT APPLICABLE'];
 export const RECORDABLE = ['BLOCKED', 'SKIPPED', 'NOT APPLICABLE'];
 const DEFAULT_TIMEOUT_S = 600;
 

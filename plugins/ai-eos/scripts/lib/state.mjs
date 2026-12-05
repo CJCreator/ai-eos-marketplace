@@ -189,15 +189,6 @@ export function taskState(state, taskId) {
   return state?.tasks?.[taskId]?.state || 'PENDING';
 }
 
-export function bumpCounter(root, name) {
-  return updateJson(workspace(root).state, null, (state) => {
-    if (!state) return 0;
-    state.counters = state.counters || {};
-    state.counters[name] = (state.counters[name] || 0) + 1;
-    return state.counters[name];
-  });
-}
-
 export const RELEASE_STATUSES = ['NOT_STARTED', 'PREPARED', 'AWAITING_APPROVAL', 'APPROVED', 'DEPLOYED', 'VALIDATED'];
 
 // NOT_STARTED -> AWAITING_APPROVAL (prepare) -> APPROVED (human approval) -> DEPLOYED -> VALIDATED.

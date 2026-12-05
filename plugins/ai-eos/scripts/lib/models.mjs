@@ -9,7 +9,6 @@ import { IMPLEMENTATION_AGENTS } from './agents.mjs';
 
 /** Aliases accepted by Claude Code's Agent tool / agent frontmatter, weakest to strongest where ordered. */
 export const LADDER = ['haiku', 'sonnet', 'opus'];
-export const MODEL_VALUES = ['haiku', 'sonnet', 'opus', 'fable', 'inherit'];
 
 export const AGENT_DEFAULT_MODELS = Object.freeze({
   // Structured extraction and evidence gathering over many files: fast and accurate enough.

@@ -192,9 +192,3 @@ export function bindReservation(root, id, agentId, agentType) {
   }
   return result;
 }
-
-/** The ID of a fan-out fragment path (analysis/<ID>.md, drafts/<ID>.json), or null. */
-export function fragmentId(rel) {
-  const m = /^engineering\/\.ai-eos\/(?:analysis|drafts)\/([A-Za-z]+-[0-9]{3,})\.(?:md|json)$/i.exec(String(rel || '').replace(/\\/g, '/'));
-  return m ? m[1] : null;
-}

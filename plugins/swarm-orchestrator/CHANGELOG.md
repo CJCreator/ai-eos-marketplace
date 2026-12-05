@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.2.1
+
+Safety and correctness fixes found by property tests and a model checker. See
+`docs/invariants.md` for every rule that was checked and its status.
+
+- **Commit consent is strict.** A message grants commit approval only when
+  every sentence in it is the grant itself or something harmless (a greeting,
+  thanks, the swarm command with a plan). Anything else means the swarm asks
+  again. Quoted text, code blocks and messages over 2000 characters never
+  grant. "Forget", "ignore" and "disregard" withdraw approval.
+- **The safety hook is harder to get around.** It sees through wrappers such
+  as `timeout`, `nice`, `doas`, `setsid`, `flock`, `chrt` and `taskset`, and
+  through globs, braces and `./` in the consent file's name. During a run it
+  blocks broad `rm` targets, `find -delete`, `find -exec rm`, and `xargs` or
+  `parallel` feeding `rm`. Brace expansion is capped and glob matching is
+  linear, so a hostile command cannot stall the hook.
+- **A worker can only claim its own item.** Its claim is bound to the first
+  item it took.
+- **The merge question is asked once.** It is refused after it has been
+  answered or after anything has been merged, and `reopen` is refused after a
+  decline, so a declined run can no longer get stuck.
+- **A rework item waits for what it needs.** It is not sent back before every
+  item it depends on is verified.
+- **Plans are checked more closely.** Paths are normalised (`./` and empty
+  segments), absolute paths, drive letters and `..` are refused in plans and
+  in `amend --files`, an unknown difficulty or model is refused, and `after`
+  or `wave` keys are refused with a hint to use `needs`.
+- **`SWARM_LOCK_WAIT_MS`** sets how long a command waits for the ledger lock
+  (default 8000 ms).
+- **New `docs/invariants.md`** lists 32 checked rules, each with its status
+  and the test that checks it.
+
 ## 2.2.0
 
 See the cost before a run and after it.

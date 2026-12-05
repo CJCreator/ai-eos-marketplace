@@ -67,16 +67,20 @@ describe('INV-70 every JSON record the engine wrote validates against its schema
 
 describe('INV-71 the schemas admit every field the code reads', () => {
   const entry = () => ({ ...planTask(T1, ['src/**']), review_required: true });
-  test('COUNTEREXAMPLE: lib/config.mjs reviewRequired() honours task.review_required, but neither schema lets it be stored', () => {
+  test('lib/config.mjs reviewRequired() honours task.review_required, and both schemas let it be stored', () => {
     assert.equal(reviewRequired(entry(), undefined, null), true, 'the code reads the flag from the plan task');
     assert.equal(reviewRequired(planTask(T1, ['src/**']), undefined, { review_required: true }), true, '... and from the state entry');
-    assert.deepEqual(validateWith('task', { schema_version: 1, plan_id: 'PLAN-001', tasks: [entry()] }), ['/tasks/0: unexpected property "review_required"']);
     const state = json(dot(project(), 'state.json'));
     state.tasks[T1] = { state: 'PENDING', updated_at: state.updated_at, history: [], review_required: true };
-    assert.deepEqual(validateWith('workflow-state', state), [`/tasks/${T1}: unexpected property "review_required"`]);
+    assert.deepEqual(validateWith('workflow-state', state), []);
+    // A boolean only.
+    state.tasks[T1].review_required = 'yes';
+    assert.notDeepEqual(validateWith('workflow-state', state), []);
   });
-  test('a plan task may carry review_required: true', { todo: 'INV-71: schemas/task.schema.json (and workflow-state.schema.json) reject review_required, so the flag described in lib/config.mjs and config.schema.json (review.required_for) can never reach reviewRequired(); only priority/permission level/complexity trigger a required review' }, () => {
+  test('a plan task may carry review_required: true', () => {
     assert.deepEqual(validateWith('task', { schema_version: 1, plan_id: 'PLAN-001', tasks: [entry()] }), []);
+    assert.deepEqual(validateWith('task', { schema_version: 1, plan_id: 'PLAN-001', tasks: [{ ...entry(), review_required: false }] }), []);
+    assert.notDeepEqual(validateWith('task', { schema_version: 1, plan_id: 'PLAN-001', tasks: [{ ...entry(), review_required: 'yes' }] }), []);
   });
 });
 

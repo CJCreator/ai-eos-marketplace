@@ -342,33 +342,53 @@ function unwrap(words) {
 }
 
 const ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
+const DECLARATIONS = new Set(['export', 'declare', 'typeset', 'local', 'readonly']);
+// `${X:-literal}` and `${X-literal}`: the guard judges the literal (the variable is set, or defaults to it).
+const DEFAULT_LITERAL = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([A-Za-z0-9_./+-]*)\}$/;
+const VAR_REF = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
+const literalDefault = (w) => { const m = String(w).match(DEFAULT_LITERAL); return m ? m[1] : w; };
+
 /**
- * `A="node /x/aieos.mjs"; $A check list`: a segment made only of literal assignments defines shell variables, and a
- * later segment whose command word is exactly `$A` / `${A}` runs that literal. Expand it so the guard judges the
- * real command instead of an unresolvable `$A`. Only literal values (no `$`, backticks or parentheses) are expanded;
- * anything else stays as written (and stays unresolvable to the policy).
+ * `A="node /x/aieos.mjs"; $A check list`: literal assignments (plain, or after export/declare/local) define shell
+ * variables, and a later `$A` / `${A}` in any word expands to its literal value. A command word that is exactly
+ * `$A` runs that literal, so the guard judges the real command. A non-literal value (`$`, backticks, parentheses)
+ * is recorded as null: a later `$A` command word is unresolvable (`unresolvedHead`), never expanded. Unset variables
+ * stay as written and are unresolvable too (see parseCommand).
  */
 function expandAssignments(segments, powershell) {
   if (powershell) return segments;
   const vars = new Map();
+  const expandArg = (w) => w.replace(VAR_REF, (m, a, b) => {
+    const v = vars.get(a || b);
+    return typeof v === 'string' ? v : m;
+  });
   return segments.map((seg) => {
     const words = seg.words || [];
-    if (words.length && words.every((w) => ASSIGN.test(w))) {
-      for (const w of words) {
-        const [, name, value] = w.match(ASSIGN);
+    const assigns = words.length && DECLARATIONS.has(words[0]) ? words.slice(1) : words;
+    if (assigns.length && assigns.every((w) => ASSIGN.test(w))) {
+      for (const w of assigns) {
+        const [, name, raw] = w.match(ASSIGN);
+        const value = literalDefault(raw);
         // A non-literal value is recorded as null: a later `$name` command word is unresolvable, never expanded.
         if (/[$`()]/.test(value)) vars.set(name, null);
         else vars.set(name, value);
       }
       return seg;
     }
-    const m = words.length ? words[0].match(/^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/) : null;
+    const head = literalDefault(words[0] ?? '');
+    const m = words.length ? head.match(/^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/) : null;
     const name = m && (m[1] || m[2]);
-    if (!name || !vars.has(name)) return seg;
-    if (vars.get(name) === null) return { ...seg, unresolvedHead: true };
-    const value = vars.get(name).trim();
-    if (!value) return seg;
-    return { ...seg, words: [...value.split(/\s+/), ...words.slice(1)], expanded: name };
+    // `words` keep the arguments as written; `resolvedArgs` holds them with literal variables filled in, for the secret checks.
+    const original = words.slice(1);
+    const resolved = original.map(expandArg);
+    const resolvedArgs = resolved.some((w, i) => w !== original[i]) ? resolved : null;
+    if (name && vars.has(name)) {
+      if (vars.get(name) === null) return { ...seg, unresolvedHead: true };
+      const value = vars.get(name).trim();
+      if (value) return { ...seg, words: [...value.split(/\s+/), ...original], expanded: name, resolvedArgs };
+    }
+    if (!words.length) return seg;
+    return { ...seg, words: [head, ...original], resolvedArgs };
   });
 }
 
@@ -377,21 +397,27 @@ function expandAssignments(segments, powershell) {
  * su -c, cmd /c, powershell -Command, find -exec. Segments nested deeper than the limit
  * are reported with depthExceeded so the policy can refuse to guess.
  */
-export function parseCommand(command, depth = 0, { powershell = false, nested: inSubst = false } = {}) {
-  if (depth > MAX_DEPTH) return [{ words: [], redirects: [], raw: String(command), heredocs: [], herestring: null, piped: false, wrapped: false, via: [], depthExceeded: true, nested: inSubst }];
+export function parseCommand(command, depth = 0, { powershell = false, nested: inSubst = false, fromWrapper = false, loneSubst = false } = {}) {
+  if (depth > MAX_DEPTH) return [{ words: [], redirects: [], raw: String(command), heredocs: [], herestring: null, piped: false, wrapped: false, via: [], depthExceeded: true, nested: inSubst, pipeline: [] }];
   const subst = [];
   const segments = expandAssignments(tokenize(String(command ?? ''), subst, powershell), powershell);
   const out = [];
   segments.forEach((seg, i) => {
     const { words, wrapped, via } = unwrap(seg.words);
-    // `pipedTo`: the command this segment's output is piped into (`find … | xargs cat` gives xargs/cat), or null.
-    const next = segments[i + 1];
-    const pipedWords = next && next.piped ? unwrap(next.words) : null;
-    const pipedTo = pipedWords && pipedWords.words.length ? { head: baseName(pipedWords.words[0]), via: pipedWords.via } : null;
-    // `nested`: the segment runs inside $(…), backquotes or <( ), so its output is spliced into another command.
-    out.push({ ...seg, words, wrapped, via, pipedTo, nested: inSubst });
+    // `pipeline`: the stages this segment's output runs through, in order (`find … | sort | xargs cat` gives sort, then xargs cat).
+    const pipeline = [];
+    for (let j = i + 1; j < segments.length && segments[j].piped; j++) {
+      const stage = unwrap(segments[j].words);
+      pipeline.push({ head: stage.words.length ? baseName(stage.words[0]) : '', via: stage.via });
+    }
+    // A command word with a variable, substitution or backquote names no command until it runs. The text of a whole
+    // wrapper body that is one substitution (`eval "$(cat x)"`) is judged by the wrapper's own rule instead.
+    const unresolvedHead = Boolean(seg.unresolvedHead) || (!powershell && /[$`]/.test(words[0] ?? '') && !/^\$env:/i.test(words[0]) && !(fromWrapper && loneSubst));
+    out.push({ ...seg, words, wrapped, via, pipeline, nested: inSubst, unresolvedHead });
     const head = words.length ? baseName(words[0]) : '';
-    const inner = (text, ps = false) => out.push(...parseCommand(text, depth + 1, { powershell: ps, nested: inSubst }));
+    const inner = (text, ps = false) => out.push(...parseCommand(text, depth + 1, {
+      powershell: ps, nested: inSubst, fromWrapper: true, loneSubst: /^\s*(\$\([^]*\)|`[^`]*`)\s*$/.test(text),
+    }));
     if (SHELLS.has(head) || head === 'su' || head === 'script') {
       const idx = words.findIndex((w, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(w));
       if (idx !== -1 && words[idx + 1]) inner(words[idx + 1]);

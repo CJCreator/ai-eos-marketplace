@@ -101,7 +101,7 @@ const WRITERS = [
 const form = pick(WRITERS);
 
 describe('P14a an unresolvable write target is never allowed', () => {
-  // Backquoted substitutions are left out here: the guard reads them as a literal name (todo test below).
+  // Backquoted substitutions are judged like $(...) too; the backquote tests below cover them.
   const target = pick(['$V', '$V/f', '"$V"/f', '${V}/f', '"$(pwd)/f"', '$(mktemp)', '$(echo /etc)/f', '~$U/f']);
   const shape = oneOf(
     map(tuple(form, target), ([f, t]) => f.replaceAll('T', t)),

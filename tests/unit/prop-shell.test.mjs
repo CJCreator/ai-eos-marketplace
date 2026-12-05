@@ -1,8 +1,8 @@
 // P12 (195d38f): a literal `NAME="value"` assignment is expanded for a later `$NAME` / `${NAME}` command word, so the
 // guard judges the real command; a non-literal value ($, backticks, parentheses) never is (lib/shell.mjs parseCommand).
 // The latest assignment of a name wins, and a value that is blank after trimming is not expanded.
-// A backtick substitution after other text in the value (`A="a`y`"`) is the one non-literal form left out of the
-// main property: today it IS expanded (see the todo test at the end).
+// A backtick substitution after other text in the value (`A="a`y`"`) is non-literal like $(...): it is never expanded
+// (the last test in this file).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseCommand } from '../../plugins/ai-eos/scripts/lib/shell.mjs';

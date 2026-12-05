@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  runCli, planFromInput, normFile, badFilePath, filesOverlap, owns, load, save, MERGE_TURN_MARK,
+  runCli, planFromInput, normFile, badFilePath, filesOverlap, owns, load, save, nextActions, MERGE_TURN_MARK,
 } from '../../plugins/swarm-orchestrator/scripts/ledger.mjs';
 
 delete process.env.SWARM_ROOT;
@@ -200,6 +200,32 @@ test('planFromInput refuses a leading "/", a drive letter and "src/ ../x" with a
 test('"src/ ./email" is the same folder as "src/email" (segments are trimmed before comparing)', () => {
   assert.equal(normFile('src/ ./email'), 'src/email');
   assert.equal(filesOverlap('src/ ./email', 'src/email/x.js'), true);
+});
+
+test('a rework item waiting on its needs is not sent back (beta after alpha, alpha reopened and awaiting the user)', (t) => {
+  const dir = tmpDir(t);
+  const planFile = path.join(dir, 'plan.json');
+  fs.writeFileSync(planFile, JSON.stringify(plan([
+    item({ id: 'alpha', files: ['src/alpha/'] }),
+    item({ id: 'beta', files: ['src/beta/'], needs: ['alpha'] }),
+  ])));
+  const steps = [
+    ['init', '--plan', planFile],
+    ['start', 'alpha', '--agent', 'w1'],
+    ['built', 'alpha', '--report', 'r', '--branch', 'swarm/alpha'],
+    ['review', 'alpha', '--agent', 'v1'],
+    ['verdict', 'alpha', '--pass', '--command', 'npm test', '--output', 'ok'],
+    ['start', 'beta', '--agent', 'w2'],
+    ['reopen', 'alpha', '--why', 'wrong after all'],
+    ['wait', 'alpha', '--question', 'which way for alpha?'],
+    ['wait', 'beta', '--question', 'which way?'],
+    ['answer', 'beta', '--note', 'go on'],
+  ];
+  for (const argv of steps) must(sh(dir, ...argv));
+  const L = load(dir);
+  assert.equal(L.items.find((i) => i.id === 'beta').state, 'rework');
+  const sendBacks = nextActions(L).filter((a) => a.do === 'send-back' && a.id === 'beta');
+  assert.equal(sendBacks.length, 0, `beta is told to go back while alpha is ${L.items[0].state}`);
 });
 
 test('amend --files applies the same path rules: "..", a leading "/" and a drive letter are refused', (t) => {

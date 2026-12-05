@@ -280,8 +280,11 @@ export function nextActions(L) {
   const verify = (list) => ({ do: 'launch-verifier', ids: list.map((i) => i.id),
     text: `Send ${list.map((i) => `"${i.id}" (verifier model ${i.verifier_model ?? L.run.verifier_model})`).join(', ')} to a verifier. One verifier takes 2 to 4 items.` });
 
-  const rework = L.items.filter((i) => i.state === 'rework');
-  const ready = L.items.filter((i) => i.state === 'queued' && i.after.every((d) => state[d] === 'verified'));
+  // An item may only be started or sent back once every item it waits for is verified. A rework item that is still
+  // blocked by its needs is left out, so the coordinator is never told to send it back too early.
+  const depsVerified = (i) => i.after.every((d) => state[d] === 'verified');
+  const rework = L.items.filter((i) => i.state === 'rework' && depsVerified(i));
+  const ready = L.items.filter((i) => i.state === 'queued' && depsVerified(i));
   const built = L.items.filter((i) => i.state === 'built');
 
   if (shared) {

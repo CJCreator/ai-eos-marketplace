@@ -212,15 +212,8 @@ const cases = [
   ['two independent items, git mode (merge path)', PLANS.twoIndependent, { git: true }],
 ];
 
-// The known counterexample (same cause in both plans): see the regression test below. Each stays a todo until the plugin is fixed.
-const SEND_BACK_BUG = 'SWARM-INV: nextActions sends back "beta" while its after item "alpha" is not verified';
-const KNOWN = {
-  'two items, beta after alpha, shared folder': SEND_BACK_BUG,
-  'three items (beta after alpha), shared folder': SEND_BACK_BUG,
-};
-
 for (const [name, plan, opts] of cases) {
-  test(`model check: ${name}`, { timeout: 120000, todo: KNOWN[name] ?? false }, () => {
+  test(`model check: ${name}`, { timeout: 120000 }, () => {
     const run = modelCheck(plan, opts);
     const text = report(name, run);
     console.log(text);
@@ -234,7 +227,7 @@ for (const [name, plan, opts] of cases) {
 // SWARM-INV counterexample, minimal, on the real CLI. beta needs alpha. alpha is verified, beta is started, alpha is
 // reopened and the user is asked about alpha, then beta is asked and answered. nextActions then tells the coordinator
 // to send beta back, but start beta is refused: "must wait for alpha to be verified first".
-test('SWARM-INV: send-back of a rework item waits for its after items (invariant 3)', { todo: KNOWN['two items, beta after alpha, shared folder'] }, (t) => {
+test('SWARM-INV: send-back of a rework item waits for its after items (invariant 3)', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-inv3-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify({ goal: { title: 'Dependency check' }, ...PLANS.twoAfter }));

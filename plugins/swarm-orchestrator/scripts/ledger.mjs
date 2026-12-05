@@ -1163,13 +1163,19 @@ export function parseArgs(argv) {
   return { pos, opt };
 }
 
+// How long a changing command waits for a held lock: SWARM_LOCK_WAIT_MS (positive integer, ms), default 8000.
+export function lockWaitMs(env = process.env) {
+  const raw = env.SWARM_LOCK_WAIT_MS;
+  return typeof raw === 'string' && /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : 8000;
+}
+
 // Every command reads the ledger, changes it and writes it back. Two at once would lose one change,
 // so each takes a lock file first. A lock older than 30 seconds is treated as left over from a crash.
 function withLock(root, fn) {
   const dir = path.join(root, '.swarm');
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, '.lock');
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + lockWaitMs(); // SWARM_LOCK_WAIT_MS, default 8000 ms
   for (;;) {
     try { fs.closeSync(fs.openSync(lock, 'wx')); break; } catch (e) {
       if (e.code !== 'EEXIST') throw e;

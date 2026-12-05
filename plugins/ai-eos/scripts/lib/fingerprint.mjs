@@ -19,13 +19,22 @@ const TOP_LEVEL_EXCLUDE = new Set([
 const ANY_DEPTH_EXCLUDE = new Set(['node_modules', '.git', '__pycache__']);
 const ARTIFACT_EXT = /\.(pyc|pyo|class|o|obj|tsbuildinfo|log)$/i;
 
+// Each entry is framed with byte lengths (name, then content, or "-" for a file that vanished), so no file name or
+// content can imitate the boundary to the next entry: two different trees never feed the hash the same bytes
+// (docs/invariants.md INV-42).
 function hashFiles(root, files, hash) {
   for (const rel of files.sort()) {
-    hash.update(`\0${rel}\0`);
+    hash.update(`${Buffer.byteLength(rel)}:${rel}`);
+    let content = null;
     try {
-      hash.update(fs.readFileSync(path.join(root, rel)));
-    } catch {
-      hash.update('<missing>');
+      content = fs.readFileSync(path.join(root, rel));
+    } catch { /* missing: framed below */ }
+    if (content === null) {
+      hash.update('-;');
+    } else {
+      hash.update(`${content.length}:`);
+      hash.update(content);
+      hash.update(';');
     }
   }
 }

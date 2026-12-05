@@ -16,6 +16,8 @@ import { cleanup, tempDir } from '../helpers/env.mjs';
 import { mulberry32 } from '../helpers/explore.mjs';
 
 const dirs = [];
+// treeFingerprint of the tree in 'the git fingerprint is unchanged by the framing fix', computed before that fix.
+const GIT_PIN = 'git2:ace77a3b9389dd9fbe193931eb39b12bea642d58cd19f35682be6bda89e49ce1';
 after(() => dirs.forEach(cleanup));
 
 function tree(files, { git = false } = {}) {
@@ -126,13 +128,41 @@ describe('INV-42 random (seed 20261205), no git: 40 pairs of trees without NUL b
 describe('INV-42 counterexamples', () => {
   const A = { a: 'x\0b\0y' };
   const B = { a: 'x', b: 'y' };
-  test('no git: {a: "x\\0b\\0y"} and {a: "x", b: "y"} have the same fingerprint (hashFiles writes \\0name\\0content with no length)', () => {
-    assert.equal(treeFingerprint(tree(A)), treeFingerprint(tree(B)));
-    assert.equal(treeFingerprint(tree(A), { include: ['**'] }), treeFingerprint(tree(B), { include: ['**'] }), 'the path-scoped fingerprint collides the same way');
-    assert.notEqual(treeFingerprint(tree(A, { git: true })), treeFingerprint(tree(B, { git: true })), 'the git fingerprint tells them apart');
-  });
-  test('two different trees have different fingerprints (walk fallback)', { todo: 'INV-42: without git, a file whose content contains "\\0<next name>\\0" collides with the tree that has that next file (lib/fingerprint.mjs hashFiles frames entries with NUL and no length)' }, () => {
+  test('two different trees have different fingerprints (walk fallback): {a: "x\\0b\\0y"} vs {a: "x", b: "y"}, full and path-scoped', () => {
+    // The original counterexample: hashFiles framed each entry as \0name\0content with no length, so these collided.
     assert.notEqual(treeFingerprint(tree(A)), treeFingerprint(tree(B)));
+    assert.notEqual(treeFingerprint(tree(A), { include: ['**'] }), treeFingerprint(tree(B), { include: ['**'] }), 'the path-scoped fingerprint as well');
+    assert.notEqual(treeFingerprint(tree(A, { git: true })), treeFingerprint(tree(B, { git: true })), 'the git fingerprint tells them apart');
+    // Content that imitates the new framing (lengths, ":" and ";") does not collide either.
+    assert.notEqual(treeFingerprint(tree({ a: 'x;1:b1:y' })), treeFingerprint(tree({ a: 'x', b: 'y' })));
+    assert.notEqual(treeFingerprint(tree({ a: '' })), treeFingerprint(tree({ a: '-' })));
+  });
+  test('no git, random trees with NUL bytes and framing characters in names and contents: equal fingerprint <=> equal tree', () => {
+    const rnd = mulberry32(20261205);
+    const names = ['a', 'b', 'a;1', 'b:2', 'c'];
+    const pieces = ['\0', '\0b\0', 'x', 'y', ';', ':', '1:', '-;', '1:b', '\n'];
+    const randomTree = () => {
+      const t = {};
+      for (const n of names) {
+        if (rnd() < 0.4) continue;
+        let c = '';
+        for (let i = Math.floor(rnd() * 4); i > 0; i -= 1) c += pieces[Math.floor(rnd() * pieces.length)];
+        t[n] = c;
+      }
+      return t;
+    };
+    const pairs = process.env.AIEOS_DEEP === '1' ? 1000 : 40;
+    for (let i = 0; i < pairs; i += 1) {
+      const [x, y] = [randomTree(), rnd() < 0.2 ? null : randomTree()];
+      const a = tree(x);
+      const b = tree(y ?? x);
+      assert.equal(treeFingerprint(a) === treeFingerprint(b), sameTree(x, y ?? x), `${JSON.stringify(x)} vs ${JSON.stringify(y ?? x)}`);
+      cleanup(a); cleanup(b);
+    }
+  });
+  test('the git fingerprint is unchanged by the framing fix (a pinned value)', () => {
+    const dir = tree({ 'a.js': 'export const a = 1;\n', 'lib/b.txt': 'x\0b\0y' }, { git: true });
+    assert.equal(treeFingerprint(dir), GIT_PIN);
   });
   test('git with `* text=auto`: LF and CRLF versions of a file have the same fingerprint (git hashes the normalised blob)', () => {
     const lf = tree({ '.gitattributes': '* text=auto\n', 'a.txt': 'line\n' }, { git: true });

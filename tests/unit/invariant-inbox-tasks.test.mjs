@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { run as lockCmd } from '../../plugins/ai-eos/scripts/cmd/lock.mjs';
-import { RUNNABLE_STATES, answerItem, consumeGrant, loadInbox, openItem } from '../../plugins/ai-eos/scripts/lib/inbox.mjs';
+import { REFUSALS, RUNNABLE_STATES, answerItem, consumeGrant, loadInbox, openItem } from '../../plugins/ai-eos/scripts/lib/inbox.mjs';
 import { validateWith } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
 import { loadState, setTaskState, setWorkflowState } from '../../plugins/ai-eos/scripts/lib/state.mjs';
 import { cleanup } from '../helpers/env.mjs';
@@ -19,6 +19,7 @@ import { explore } from '../helpers/explore.mjs';
 let m;
 let r;
 
+const REFUSED = (i) => REFUSALS.has(String(i.answer?.option || '').toLowerCase());
 const openBlocking = (v, id) => v.items.some((i) => i.status === 'open' && i.blocks.includes(id));
 const blocked = (v) => m.taskIds.filter((id) => v.tasks[id].state === 'BLOCKED');
 const invariants = () => [
@@ -111,15 +112,38 @@ describe('inbox x tasks: counterexamples', () => {
   test('INV-20 strict fails in one step: a manual block needs no inbox item', () => {
     assert.deepEqual(violation('INV-20 strict')?.trace, [`task set ${T1} BLOCKED`]);
   });
-  test('INV-20: an item answered "ok" while the workflow is not runnable leaves its task BLOCKED with nothing open', () => {
+  test('INV-20: an item answered "ok" while the workflow is not runnable leaves its task BLOCKED only until the workflow is runnable again', () => {
     // Shortest such trace in the model: a BLOCKED task, no open item, at least one answered non-refusing item that names it.
     const hit = r.graph.find((s) => { const v = m.view(s); return blocked(v).some((id) => !openBlocking(v, id) && v.items.some((i) => i.status === 'answered' && !i.refused && i.blocks.includes(id))); });
     assert.ok(hit, 'expected the state to be reachable');
     const trace = r.graph.traceTo(hit.key);
     assert.ok(trace.length <= 4, trace.join(' ; '));
     console.log(`# INV-20 trace: ${trace.join(' ; ')}`);
+    // In every state where an answer waits for a runnable workflow (the item's deferred mark), the transition back to a
+    // runnable state frees the task: no further command is needed.
+    let checked = 0;
+    for (const [k, n] of r.graph.nodes) {
+      const v = m.view(n.state);
+      if (RUNNABLE_STATES.includes(v.workflow)) continue;
+      for (const id of blocked(v)) {
+        // A mark counts only while the task has not moved since the answer (same history length, as the engine checks):
+        // a task freed or re-blocked by hand in between keeps its new state.
+        const disk = { state: JSON.parse(n.state.files['state.json']), inbox: JSON.parse(n.state.files['inbox.json'] || '{"items":[]}') };
+        const length = disk.state.tasks?.[id]?.history?.length ?? 0;
+        const live = disk.inbox.items.some((i) => i.status === 'answered' && !REFUSED(i) && (i.deferred || []).some((d) => d.task_id === id && d.history === length));
+        if (openBlocking(v, id) || !live) continue;
+        if (v.items.some((i) => i.status === 'answered' && i.refused && i.blocks.includes(id))) continue;
+        for (const e of n.out) {
+          const b = m.view(r.graph.nodes.get(e.to).state);
+          if (!RUNNABLE_STATES.includes(b.workflow)) continue;
+          checked += 1;
+          assert.equal(b.tasks[id].state, 'READY', `${e.label} after ${r.graph.traceTo(k).join(' ; ')}`);
+        }
+      }
+    }
+    assert.ok(checked > 0, 'the model never answered an item while the workflow was not runnable');
   });
-  test('an answered, non-refusing item frees its BLOCKED task without a further command', { todo: 'INV-20: answering while the workflow is outside RUNNABLE_STATES frees nothing (lib/inbox.mjs freeBlockedTasks), and neither the approval nor `tasks dispatch` re-applies the answer; `aieos lock release <T>` (or `task set <T> READY`) is needed' }, async () => {
+  test('an answered, non-refusing item frees its BLOCKED task without a further command', async () => {
     const dir = modelProject();
     try {
       const item = openItem(dir, { kind: 'other', summary: 'Decide about the server', blocks: [T1], options: ['ok', 'deny'] });
@@ -128,7 +152,62 @@ describe('inbox x tasks: counterexamples', () => {
       assert.deepEqual(answerItem(dir, item.id, 'ok', { by: 'dev' }).freed_tasks, []);
       setWorkflowState(dir, 'READY', { actor: 'human', reason: 'trace' });
       assert.equal(loadState(dir).tasks[T1].state, 'READY', `${T1} is still BLOCKED and no item is open`);
+      assert.equal(loadInbox(dir).items[0].deferred, undefined, 'the deferred mark is cleared once applied');
     } finally { cleanup(dir); }
+  });
+  test('INV-20: a deferred answer never frees a task that was refused, re-blocked by hand, or is held by another open item', () => {
+    const scenario = (fn) => {
+      const dir = modelProject();
+      try { return fn(dir); } finally { cleanup(dir); }
+    };
+    const blockAndPause = (dir, n = 1) => {
+      const items = Array.from({ length: n }, (_, i) => openItem(dir, { kind: 'other', summary: `Decide ${i}`, blocks: [T1], options: ['ok', 'deny'] }));
+      setTaskState(dir, T1, 'BLOCKED', { actor: 'orchestrator', reason: 'held' });
+      setWorkflowState(dir, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'trace' });
+      return items;
+    };
+    // deny: stays BLOCKED (1.11 behaviour).
+    scenario((dir) => {
+      const [item] = blockAndPause(dir);
+      answerItem(dir, item.id, 'deny', { by: 'dev' });
+      setWorkflowState(dir, 'READY', { actor: 'human', reason: 'trace' });
+      assert.equal(loadState(dir).tasks[T1].state, 'BLOCKED');
+    });
+    // One of two items answered ok, the other still open: stays BLOCKED until that one is answered too.
+    scenario((dir) => {
+      const [a, b] = blockAndPause(dir, 2);
+      answerItem(dir, a.id, 'ok', { by: 'dev' });
+      setWorkflowState(dir, 'READY', { actor: 'human', reason: 'trace' });
+      assert.equal(loadState(dir).tasks[T1].state, 'BLOCKED');
+      answerItem(dir, b.id, 'ok', { by: 'dev' });
+      assert.equal(loadState(dir).tasks[T1].state, 'READY');
+    });
+    // One ok, one deny: the refusal wins.
+    scenario((dir) => {
+      const [a, b] = blockAndPause(dir, 2);
+      answerItem(dir, a.id, 'ok', { by: 'dev' });
+      answerItem(dir, b.id, 'deny', { by: 'dev' });
+      setWorkflowState(dir, 'READY', { actor: 'human', reason: 'trace' });
+      assert.equal(loadState(dir).tasks[T1].state, 'BLOCKED');
+    });
+    // The task moved after the answer (freed by hand, then blocked by hand again): the old answer is not re-applied.
+    scenario((dir) => {
+      const [item] = blockAndPause(dir);
+      answerItem(dir, item.id, 'ok', { by: 'dev' });
+      setTaskState(dir, T1, 'READY', { actor: 'orchestrator', reason: 'by hand' });
+      setTaskState(dir, T1, 'BLOCKED', { actor: 'orchestrator', reason: 'by hand, another reason' });
+      setWorkflowState(dir, 'READY', { actor: 'human', reason: 'trace' });
+      assert.equal(loadState(dir).tasks[T1].state, 'BLOCKED');
+    });
+    // Answered while runnable, then blocked by hand (INV-20's second trace), then a pause and an approval: stays BLOCKED.
+    scenario((dir) => {
+      const item = openItem(dir, { kind: 'other', summary: 'Decide', blocks: [T1], options: ['ok', 'deny'] });
+      answerItem(dir, item.id, 'ok', { by: 'dev' });
+      setTaskState(dir, T1, 'BLOCKED', { actor: 'orchestrator', reason: 'by hand' });
+      setWorkflowState(dir, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'trace' });
+      setWorkflowState(dir, 'READY', { actor: 'human', reason: 'trace' });
+      assert.equal(loadState(dir).tasks[T1].state, 'BLOCKED');
+    });
   });
   test('INV-20 (corrected): in that state `aieos lock release <T>` re-applies the answer and the task is READY', async () => {
     const dir = modelProject();

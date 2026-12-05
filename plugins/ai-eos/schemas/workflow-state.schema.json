@@ -37,6 +37,7 @@
           "updated_at": { "type": "string", "format": "date-time" },
           "report_captured_at": { "type": ["string", "null"] },
           "report_invalid": { "type": "boolean" },
+          "review_required": { "description": "true: this task needs a code-review record before the completion gate passes (as review_required on the plan task).", "type": "boolean" },
           "previous_report": {
             "type": "object", "required": ["status", "covered"], "additionalProperties": false,
             "properties": { "status": { "enum": ["partial"] }, "covered": { "type": "string" } }

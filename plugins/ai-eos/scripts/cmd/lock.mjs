@@ -296,18 +296,15 @@ export function acquireLock(root, task, { config = loadConfig(root).config, mode
   const state = loadState(root);
   const taskId = task.task_id;
   // Re-entrant (a crash between the lock and the state change leaves a lock with the task still READY): a second call
-  // finds the lock the first one wrote, finishes what it did not, and returns it. (A task already IN_PROGRESS with its lock
-  // is a plain "already locked": `tasks dispatch` offers it for relaunch.) A lock of a task that is REPORTED,
-  // VERIFIED, FAILED or BLOCKED is a zombie and is dropped first, so the acquisition below proceeds.
+  // finds the lock the first one wrote, checks the preconditions again, finishes what it did not, and returns it. (A
+  // task already IN_PROGRESS with its lock is a plain "already locked": `tasks dispatch` offers it for relaunch.) A lock
+  // of a task that is REPORTED, VERIFIED, FAILED or BLOCKED is a zombie and is dropped first, so the acquisition below
+  // proceeds.
   const held = loadLocks(root).locks.find((l) => l.task_id === taskId);
   if (held && ZOMBIE_STATES.includes(taskState(state, taskId))) removeLock(root, taskId, { action: 'zombie' });
-  else if (held && !held.agent_id && ['PENDING', 'READY'].includes(taskState(state, taskId))) {
-    if (!latestSnapshot(root, taskId, ['running'])) recordTaskSnapshot(root, task, { kind: held.speculative ? 'speculative' : 'task' });
-    try { recordIntegrationBase?.(root, { taskId }); } catch { /* the integration base is best effort */ }
-    setTaskState(root, taskId, 'IN_PROGRESS', { actor: 'orchestrator', reason: 'lock acquisition completed (re-run after an interruption)' });
-    if (state.state === 'READY') setWorkflowState(root, 'IN_PROGRESS', { actor: 'orchestrator', reason: `${taskId} dispatched` });
-    return { ...held, resumed: true };
-  }
+  const resuming = Boolean(held && !held.agent_id && ['PENDING', 'READY'].includes(taskState(state, taskId)));
+  // The same preconditions for a fresh and a re-entrant acquisition: re-entrance only skips writing a second lock
+  // (docs/invariants.md INV-15').
   const unmet = [];
   if (!RUNNABLE_WORKFLOW.includes(state.state)) unmet.push(`Workflow is ${state.state}; tasks run only in ${RUNNABLE_WORKFLOW.join(', ')}`);
   if (config.require_plan_approval) {
@@ -326,6 +323,13 @@ export function acquireLock(root, task, { config = loadConfig(root).config, mode
     for (const dep of unverified) unmet.push(`Dependency ${dep} is ${taskState(state, dep)}, not VERIFIED`);
   }
   if (unmet.length) throw new RuleError(`Cannot start ${taskId}`, unmet);
+  if (resuming) {
+    if (!latestSnapshot(root, taskId, ['running'])) recordTaskSnapshot(root, task, { kind: held.speculative ? 'speculative' : 'task' });
+    try { recordIntegrationBase?.(root, { taskId }); } catch { /* the integration base is best effort */ }
+    setTaskState(root, taskId, 'IN_PROGRESS', { actor: 'orchestrator', reason: 'lock acquisition completed (re-run after an interruption)' });
+    if (state.state === 'READY') setWorkflowState(root, 'IN_PROGRESS', { actor: 'orchestrator', reason: `${taskId} dispatched` });
+    return { ...held, resumed: true };
+  }
   if (speculative && loadLocks(root).locks.some((l) => l.task_id === taskId)) throw new RuleError(`${taskId} is already locked`);
   // Record before the lock exists, so the agent cannot write anything the record does not cover: the task snapshot
   // (every start, lib/snapshot.mjs) and, for a speculative start, its record.

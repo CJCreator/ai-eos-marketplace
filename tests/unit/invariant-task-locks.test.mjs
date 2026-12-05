@@ -10,14 +10,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { after, before, describe, test } from 'node:test';
 import { ZOMBIE_STATES } from '../../plugins/ai-eos/scripts/cmd/lock.mjs';
-import { run as lockCmd } from '../../plugins/ai-eos/scripts/cmd/lock.mjs';
+import { acquireLock, run as lockCmd } from '../../plugins/ai-eos/scripts/cmd/lock.mjs';
 import { run as taskCmd } from '../../plugins/ai-eos/scripts/cmd/task.mjs';
 import { anyOverlap } from '../../plugins/ai-eos/scripts/lib/glob.mjs';
 import { RUNNABLE_STATES } from '../../plugins/ai-eos/scripts/lib/inbox.mjs';
 import { addLock, loadLocks } from '../../plugins/ai-eos/scripts/lib/locks.mjs';
-import { loadState, setWorkflowState } from '../../plugins/ai-eos/scripts/lib/state.mjs';
+import { loadPlan, taskById } from '../../plugins/ai-eos/scripts/lib/plan.mjs';
+import { storeReport } from '../../plugins/ai-eos/scripts/lib/reports.mjs';
+import { loadState, setTaskState, setWorkflowState } from '../../plugins/ai-eos/scripts/lib/state.mjs';
 import { cleanup } from '../helpers/env.mjs';
-import { AGENTS, DEEP, FAST, T1, T2, engineModel, modelProject, planTask } from '../helpers/engine-model.mjs';
+import { AGENT_TYPE, AGENTS, DEEP, FAST, T1, T2, engineModel, modelProject, planTask, reportOf } from '../helpers/engine-model.mjs';
 import { explore } from '../helpers/explore.mjs';
 
 const ANCHORED = { anchored: true };
@@ -64,7 +66,7 @@ const holds = (name) => assert.deepEqual(violation(name)?.trace ?? null, null);
 describe('tasks x locks: invariants that hold in every reachable state', () => {
   test('the exploration is complete (every reachable state expanded)', { skip: !(FAST || DEEP) && 'no memory-backed temp dir: the default run is capped at 60 states' }, () => {
     assert.equal(r.complete, true);
-    if (!DEEP) assert.deepEqual([r.states, r.edges], [189, 1996]);
+    if (!DEEP) assert.deepEqual([r.states, r.edges], [105, 892]);
   });
   test('INV-10 at most one lock per task', () => holds('INV-10'));
   test('INV-11 an IN_PROGRESS task holds a lock (no command leaves IN_PROGRESS without one)', () => holds('INV-11'));
@@ -133,14 +135,26 @@ describe('tasks x locks: invariants that hold in every reachable state', () => {
 });
 
 describe('tasks x locks: counterexamples (shortest traces from the exploration)', () => {
-  test('INV-12 strict fails: `task set <T> READY` leaves the lock of a running task in place', () => {
-    const v = violation('INV-12 strict');
-    assert.ok(v, 'expected a counterexample');
-    assert.deepEqual(v.trace, [`lock acquire ${T1}`, `task set ${T1} READY`]);
-    assert.deepEqual([...lockedStates].sort(), ['BLOCKED', 'IN_PROGRESS', 'PENDING', 'READY']);
-  });
-  test('a lock is released whenever its task leaves IN_PROGRESS by a manual `task set`', { todo: 'INV-12: `aieos task set <T> READY` on an IN_PROGRESS task keeps its lock (READY is not a zombie state, so `lock sweep` and `tasks dispatch` leave it); only `lock release <T>` or the stale rule clears it' }, () => {
+  const OUT = { print() {} };
+  const quiet = (p) => p.then(() => {}, () => {});
+  test('INV-12: a lock is released whenever its task leaves IN_PROGRESS by a manual `task set` (READY or PENDING); only BLOCKED keeps a zombie lock', () => {
     assert.deepEqual(violation('INV-12 strict')?.trace ?? [], []);
+    assert.deepEqual([...lockedStates].sort(), ['BLOCKED', 'IN_PROGRESS']);
+  });
+  test('INV-12 trace: `lock acquire BE-001 ; task set BE-001 READY` leaves no lock (and BLOCKED then READY drops the zombie lock)', async () => {
+    const dir = modelProject();
+    try {
+      await quiet(lockCmd({ root: dir, args: ['acquire', T1], flags: {}, out: OUT }));
+      assert.equal(loadLocks(dir).locks.length, 1);
+      await quiet(taskCmd({ root: dir, args: ['set', T1, 'READY'], flags: { reason: 'trace' }, out: OUT }));
+      assert.equal(loadState(dir).tasks[T1].state, 'READY');
+      assert.deepEqual(loadLocks(dir).locks, []);
+      await quiet(lockCmd({ root: dir, args: ['acquire', T1], flags: {}, out: OUT }));
+      await quiet(taskCmd({ root: dir, args: ['set', T1, 'BLOCKED'], flags: { reason: 'trace' }, out: OUT }));
+      assert.equal(loadLocks(dir).locks.length, 1, 'BLOCKED keeps the documented zombie lock until `lock sweep`');
+      await quiet(taskCmd({ root: dir, args: ['set', T1, 'READY'], flags: { reason: 'trace' }, out: OUT }));
+      assert.deepEqual(loadLocks(dir).locks, []);
+    } finally { cleanup(dir); }
   });
   test('INV-15 strict fails: a VERIFIED dependency can be re-opened while its dependent runs', () => {
     const v = violation('INV-15 strict');
@@ -149,18 +163,30 @@ describe('tasks x locks: counterexamples (shortest traces from the exploration)'
   });
 });
 
-describe('INV-15: the re-entrant branch of `lock acquire` (a lock already held, task PENDING/READY) skips the preconditions', () => {
+describe('INV-15\': the re-entrant branch of `lock acquire` (a lock already held, task PENDING/READY) checks the same preconditions as a fresh one', () => {
   const OUT = { print() {} };
   const quiet = (p) => p.then(() => {}, () => {});
-  test('shortest trace to a dependent task IN_PROGRESS on an unverified dependency, acquired by `lock acquire`', () => {
-    const traces = [...acquisitions()].filter(({ from, id }) => id === T2 && from.tasks[T1].state !== 'VERIFIED').map((x) => x.trace());
-    traces.sort((a, b) => a.length - b.length);
-    assert.deepEqual(traces[0], [`lock acquire ${T1}`, `report ${T1} completed`, `verify ${T1}`, `lock acquire ${T2}`, `lock acquire ${T1}`, `task set ${T2} READY`, `lock acquire ${T2}`]);
-  });
-  test('`lock acquire` never starts a task whose dependency is not VERIFIED', { todo: 'INV-15: after `task set <T> READY` kept the lock, `lock acquire <T>` takes the "acquisition completed" branch (cmd/lock.mjs acquireLock) and sets IN_PROGRESS without checking dependencies' }, () => {
+  test('`lock acquire` never starts a task whose dependency is not VERIFIED (exhaustive over the model)', () => {
     assert.deepEqual([...acquisitions()].filter(({ from, id }) => id === T2 && from.tasks[T1].state !== 'VERIFIED').map((x) => x.trace().join(' ; ')), []);
+    // Every acquisition, fresh or re-entrant, happens in a runnable workflow.
+    for (const { from, trace } of acquisitions()) assert.ok(RUNNABLE_STATES.includes(from.workflow), trace().join(' ; '));
   });
-  test('`lock acquire` never starts a task while the workflow is not runnable', { todo: 'INV-15: lock acquire BE-001 ; task set BE-001 READY ; state set AWAITING_APPROVAL ; lock acquire BE-001 leaves BE-001 IN_PROGRESS in an AWAITING_APPROVAL workflow (same branch: no workflow or approval check)' }, async () => {
+  test('INV-15\' dependency trace: lock acquire BE-001 ; report BE-001 completed ; verify BE-001 ; lock acquire FE-001 ; lock acquire BE-001 ; task set FE-001 READY ; lock acquire FE-001 is refused', async () => {
+    const dir = modelProject();
+    try {
+      const plan = loadPlan(dir).plan;
+      await quiet(lockCmd({ root: dir, args: ['acquire', T1], flags: {}, out: OUT }));
+      storeReport(dir, reportOf(T1, 'completed'), { agentType: AGENT_TYPE });
+      setTaskState(dir, T1, 'VERIFIED', { actor: 'orchestrator', reason: 'trace: task done' });
+      await quiet(lockCmd({ root: dir, args: ['acquire', T2], flags: {}, out: OUT }));
+      await quiet(lockCmd({ root: dir, args: ['acquire', T1], flags: {}, out: OUT }));
+      assert.equal(loadState(dir).tasks[T1].state, 'IN_PROGRESS', 'a VERIFIED task may be re-locked for rework (INV-15, left as it is)');
+      await quiet(taskCmd({ root: dir, args: ['set', T2, 'READY'], flags: { reason: 'trace' }, out: OUT }));
+      assert.throws(() => acquireLockOf(dir, plan, T2), /Cannot start FE-001/);
+      assert.equal(loadState(dir).tasks[T2].state, 'READY');
+    } finally { cleanup(dir); }
+  });
+  test('`lock acquire` never starts a task while the workflow is not runnable', async () => {
     const dir = modelProject();
     try {
       await quiet(lockCmd({ root: dir, args: ['acquire', T1], flags: {}, out: OUT }));
@@ -170,6 +196,26 @@ describe('INV-15: the re-entrant branch of `lock acquire` (a lock already held, 
       const state = loadState(dir);
       assert.equal(state.state, 'AWAITING_APPROVAL');
       assert.notEqual(state.tasks[T1].state, 'IN_PROGRESS', `${T1} is IN_PROGRESS while the workflow is ${state.state}`);
+    } finally { cleanup(dir); }
+  });
+  test('a lock left by an interrupted acquisition (task still READY) is completed only when a fresh acquisition would be allowed', () => {
+    const dir = modelProject();
+    try {
+      const plan = loadPlan(dir).plan;
+      // The crash window: the lock is written, the task state is not.
+      addLock(dir, taskById(plan, T1));
+      setWorkflowState(dir, 'AWAITING_APPROVAL', { actor: 'orchestrator', reason: 'trace' });
+      assert.throws(() => acquireLockOf(dir, plan, T1), (err) => /Cannot start BE-001/.test(err.message) && err.details.some((d) => /Workflow is AWAITING_APPROVAL/.test(d)));
+      assert.ok(['PENDING', 'READY'].includes(loadState(dir).tasks[T1]?.state ?? 'PENDING'));
+      assert.equal(loadLocks(dir).locks.length, 1, 'a refused acquisition changes nothing');
+      setWorkflowState(dir, 'READY', { actor: 'human', reason: 'trace' });
+      const lock = acquireLockOf(dir, plan, T1);
+      assert.equal(lock.resumed, true);
+      assert.equal(loadState(dir).tasks[T1].state, 'IN_PROGRESS');
+      assert.equal(loadLocks(dir).locks.length, 1);
+      // A dependent task's leftover lock with its dependency not VERIFIED: refused as well.
+      addLock(dir, taskById(plan, T2));
+      assert.throws(() => acquireLockOf(dir, plan, T2), (err) => /Cannot start FE-001/.test(err.message) && err.details.some((d) => /Dependency BE-001 is IN_PROGRESS/.test(d)));
     } finally { cleanup(dir); }
   });
 });
@@ -197,4 +243,8 @@ describe('INV-14 ownership overlap, checked directly (bounded: 6 glob sets, all 
 function modelReset(dir) {
   // locks.json only: the pair check never touches task state
   fs.writeFileSync(`${dir}/engineering/.ai-eos/locks.json`, JSON.stringify({ locks: [] }));
+}
+
+function acquireLockOf(dir, plan, id) {
+  return acquireLock(dir, taskById(plan, id));
 }

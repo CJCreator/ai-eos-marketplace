@@ -86,6 +86,19 @@ test('auto_allow (default "listed"): the hook allows read-only commands and engi
   assert.equal(hook('guard-read', { cwd: dir, tool_name: 'Read', tool_input: { file_path: path.join(dir, 'src', 'server', 'app.js') } }).stdout, '');
 });
 
+test('guard-bash decides (exit 0) on a target with an unbalanced "{" and keeps the xargs ask behind a prefix word (docs/invariants.md INV-50, INV-51)', () => {
+  const dir = tempProject('node-web');
+  dirs.push(dir);
+  for (const command of ['rm a{', 'cat ~{', 'echo x > a{b', 'cat "a{"']) {
+    const r = hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command } });
+    assert.equal(r.code, 0, `${command}: ${r.stderr}`);
+  }
+  assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'rm a{' } })), 'ask');
+  for (const command of ['xargs rm < list', 'command xargs rm < list', 'FOO=1 time -p xargs rm < list', 'nohup command time xargs rm < list']) {
+    assert.equal(decisionOf(hook('guard-bash', { cwd: dir, tool_name: 'Bash', tool_input: { command } })), 'ask', command);
+  }
+});
+
 test('guards never emit allow for ordinary tool calls when auto_allow is off or there is no workspace', () => {
   const dir = tempProject('node-web');
   dirs.push(dir);

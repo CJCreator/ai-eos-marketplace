@@ -88,6 +88,10 @@
           "enum": ["PENDING", "READY", "IN_PROGRESS", "REPORTED", "VERIFIED", "BLOCKED", "FAILED"]
         },
         "permission_level": { "enum": ["P1", "P2"] },
+        "review_required": {
+          "description": "true: the task needs a code-review record before the completion gate passes, whatever its priority, permission level or complexity (review.required_for in the config adds those).",
+          "type": "boolean"
+        },
         "risks": { "type": "array", "items": { "type": "string" } },
         "notes": { "type": "string" }
       }

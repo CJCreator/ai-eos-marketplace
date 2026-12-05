@@ -117,7 +117,7 @@ export function view(files) {
     workflow: state.state,
     tasks,
     locks: locks.map((l) => ({ task: l.task_id, agent: l.agent_id || null, files: l.files_owned })).sort((a, b) => a.task.localeCompare(b.task)),
-    items: inbox.map((i) => ({ id: i.id, status: i.status, blocks: [...(i.blocks || [])].sort(), refused: i.status === 'answered' && REFUSALS.has(String(i.answer?.option || '').toLowerCase()) })),
+    items: inbox.map((i) => ({ id: i.id, status: i.status, blocks: [...(i.blocks || [])].sort(), refused: i.status === 'answered' && REFUSALS.has(String(i.answer?.option || '').toLowerCase()), deferred: (i.deferred || []).map((d) => d.task_id).sort() })),
   };
 }
 

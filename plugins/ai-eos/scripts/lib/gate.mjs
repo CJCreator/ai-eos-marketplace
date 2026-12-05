@@ -12,6 +12,19 @@ import { reviewStatus } from './review.mjs';
 import { activeBatch } from './settle-batch.mjs';
 import { loadState, setWorkflowState, taskState } from './state.mjs';
 
+/**
+ * Mandatory categories that no registered check covers and that carry no developer waiver. The gate can never pass
+ * while one is left, and only the developer's typed `/ai-eos:decide waive <category> <reason>` clears it, so setup
+ * and /ai-eos:go name them before any work starts instead of the run discovering them at the gate.
+ */
+export function uncoveredMandatory(root) {
+  const { config } = loadConfig(root);
+  const covered = new Set([...buildCatalog(root).values()].filter((c) => c.mandatory).map((c) => c.category));
+  const waived = new Set(listEvidence(root).filter((e) => isHumanWaiver(e)).map((e) => e.category));
+  return (config.mandatory_categories || []).filter((c) => !covered.has(c) && !waived.has(c))
+    .map((category) => ({ category, decide: `/ai-eos:decide waive ${category} <reason>` }));
+}
+
 /** Evaluate every completion condition. Returns { ok, unmet[], notes[], state }. */
 export function evaluateGate(root, { forRelease = false } = {}) {
   const unmet = [];

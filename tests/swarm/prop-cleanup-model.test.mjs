@@ -286,8 +286,7 @@ test(`the chosen model is always one of MODELS for valid difficulty and model in
   }
 });
 
-test('TODO: a falsy or inherited-name difficulty or model is accepted and gives a model outside MODELS',
-  { todo: 'SWARM-INV: ledger.mjs:156 (difficulty) and :157 (model) validate by truthiness and DIFFICULTY_MODEL lookup, so difficulty "" or "constructor" passes; the model lookup at ledger.mjs:208 then stores a non-model (undefined or a function)' },
+test('a falsy or inherited-name difficulty or model is refused, or gives a model in MODELS',
   () => {
     const cases = [
       { difficulty: '' }, { difficulty: 'constructor' }, { difficulty: 'toString' }, { difficulty: '__proto__' },

@@ -133,11 +133,11 @@ test('SWARM-INV 1: fixed cases: a 2-cycle, a 3-cycle and a self-loop are refused
   assert.deepEqual(L.items.map((i) => [i.id, i.wave]), [['a', 1], ['b', 2]]);
 });
 
-test('SWARM-INV 1: an "after" list in a plan is refused when it names an unknown id (COUNTEREXAMPLE: the key is ignored, so the order is dropped silently)', {
-  todo: 'SWARM-INV: the plan key is "needs"; an "after" key is silently ignored, so an unknown id in "after" is not refused and the ordering is lost (plan item a with after:["zz"] was accepted with needs [] and after [])',
-}, () => {
-  const plan = { goal: { title: 'After key is ignored today' }, items: [{ id: 'a', title: 'A', files: ['src/a/'], check: 'npm test', after: ['zz'] }] };
-  assert.throws(() => planFromInput(plan, {}), REFUSED, 'an "after" list naming "zz" was accepted');
+// Premise changed from the todo: "after" is not a plan key at all (it is computed), so ANY item carrying it is refused,
+// not only one naming an unknown id. The refusal message points to "needs".
+test('SWARM-INV 1: an "after" list in a plan is refused, with a message to use "needs" (was a todo: the key was ignored and the order dropped)', () => {
+  const plan = { goal: { title: 'After key is refused today' }, items: [{ id: 'a', title: 'A', files: ['src/a/'], check: 'npm test', after: ['zz'] }] };
+  assert.throws(() => planFromInput(plan, {}), (e) => REFUSED(e) && /"after".*"needs"/.test(e.message), 'an "after" list naming "zz" was accepted');
 });
 
 // ------------------------------------------------------------------ 2. file ownership
@@ -209,9 +209,7 @@ test('SWARM-INV 2: a parent folder overlaps and owns its children, a child never
   }
 });
 
-test('SWARM-INV 2: a "." segment in the middle of a path is the same folder (COUNTEREXAMPLE: "src/./email" does not overlap "src/email/x.js")', {
-  todo: 'SWARM-INV: normFile strips "./" only at the start (ledger.mjs:86), so "src/./email" is a different folder from "src/email/x.js"; two items with those files get the same wave and can be built together',
-}, () => {
+test('SWARM-INV 2: a "." segment in the middle of a path is the same folder ("src/./email" does not overlap "src/email/x.js" today)', () => {
   assert.equal(filesOverlap('src/./email', 'src/email/x.js'), true, 'items owning src/./email and src/email/x.js were judged not to clash');
   assert.equal(owns(['src/./email'], 'src/email/x.js'), true, 'owns() does not match "src/./email" against "src/email/x.js"');
 });
@@ -340,15 +338,20 @@ test('SWARM-INV 3: claim is read-only: it writes nothing, and it does not record
   assert.deepEqual(snapshot(dir), before, 'claim wrote under .swarm/');
 });
 
-test('SWARM-INV 3: preview leaves a session-stamped folder alone (COUNTEREXAMPLE: preview writes .swarm/.gitignore into a folder that has only .swarm/.session)', {
-  todo: 'SWARM-INV: preview (ledger.mjs:613-614) writes .swarm/.gitignore when the folder exists without one. The session hook creates .swarm/.session without a .gitignore (safety-hook.mjs:262-263), so a READ_ONLY command writes. The write is deliberate in the code, so the question is whether preview belongs in READ_ONLY',
-}, (t) => {
+// Decision: preview keeps its .gitignore write (a real run makes the same file). So preview may create
+// .swarm/.gitignore, and only with the content "*"; nothing else under .swarm/ may change.
+test('SWARM-INV 3: preview leaves a session-stamped folder alone, except that it may add .swarm/.gitignore containing "*"', (t) => {
   const dir = tmpDir(t);
   STATES['session stamp only (no ledger, no .gitignore)'](dir);
   pinMtimes(dir);
   const before = snapshot(dir);
-  sh(dir, 'preview', '--plan', planAt(dir, 'preview.json'));
-  assert.deepEqual(snapshot(dir), before, 'preview wrote .swarm/.gitignore');
+  must(sh(dir, 'preview', '--plan', planAt(dir, 'preview.json')));
+  const after = snapshot(dir);
+  const gitignore = after['.gitignore'];
+  delete after['.gitignore'];
+  delete before['.gitignore'];
+  assert.deepEqual(after, before, 'preview changed something under .swarm/ other than .gitignore');
+  if (gitignore) assert.equal(gitignore.bytes, '*\n', 'the .gitignore preview writes must contain "*"');
 });
 
 // ------------------------------------------------------------------ 4. the merge question
@@ -384,6 +387,7 @@ function step(dir, s, op) {
   const pre = {
     pendingAsk: s.g.pendingAsk, turnAfterAsk: s.g.turnAfterAsk, answered: s.g.answered, approved: s.g.approved,
     asked: s.L.run.merge.asked, mark: s.mark,
+    mergeApproved: s.L.run.merge.approved, // the current answer in the ledger, not the ever-approved ghost flag
   };
   let ok = true;
   if (op === 'turn') {
@@ -434,7 +438,7 @@ const INVARIANTS = [
   },
   {
     name: 'a merge happens only after approval',
-    check: (s) => !(s.last?.op === 'merged' && s.last?.ok && !s.last.pre.approved) || 'merged succeeded without an approval',
+    check: (s) => !(s.last?.op === 'merged' && s.last?.ok && !s.last.pre.mergeApproved) || 'merged succeeded without an approval',
   },
 ];
 
@@ -489,16 +493,12 @@ holds(INVARIANTS[1].name);
 holds(INVARIANTS[2].name);
 holds(INVARIANTS[5].name);
 
-test('SWARM-INV 4: approve-merge and decline-merge cannot both succeed (COUNTEREXAMPLE, shortest: ask, turn, decline, ask, turn, approve)', {
-  todo: 'SWARM-INV: ask-merge (ledger.mjs:893-904) does not refuse once the user has answered, so a second ask resets merge.approved or merge.declined and the other answer then succeeds. Shortest trace found: ask-merge, turn, approve-merge, ask-merge, turn, decline-merge. Both answers succeed in one run, and each new ask silently replaces the earlier answer',
-}, (t) => {
+test('SWARM-INV 4: approve-merge and decline-merge cannot both succeed (COUNTEREXAMPLE, shortest: ask, turn, approve, ask, turn, decline)', (t) => {
   const v = merge(t, 6).violations.find((x) => x.invariant === INVARIANTS[3].name);
   assert.equal(v, undefined, v && `${v.reason}; shortest trace: ${v.trace.join(' -> ')}`);
 });
 
-test('SWARM-INV 4: the merge question is asked once (COUNTEREXAMPLE, shortest: ask, turn, approve, ask)', {
-  todo: 'SWARM-INV: ask-merge can be recorded again after an answer (only an open question is refused, ledger.mjs:894-899). Trace: ask-merge, turn, approve-merge, ask-merge',
-}, (t) => {
+test('SWARM-INV 4: the merge question is asked once (COUNTEREXAMPLE, shortest: ask, turn, approve, ask)', (t) => {
   const v = merge(t, 6).violations.find((x) => x.invariant === INVARIANTS[4].name);
   assert.equal(v, undefined, v && `${v.reason}; shortest trace: ${v.trace.join(' -> ')}`);
 });

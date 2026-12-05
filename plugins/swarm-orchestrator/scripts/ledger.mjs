@@ -18,6 +18,8 @@ const GATE_MAX_BLOCKS = 3; // stop-gate gives up after this many blocks with no 
 // Written by the UserPromptSubmit hook when the user sends a message while the merge question is open.
 // approve-merge and decline-merge need it, so an answer can never be recorded in the turn that asked.
 export const MERGE_TURN_MARK = '.merge-turn-ended';
+// These never change the ledger. preview is the one exception to "writes nothing": it may create .swarm/.gitignore (`*`) so a
+// folder with a plan file in it stays out of git, the same as a real run. Nothing else under .swarm/ is written.
 const READ_ONLY = new Set(['status', 'next', 'claim', 'consent', 'leftovers', 'preview']);
 const NEEDS_NO_RUN = new Set(['consent', 'leftovers', 'preview']); // these work in a folder that has never had a run
 
@@ -82,14 +84,14 @@ function log(L, text) {
 // Normalises "./src\email/**" to "src/email". A folder owns everything under it.
 // A pattern with a wildcard in the middle is cut at the wildcard (the safe, wider reading).
 export function normFile(p) {
-  let s = String(p).trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/{2,}/g, '/');
+  const s = String(p).trim().replace(/\\/g, '/');
   const parts = [];
   for (const seg of s.split('/')) {
+    if (seg === '' || seg === '.') continue; // "." and doubled or trailing slashes name the same folder, wherever they sit
     if (/[*?[\]{}]/.test(seg)) break;
     parts.push(seg);
   }
-  s = parts.join('/').replace(/\/+$/, '');
-  return s === '.' ? '' : s.toLowerCase();
+  return parts.join('/').toLowerCase(); // '' means the whole project
 }
 
 export function filesOverlap(a, b) {
@@ -153,11 +155,21 @@ export function planFromInput(input, opts = {}) {
       errors.push(`${where}: needs "files", the list of files or folders this item owns.`);
     }
     if (!it?.check || typeof it.check !== 'string') errors.push(`${where}: needs "check", the command or concrete test that proves it is done.`);
-    if (it?.difficulty && !DIFFICULTY_MODEL[it.difficulty]) errors.push(`${where}: difficulty must be lookup, routine or hard.`);
-    if (it?.model && !MODELS.includes(it.model)) errors.push(`${where}: model must be one of ${MODELS.join(', ')}.`);
-    if (it?.model && !it?.reason) errors.push(`${where}: a hand-picked model needs a "reason".`);
+    // Only the map's own keys count: "constructor" or "__proto__" would otherwise pass as a difficulty.
+    if (it?.difficulty != null && !(typeof it.difficulty === 'string' && Object.hasOwn(DIFFICULTY_MODEL, it.difficulty))) {
+      errors.push(`${where}: difficulty must be lookup, routine or hard.`);
+    }
+    if (it?.model != null && !MODELS.includes(it.model)) errors.push(`${where}: model must be one of ${MODELS.join(', ')}.`);
+    if (it?.model != null && !it?.reason) errors.push(`${where}: a hand-picked model needs a "reason".`);
+    // "after" and "wave" are computed from files and needs; a plan that sets them would be silently overwritten.
+    for (const computed of ['after', 'wave']) {
+      if (it && it[computed] !== undefined) errors.push(`${where}: "${computed}" is worked out by the swarm from "files" and "needs". Use "needs" to say which items this one waits for.`);
+    }
     for (const f of Array.isArray(it?.files) ? it.files : []) {
-      if (typeof f === 'string' && hasWildcard(f)) errors.push(`${where}: "${f}" is a wildcard pattern. List files, or folders ending in "/".`);
+      if (typeof f !== 'string') continue;
+      if (hasWildcard(f)) errors.push(`${where}: "${f}" is a wildcard pattern. List files, or folders ending in "/".`);
+      // ".." would reach outside the project, so the owned folder could not be checked against the work.
+      if (f.split(/[\\/]/).includes('..')) errors.push(`${where}: "${f}" goes up a folder with "..". Write the path from the project root.`);
     }
   });
   items.forEach((it) => {
@@ -893,6 +905,10 @@ const COMMANDS = {
     const L = load(root); requireActive(L);
     if (L.run.mode !== 'git') die('There is nothing to merge in shared mode; the work is already in the user\'s folder.');
     if (!allVerified(L)) die('Not every item is verified, so there is nothing to merge yet.');
+    // Asking again would replace the user's answer, so the question is asked once per run.
+    if (L.run.merge.approved || L.run.merge.declined) die('The user has already answered the merge question.');
+    // Items already merged mean the question was answered earlier, even if the answer was not recorded.
+    if (L.items.some((i) => i.merged)) die('Some items are already merged, so the merge question has already been settled.');
     const question = textOpt(opt, 'question') || die('Give the question for the user with --question "<text>".');
     L.run.merge = { asked: true, approved: false, declined: false, words: null };
     L.run.status = 'waiting_user'; L.run.waiting = { question };

@@ -33,18 +33,18 @@ import { ensureDir, nowIso, readJson, withLock } from './io.mjs';
 import { workspace } from './paths.mjs';
 import { redact } from './secrets.mjs';
 
-export const NOTIFY_EVENTS = ['decision', 'blocked', 'completed', 'overdue', 'budget'];
-export const NOTIFY_DEFAULTS = Object.freeze({ channels: [], on: [...NOTIFY_EVENTS], max_per_hour: 30, code_ttl_minutes: 1440 });
-export const NOTIFY_LOG = 'notify.jsonl';
+const NOTIFY_EVENTS = ['decision', 'blocked', 'completed', 'overdue', 'budget'];
+const NOTIFY_DEFAULTS = Object.freeze({ channels: [], on: [...NOTIFY_EVENTS], max_per_hour: 30, code_ttl_minutes: 1440 });
+const NOTIFY_LOG = 'notify.jsonl';
 /** Reply-code alphabet: no vowels (no words), no 0/1/O/I (no misreading). A code always has a digit and a letter. */
-export const CODE_ALPHABET = '23456789BCDFGHJKLMNPQRSTVWXZ';
+const CODE_ALPHABET = '23456789BCDFGHJKLMNPQRSTVWXZ';
 export const CODE_RE = /^(?=.*[2-9])(?=.*[A-Z])[2-9A-Z]{4}$/;
 const DEFAULT_TIMEOUT_S = 10;
 const ROTATE_BYTES = 1024 * 1024;
 const TEXT_MAX = 400;
 const SELF = fileURLToPath(import.meta.url);
 
-export function notifyLogPath(root) {
+function notifyLogPath(root) {
   return `${workspace(root).dot}/${NOTIFY_LOG}`;
 }
 
@@ -75,7 +75,7 @@ export function looksLikeCode(token) {
 }
 
 /** The worktree (feature) this checkout belongs to, from its pointer; null in the main checkout. */
-export function featureName(root) {
+function featureName(root) {
   try {
     const p = readJson(`${workspace(root).dot}/worktree.json`, null);
     return p && typeof p.name === 'string' ? p.name : null;
@@ -127,7 +127,7 @@ function admit(root, settings, { event, key, item = null, windowMs = null }, now
 }
 
 /** The payload every channel receives (stdin JSON, webhook body, desktop text). */
-export function buildPayload(root, { event, title, text, item = null, reply = null, code = null }) {
+function buildPayload(root, { event, title, text, item = null, reply = null, code = null }) {
   const feature = featureName(root);
   return {
     source: 'ai-eos',
@@ -232,10 +232,10 @@ export function notifyEvent(root, event, { key, title, text, config = null }) {
 
 // ---------------------------------------------------------------- detection (1.9.1)
 
-export const WEBHOOK_ENV = 'AIEOS_NOTIFY_WEBHOOK';
+const WEBHOOK_ENV = 'AIEOS_NOTIFY_WEBHOOK';
 
 /** Is `cmd` an executable on PATH? (The only part of detection that touches the file system.) */
-export function whichOnPath(cmd, env = process.env, platform = process.platform) {
+function whichOnPath(cmd, env = process.env, platform = process.platform) {
   const sep = platform === 'win32' ? ';' : ':';
   const exts = platform === 'win32' ? ['', ...String(env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)] : [''];
   for (const dir of String(env.PATH || env.Path || '').split(sep).filter(Boolean)) {

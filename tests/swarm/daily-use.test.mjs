@@ -53,10 +53,8 @@ test('a plain statement that authors may commit is an approval, kept in the user
     ['authors may commit to their own swarm branches', 'authors may commit to their own swarm branches'],
     ['/swarm-orchestrator:swarm plan.md authors may commit to their own swarm branches', 'authors may commit to their own swarm branches'],
     ['/swarm-orchestrator:swarm docs/plan authors may commit', 'authors may commit'],
-    ['Authors can commit on the swarm branches. Do the docs last.', 'Authors can commit on the swarm branches'],
     ['the authors are allowed to commit', 'the authors are allowed to commit'],
     ['yes, the swarm authors may commit', 'the swarm authors may commit'],
-    ['Use up to 12 agents.\nAuthors may commit to their own swarm branches.', 'Authors may commit to their own swarm branches'],
   ];
   for (const [prompt, words] of cases) {
     assert.deepEqual(commitApprovalIn(prompt), { allow: true, words }, prompt);
@@ -76,6 +74,9 @@ test('a question, a condition, a report of someone else or a quotation is not an
     'Once the review is done authors may commit',
     'Explain why the README says authors may commit to their own swarm branches and then stop.',
     'Summary of the plan: authors may commit to branches, reviewers approve, then we ship next week.',
+    // 2.2.1: strict consent — any other sentence means ask again
+    'Authors can commit on the swarm branches. Do the docs last.',
+    'Use up to 12 agents.\nAuthors may commit to their own swarm branches.',
   ]) {
     const said = commitApprovalIn(prompt);
     assert.ok(!said || said.allow === false, `${prompt} -> ${JSON.stringify(said)}`);

@@ -9,16 +9,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-export const STATES = ['queued', 'building', 'built', 'checking', 'verified', 'rework', 'waiting_user', 'failed'];
-export const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
-export const DIFFICULTY_MODEL = { lookup: 'haiku', routine: 'sonnet', hard: 'opus' };
-export const STEP_DOWN = { fable: 'opus', opus: 'sonnet', sonnet: 'haiku' };
-export const DEFAULT_LIMITS = { max_parallel_authors: 4, max_agents: 8 };
+const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+const DIFFICULTY_MODEL = { lookup: 'haiku', routine: 'sonnet', hard: 'opus' };
+const STEP_DOWN = { fable: 'opus', opus: 'sonnet', sonnet: 'haiku' };
+const DEFAULT_LIMITS = { max_parallel_authors: 4, max_agents: 8 };
 const MAX_FAILED_VERDICTS = 2; // after this many failed checks the item goes to the user
 const GATE_MAX_BLOCKS = 3; // stop-gate gives up after this many blocks with no ledger change
 // Written by the UserPromptSubmit hook when the user sends a message while the merge question is open.
 // approve-merge and decline-merge need it, so an answer can never be recorded in the turn that asked.
 export const MERGE_TURN_MARK = '.merge-turn-ended';
+// These never change the ledger. preview is the one exception to "writes nothing": it may create .swarm/.gitignore (`*`) so a
+// folder with a plan file in it stays out of git, the same as a real run. Nothing else under .swarm/ is written.
 const READ_ONLY = new Set(['status', 'next', 'claim', 'consent', 'leftovers', 'preview']);
 const NEEDS_NO_RUN = new Set(['consent', 'leftovers', 'preview']); // these work in a folder that has never had a run
 
@@ -83,14 +84,24 @@ function log(L, text) {
 // Normalises "./src\email/**" to "src/email". A folder owns everything under it.
 // A pattern with a wildcard in the middle is cut at the wildcard (the safe, wider reading).
 export function normFile(p) {
-  let s = String(p).trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/{2,}/g, '/');
+  const s = String(p).trim().replace(/\\/g, '/');
   const parts = [];
-  for (const seg of s.split('/')) {
+  for (const raw of s.split('/')) {
+    const seg = raw.trim(); // spaces around a segment do not make it a different folder
+    if (seg === '' || seg === '.') continue; // "." and doubled or trailing slashes name the same folder, wherever they sit
     if (/[*?[\]{}]/.test(seg)) break;
     parts.push(seg);
   }
-  s = parts.join('/').replace(/\/+$/, '');
-  return s === '.' ? '' : s.toLowerCase();
+  return parts.join('/').toLowerCase(); // '' means the whole project
+}
+
+// The one rule for a path a plan or amend names: project-relative, no drive letter, no ".." segment.
+// Returns the message to show, or null when the path is fine.
+export function badFilePath(f) {
+  const s = String(f).trim().replace(/\\/g, '/');
+  if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return `"${f}" must be project-relative: no leading "/" and no drive letter such as "C:". Write the path from the project root.`;
+  if (s.split('/').some((seg) => seg.trim() === '..')) return `"${f}" goes up a folder with "..". Write the path from the project root.`;
+  return null;
 }
 
 export function filesOverlap(a, b) {
@@ -154,11 +165,21 @@ export function planFromInput(input, opts = {}) {
       errors.push(`${where}: needs "files", the list of files or folders this item owns.`);
     }
     if (!it?.check || typeof it.check !== 'string') errors.push(`${where}: needs "check", the command or concrete test that proves it is done.`);
-    if (it?.difficulty && !DIFFICULTY_MODEL[it.difficulty]) errors.push(`${where}: difficulty must be lookup, routine or hard.`);
-    if (it?.model && !MODELS.includes(it.model)) errors.push(`${where}: model must be one of ${MODELS.join(', ')}.`);
-    if (it?.model && !it?.reason) errors.push(`${where}: a hand-picked model needs a "reason".`);
+    // Only the map's own keys count: "constructor" or "__proto__" would otherwise pass as a difficulty.
+    if (it?.difficulty != null && !(typeof it.difficulty === 'string' && Object.hasOwn(DIFFICULTY_MODEL, it.difficulty))) {
+      errors.push(`${where}: difficulty must be lookup, routine or hard.`);
+    }
+    if (it?.model != null && !MODELS.includes(it.model)) errors.push(`${where}: model must be one of ${MODELS.join(', ')}.`);
+    if (it?.model != null && !it?.reason) errors.push(`${where}: a hand-picked model needs a "reason".`);
+    // "after" and "wave" are computed from files and needs; a plan that sets them would be silently overwritten.
+    for (const computed of ['after', 'wave']) {
+      if (it && it[computed] !== undefined) errors.push(`${where}: "${computed}" is worked out by the swarm from "files" and "needs". Use "needs" to say which items this one waits for.`);
+    }
     for (const f of Array.isArray(it?.files) ? it.files : []) {
-      if (typeof f === 'string' && hasWildcard(f)) errors.push(`${where}: "${f}" is a wildcard pattern. List files, or folders ending in "/".`);
+      if (typeof f !== 'string') continue;
+      if (hasWildcard(f)) errors.push(`${where}: "${f}" is a wildcard pattern. List files, or folders ending in "/".`);
+      const bad = badFilePath(f); // a path outside the project cannot be checked against the work
+      if (bad) errors.push(`${where}: ${bad}`);
     }
   });
   items.forEach((it) => {
@@ -259,8 +280,11 @@ export function nextActions(L) {
   const verify = (list) => ({ do: 'launch-verifier', ids: list.map((i) => i.id),
     text: `Send ${list.map((i) => `"${i.id}" (verifier model ${i.verifier_model ?? L.run.verifier_model})`).join(', ')} to a verifier. One verifier takes 2 to 4 items.` });
 
-  const rework = L.items.filter((i) => i.state === 'rework');
-  const ready = L.items.filter((i) => i.state === 'queued' && i.after.every((d) => state[d] === 'verified'));
+  // An item may only be started or sent back once every item it waits for is verified. A rework item that is still
+  // blocked by its needs is left out, so the coordinator is never told to send it back too early.
+  const depsVerified = (i) => i.after.every((d) => state[d] === 'verified');
+  const rework = L.items.filter((i) => i.state === 'rework' && depsVerified(i));
+  const ready = L.items.filter((i) => i.state === 'queued' && depsVerified(i));
   const built = L.items.filter((i) => i.state === 'built');
 
   if (shared) {
@@ -286,7 +310,7 @@ export function nextActions(L) {
       // a verifier is running the whole-plan check; nothing to hand out
     } else if (git && !L.run.merge.approved && !L.run.merge.declined) {
       actions.push({ do: 'ask-merge', text: 'Every item is verified on its own branch. Record ask-merge with the question, ask the user once, and end your turn.' });
-    } else if (git && unmerged.length) {
+    } else if (git && unmerged.length && !L.run.merge.declined) { // after a decline nothing is merged, so never tell the coordinator to merge
       actions.push({ do: 'merge', ids: unmerged.map((i) => i.id),
         text: `Merge into the user's branch, in this order, one git command at a time, recording "merged <id>" after each: ` +
           [...unmerged].sort((a, b) => a.wave - b.wave).map((i) => `${i.id} (${i.worker?.branch})`).join(', ') + '.' });
@@ -456,7 +480,7 @@ function estimateLine(L, avgs) {
 }
 
 // What a plan would launch, without starting anything. `cap` is the agent limit that would apply.
-export function renderPreview(L, cap, avgs) {
+function renderPreview(L, cap, avgs) {
   const shared = L.run.mode === 'shared';
   const lines = [
     'Preview only. Nothing has been started and nothing was recorded.',
@@ -894,6 +918,10 @@ const COMMANDS = {
     const L = load(root); requireActive(L);
     if (L.run.mode !== 'git') die('There is nothing to merge in shared mode; the work is already in the user\'s folder.');
     if (!allVerified(L)) die('Not every item is verified, so there is nothing to merge yet.');
+    // Asking again would replace the user's answer, so the question is asked once per run.
+    if (L.run.merge.approved || L.run.merge.declined) die('The user has already answered the merge question.');
+    // Items already merged mean the question was answered earlier, even if the answer was not recorded.
+    if (L.items.some((i) => i.merged)) die('Some items are already merged, so the merge question has already been settled.');
     const question = textOpt(opt, 'question') || die('Give the question for the user with --question "<text>".');
     L.run.merge = { asked: true, approved: false, declined: false, words: null };
     L.run.status = 'waiting_user'; L.run.waiting = { question };
@@ -945,6 +973,8 @@ const COMMANDS = {
     if (!allVerified(L)) die('The whole-plan check comes after every item is verified.');
     const fc = L.run.final_check;
     if (L.run.mode === 'git') {
+      // After a decline the check is skipped (decline-merge set it), so there is nothing to run on a merged result.
+      if (L.run.merge.declined) die('The user declined the merge, so there is no whole-plan check on the merged result. Record finish.');
       if (!L.run.merge.approved) die('In git mode the whole-plan check runs on the merged result. Ask the user about merging first (ask-merge).');
       const unmerged = L.items.filter((i) => !i.merged).map((i) => i.id);
       if (unmerged.length) die(`Merge these first and record "merged <id>" for each: ${unmerged.join(', ')}.`);
@@ -974,6 +1004,8 @@ const COMMANDS = {
   reopen({ root, pos, opt }) { // a merge conflict or the whole-plan check showed a verified item is not right after all
     const L = load(root); requireActive(L);
     const i = byId(L, pos[0]);
+    // After a decline nothing is merged and the run can only finish, so reopening would leave it with no way out.
+    if (L.run.merge.declined) die('The user declined the merge for this run; the work stays on its branches. Finish this run and start a new one to rework it.');
     if (i.state !== 'verified') die(`"${i.id}" is ${i.state}, not verified.`);
     if (!opt.why) die('Say why with --why "<text>".');
     i.state = 'rework';
@@ -1014,6 +1046,8 @@ const COMMANDS = {
       if (!files.length) die('--files needs a comma-separated list of files or folders.');
       const bad = files.filter(hasWildcard);
       if (bad.length) die(`Wildcard patterns are not allowed: ${bad.join(', ')}. List files, or folders ending in "/".`);
+      const outside = files.map(badFilePath).find(Boolean); // the same path rule as planFromInput
+      if (outside) die(outside);
       const busy = L.items.filter((x) => x.id !== i.id && x.state === 'building' && x.files.some((a) => files.some((b) => filesOverlap(a, b))));
       if (busy.length) die(`${busy.map((x) => x.id).join(', ')} is being built right now in those files. Wait for it to report first.`);
       i.files = files;
@@ -1071,7 +1105,7 @@ function textOpt(opt, key) {
 
 // The evidence to show for one item. A verifier often reports several items in one reply, and the whole reply
 // may be recorded against each of them; show this item's own "[pass] <id> | …" line when there is one.
-export function proofFor(id, output) {
+function proofFor(id, output) {
   const lines = String(output ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const own = lines.find((l) => new RegExp(`\\]\\s*${id}\\s*\\|`).test(l));
   const text = (own ?? lines.join(' ')).replace(/\s+/g, ' ');
@@ -1133,7 +1167,7 @@ export function renderStatus(L, consent = undefined) {
   return lines.join('\n');
 }
 
-export function renderNext(L) {
+function renderNext(L) {
   if (L.run.status === 'waiting_user') return `Waiting on the user: ${L.run.waiting?.question ?? ''}`;
   if (L.run.status !== 'active') return `The run is ${L.run.status}.`;
   const actions = nextActions(L);
@@ -1164,13 +1198,19 @@ export function parseArgs(argv) {
   return { pos, opt };
 }
 
+// How long a changing command waits for a held lock: SWARM_LOCK_WAIT_MS (positive integer, ms), default 8000.
+export function lockWaitMs(env = process.env) {
+  const raw = env.SWARM_LOCK_WAIT_MS;
+  return typeof raw === 'string' && /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : 8000;
+}
+
 // Every command reads the ledger, changes it and writes it back. Two at once would lose one change,
 // so each takes a lock file first. A lock older than 30 seconds is treated as left over from a crash.
 function withLock(root, fn) {
   const dir = path.join(root, '.swarm');
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, '.lock');
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + lockWaitMs(); // SWARM_LOCK_WAIT_MS, default 8000 ms
   for (;;) {
     try { fs.closeSync(fs.openSync(lock, 'wx')); break; } catch (e) {
       if (e.code !== 'EEXIST') throw e;

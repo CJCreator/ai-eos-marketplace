@@ -4,7 +4,7 @@
 // normalised before anything is parsed or hashed, so a re-run with different timings hashes the same.
 import { sha256Text } from './io.mjs';
 
-export const EXCERPT_LINES = 30;
+const EXCERPT_LINES = 30;
 
 // eslint-disable-next-line no-control-regex -- ESC starts a terminal colour sequence
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
 import { readEvents } from '../../plugins/ai-eos/scripts/lib/events.mjs';
-import { aieos, cleanup, hook, readJson, tempProject, write } from '../helpers/env.mjs';
+import { aieos, cleanup, hook, hookSpawn, readJson, tempProject, write } from '../helpers/env.mjs';
 
 const dirs = [];
 after(() => dirs.forEach(cleanup));
@@ -24,7 +24,9 @@ const lock = (task_id, agent_id, acquiredMin) => ({
   task_id, agent: 'backend-engineer', agent_type: 'ai-eos:backend-engineer', files_owned: [`src/${task_id}/**`],
   acquired_at: ago(acquiredMin), agent_id, bound_at: ago(acquiredMin),
 });
-const sessionStart = (dir, sessionId, source = 'startup') => hook('session-start', { cwd: dir, hook_event_name: 'SessionStart', session_id: sessionId, source });
+// SessionStart records the pid of the hook's parent process. `spawned` makes the hook a real child process of this
+// test (HJ-3 asserts that pid); otherwise the recorded pid is the parent of this test process, which is alive as well.
+const sessionStart = (dir, sessionId, source = 'startup', { spawned = false } = {}) => (spawned ? hookSpawn : hook)('session-start', { cwd: dir, hook_event_name: 'SessionStart', session_id: sessionId, source });
 const subagentStart = (dir, agentId, sessionId) => hook('subagent-start', { cwd: dir, hook_event_name: 'SubagentStart', session_id: sessionId, agent_id: agentId, agent_type: 'ai-eos:backend-engineer' });
 
 /** Session A drives BE-001 through a live agent; session B then starts in the same project. */
@@ -88,9 +90,9 @@ test('HJ-2: a previous session whose recorded process is gone loses its non-stal
 
 test('HJ-3: session.json records the pid of the Claude Code process (the hook\'s parent) for the session and its previous entries', () => {
   const dir = project();
-  sessionStart(dir, 'sess-P1');
+  sessionStart(dir, 'sess-P1', 'startup', { spawned: true });
   assert.equal(readJson(dir, SESSION).pid, process.pid, 'the hook is spawned by this test process');
-  sessionStart(dir, 'sess-P2', 'startup');
+  sessionStart(dir, 'sess-P2', 'startup', { spawned: true });
   const s = readJson(dir, SESSION);
   assert.equal(s.session_id, 'sess-P2');
   assert.equal(s.previous[0].session_id, 'sess-P1');

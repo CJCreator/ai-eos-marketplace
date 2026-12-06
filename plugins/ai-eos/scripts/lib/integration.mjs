@@ -32,7 +32,7 @@ const LOCKFILES = {
 };
 const MAX_LIST = 50;
 
-export const integrationFile = (root) => `${workspace(root).dot}/integration.json`;
+const integrationFile = (root) => `${workspace(root).dot}/integration.json`;
 
 function git(root, args) {
   return spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 128 * 1024 * 1024 });

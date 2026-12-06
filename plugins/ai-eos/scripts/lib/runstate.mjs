@@ -5,10 +5,10 @@
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 
-export const RUN_FILE = 'run.json';
+const RUN_FILE = 'run.json';
 const KEYS = ['command', 'args', 'flags', 'stage', 'step'];
 
-export function runStatePath(root) {
+function runStatePath(root) {
   return `${workspace(root).dot}/${RUN_FILE}`;
 }
 

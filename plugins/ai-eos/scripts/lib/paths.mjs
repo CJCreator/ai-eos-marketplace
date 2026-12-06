@@ -48,9 +48,9 @@ export function canonicalPath(p) {
   return normalizeAbs(s);
 }
 
-/** Absolute, POSIX-style, without trailing slash. */
+/** Absolute, POSIX-style, without trailing slash and without empty segments (a backslash turned into a slash can leave `//`). */
 export function normalizeAbs(p) {
-  const abs = toPosix(path.resolve(String(p)));
+  const abs = toPosix(path.resolve(String(p))).replace(/(?<=.)\/{2,}/g, '/');
   return abs.length > 1 && abs.endsWith('/') && !/^[A-Za-z]:\/$/.test(abs) ? abs.slice(0, -1) : abs;
 }
 

@@ -16,7 +16,7 @@ import { workspace } from './paths.mjs';
 import { SCHEMA_VERSIONS, validateWith, versionProblem } from './schema.mjs';
 
 /** kind -> where the file lives and which schema validates it. */
-export const KINDS = {
+const KINDS = {
   state: { schema: 'workflow-state', file: (ws) => ws.state, label: 'state.json' },
   tasks: { schema: 'task', file: (ws) => ws.tasks, label: 'tasks.json' },
   config: { schema: 'config', file: (ws) => ws.config, label: 'ai-eos.config.json' },
@@ -25,7 +25,7 @@ export const KINDS = {
 const stamp = (doc, version) => ({ ...doc, schema_version: version });
 
 /** Ordered single-step migrations per kind. `up` receives a private copy and returns the upgraded document. */
-export const MIGRATIONS = {
+const MIGRATIONS = {
   state: [
     {
       from: 0,
@@ -49,7 +49,7 @@ export const MIGRATIONS = {
   ],
 };
 
-export function docVersion(doc) {
+function docVersion(doc) {
   return doc && typeof doc === 'object' && doc.schema_version !== undefined ? doc.schema_version : 0;
 }
 

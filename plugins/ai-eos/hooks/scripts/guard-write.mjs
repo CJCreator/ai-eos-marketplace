@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import { autopilotStatus } from '../../scripts/lib/autopilot.mjs';
 import { applyAutopilot, applyConfigGate, guardContext, logGuardPrompt } from '../../scripts/lib/guardctx.mjs';
-import { absFromInput, hookRoot, preToolDecision, runHook } from '../../scripts/lib/hookio.mjs';
+import { absFromInput, hookRoot, preToolDecision, runGuard } from '../../scripts/lib/hookio.mjs';
 import { relToRoot } from '../../scripts/lib/paths.mjs';
 import { actorOf, writeDecision } from '../../scripts/lib/policy.mjs';
 import { manifestChangeTouchesDependencies } from '../../scripts/lib/policy/paths.mjs';
@@ -26,8 +26,8 @@ function manifestTouchesDependencies(input, ti, abs, rel) {
   }
 }
 
-runHook('guard-write', async (input) => {
-  const ti = input.tool_input || {};
+runGuard('guard-write', async (input) => {
+  const ti = input.tool_input;
   const file = ti.file_path || ti.notebook_path;
   if (!file) return;
   const root = hookRoot(input);
@@ -61,4 +61,11 @@ runHook('guard-write', async (input) => {
   // guards.concerns = "classifier" applies to shell commands only: auto mode approves in-directory
   // edits without classifier review, so an edit decision is always given as is.
   preToolDecision(d.decision, `AI-EOS guard: ${d.reason}`);
+}, (ti) => {
+  // A path that is not a string, or holds a NUL byte, names no file the guard can check.
+  for (const key of ['file_path', 'notebook_path']) {
+    const v = ti[key];
+    if (v !== undefined && v !== null && (typeof v !== 'string' || v.includes('\0'))) return `tool_input.${key} is not a plain path`;
+  }
+  return null;
 });

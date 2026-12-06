@@ -2,6 +2,7 @@
 // History is append-only; illegal transitions throw.
 import { RuleError } from './errors.mjs';
 import { appendEvent } from './events.mjs';
+import { applyDeferredAnswers, RUNNABLE_STATES } from './inbox.mjs';
 import { nowIso, readJson, updateJson } from './io.mjs';
 import { notifyTransition } from './notify.mjs';
 import { workspace } from './paths.mjs';
@@ -76,7 +77,7 @@ export function newState({ workflowId } = {}) {
 }
 
 /** Refuse a state document written by another schema version (older: needs `aieos migrate`; newer: plugin too old). */
-export function assertStateVersion(state) {
+function assertStateVersion(state) {
   const problem = versionProblem('workflow-state', state?.schema_version, 'state.json');
   if (problem) throw new RuleError(problem);
 }
@@ -146,6 +147,10 @@ export function setWorkflowState(root, to, { actor, reason = '' }) {
     refreshProgress(root);
     // BLOCKED / COMPLETED reach the developer outside the terminal (lib/notify.mjs; a no-op without channels).
     notifyTransition(root, { from, to, reason });
+    // Back to work: answers given while the workflow was not runnable free their BLOCKED tasks now (lib/inbox.mjs).
+    if (RUNNABLE_STATES.includes(to) && !RUNNABLE_STATES.includes(from)) {
+      try { applyDeferredAnswers(root); } catch { /* the answer stays recorded; `aieos lock release <T>` applies it */ }
+    }
   }
   return result;
 }
@@ -187,15 +192,6 @@ export function setTaskState(root, taskId, to, { actor, reason = '', extra = {} 
 
 export function taskState(state, taskId) {
   return state?.tasks?.[taskId]?.state || 'PENDING';
-}
-
-export function bumpCounter(root, name) {
-  return updateJson(workspace(root).state, null, (state) => {
-    if (!state) return 0;
-    state.counters = state.counters || {};
-    state.counters[name] = (state.counters[name] || 0) + 1;
-    return state.counters[name];
-  });
 }
 
 export const RELEASE_STATUSES = ['NOT_STARTED', 'PREPARED', 'AWAITING_APPROVAL', 'APPROVED', 'DEPLOYED', 'VALIDATED'];

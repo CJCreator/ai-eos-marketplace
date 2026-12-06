@@ -15,7 +15,7 @@ export function loadApprovals(root) {
   return readJson(workspace(root).approvals, structuredClone(EMPTY));
 }
 
-export function releaseHash(root) {
+function releaseHash(root) {
   const text = readText(workspace(root).md('release-notes.md'), null);
   return text === null ? null : sha256Text(stripGenerated(text));
 }
@@ -25,7 +25,7 @@ export function autopilotHash(root) {
   return autopilotBlockHash(rawAutopilot(root).block);
 }
 
-export function artifactHash(root, type) {
+function artifactHash(root, type) {
   if (type === 'plan') return planHash(root);
   if (type === 'autopilot') return autopilotHash(root);
   return releaseHash(root);

@@ -18,7 +18,7 @@ import { PLUGIN_PREFIX } from './agents.mjs';
 const EMPTY = { reservations: [] };
 
 // ID prefix -> the agent type that may hold it.
-export const ADHOC_PREFIXES = {
+const ADHOC_PREFIXES = {
   REPO: 'repository-analyst',
   REQAN: 'requirement-analyst',
   ARCHAN: 'architecture-analyst',
@@ -28,7 +28,7 @@ export const ADHOC_PREFIXES = {
   SEC: 'security-engineer',
   QAREV: 'qa-engineer',
 };
-export const ADHOC_ID = /^(REPO|REQAN|ARCHAN|ARCHREV|PLANDR|REVIEW|SEC|QAREV)-[0-9]{3,}$/;
+const ADHOC_ID = /^(REPO|REQAN|ARCHAN|ARCHREV|PLANDR|REVIEW|SEC|QAREV)-[0-9]{3,}$/;
 
 export function adhocPath(root) {
   return `${workspace(root).dot}/adhoc.json`;
@@ -191,10 +191,4 @@ export function bindReservation(root, id, agentId, agentType) {
     try { appendEvent(root, 'reservation', { id, action: 'bound', agent_type: agentType, agent_id: agentId }); } catch { /* observer only */ }
   }
   return result;
-}
-
-/** The ID of a fan-out fragment path (analysis/<ID>.md, drafts/<ID>.json), or null. */
-export function fragmentId(rel) {
-  const m = /^engineering\/\.ai-eos\/(?:analysis|drafts)\/([A-Za-z]+-[0-9]{3,})\.(?:md|json)$/i.exec(String(rel || '').replace(/\\/g, '/'));
-  return m ? m[1] : null;
 }

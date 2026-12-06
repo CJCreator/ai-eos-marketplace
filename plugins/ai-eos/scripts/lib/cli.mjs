@@ -39,7 +39,7 @@ function editDistance(a, b) {
   return row[b.length];
 }
 
-export function suggestFlag(name) {
+function suggestFlag(name) {
   let best = null;
   for (const known of KNOWN_FLAGS) {
     const d = editDistance(name, known);
@@ -168,7 +168,7 @@ Human-only  typed by the developer in Claude Code (never available to the model 
             /ai-eos:decide accept F-NNN <reason> · /ai-eos:decide reopen REC-NNN <reason>
             /ai-eos:decide unblock RECOVERING|PLANNING|ANALYZING <reason> · /ai-eos:decide waive <category> <reason>`;
 
-export function makeOut(json) {
+function makeOut(json) {
   return {
     json,
     print(text, data) {

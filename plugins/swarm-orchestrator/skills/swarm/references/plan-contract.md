@@ -67,6 +67,11 @@ refuses with a list of every problem if it is not ready.
   more than the agent limit (8 unless the user named another), `init` refuses
   and you ask the user. A plan of seven or more items needs that question once.
 
+Files are project-relative: no leading "/", no drive letter such as `C:`, and no
+`..` segment (a space around a segment does not help). `after` and `wave` are
+computed by the ledger and are refused if a plan sets them; say what an item
+waits for with `needs`.
+
 ## Changing an item after the run has started
 
 Only on the user's say-so, quoting them:

@@ -3,6 +3,7 @@ import { approvalStatus } from './approvals.mjs';
 import { buildCatalog, evidenceProblem, freshness, isHumanWaiver, latestForIntegration, listEvidence, onlyKnownFailures } from './checks.mjs';
 import { loadConfig, reviewRequired } from './config.mjs';
 import { openBlockers, loadFindings } from './findings.mjs';
+import { openItems } from './inbox.mjs';
 import { evaluateIntegration, integrationUnmet, orchestratorEditsMode } from './integration.mjs';
 import { readText } from './io.mjs';
 import { workspace } from './paths.mjs';
@@ -11,6 +12,19 @@ import { unresolved } from './recovery.mjs';
 import { reviewStatus } from './review.mjs';
 import { activeBatch } from './settle-batch.mjs';
 import { loadState, setWorkflowState, taskState } from './state.mjs';
+
+/**
+ * Mandatory categories that no registered check covers and that carry no developer waiver. The gate can never pass
+ * while one is left, and only the developer's typed `/ai-eos:decide waive <category> <reason>` clears it, so setup
+ * and /ai-eos:go name them before any work starts instead of the run discovering them at the gate.
+ */
+export function uncoveredMandatory(root) {
+  const { config } = loadConfig(root);
+  const covered = new Set([...buildCatalog(root).values()].filter((c) => c.mandatory).map((c) => c.category));
+  const waived = new Set(listEvidence(root).filter((e) => isHumanWaiver(e)).map((e) => e.category));
+  return (config.mandatory_categories || []).filter((c) => !covered.has(c) && !waived.has(c))
+    .map((category) => ({ category, decide: `/ai-eos:decide waive ${category} <reason>` }));
+}
 
 /** Evaluate every completion condition. Returns { ok, unmet[], notes[], state }. */
 export function evaluateGate(root, { forRelease = false } = {}) {
@@ -86,6 +100,22 @@ export function evaluateGate(root, { forRelease = false } = {}) {
     unmet.push(`${item.id} (${item.check_id}) is ${item.status}`);
   }
   for (const f of openBlockers(root)) unmet.push(`Blocker finding ${f.id} is open: ${f.title}`);
+  // Open inbox items: one that holds back a planned task, or a waiver question (it holds the whole plan), is a decision
+  // the developer has not made yet, even when the task it names is already VERIFIED. Items that block nothing are notes.
+  const planIds = new Set((plan.plan?.tasks || []).map((t) => t.task_id));
+  const idle = [];
+  for (const it of openItems(root)) {
+    const held = (it.blocks || []).filter((t) => planIds.has(t));
+    const wholePlan = it.kind === 'question' && it.category === 'waiver';
+    if (!held.length && !wholePlan) {
+      idle.push(it.id);
+      continue;
+    }
+    const kind = it.category ? `${it.kind}, ${it.category}` : it.kind;
+    const answer = (it.options || []).length ? it.options.join('|') : '<answer>';
+    unmet.push(`Inbox item ${it.id} (${kind}) is open and holds ${held.length ? held.join(', ') : 'the plan'}: ${it.summary}; the developer answers \`/ai-eos:decide ${it.id} ${answer}\``);
+  }
+  if (idle.length) notes.push(`${idle.length} open inbox item(s) that block no task: ${idle.join(', ')}`);
   const majors = loadFindings(root).findings.filter((f) => f.severity === 'major' && f.status === 'open');
   if (majors.length) notes.push(`${majors.length} open major finding(s): ${majors.map((f) => f.id).join(', ')}`);
 

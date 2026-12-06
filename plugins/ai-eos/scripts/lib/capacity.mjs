@@ -17,7 +17,7 @@ import { MODEL_DEFAULTS, modelCaps, resolveModel } from './models.mjs';
 export const FAMILY_ORDER = Object.freeze(['fable', 'opus', 'sonnet', 'haiku']);
 
 /** Agents whose review of a regulated project never spills (they must stay on the strong model). */
-export const REGULATED_NO_SPILL = Object.freeze(['security-engineer', 'code-reviewer']);
+const REGULATED_NO_SPILL = Object.freeze(['security-engineer', 'code-reviewer']);
 
 /** The family of a model value, or null (`inherit`, a full model ID, nothing). */
 export function familyOf(model) {

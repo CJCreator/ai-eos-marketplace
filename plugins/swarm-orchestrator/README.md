@@ -60,13 +60,27 @@ command you need. Three helpers go with it:
 - **Say "authors may commit" once per project.** Type it at the end of the
   swarm command, or as a message of its own during a run, and it is remembered
   for that project: later runs quote your words, with their date, to every
-  author. It has to be a plain statement. A question, a condition ("if the
-  tests pass…") or a quotation is not taken as approval. If the swarm asks you
-  directly, a plain "yes" also counts. Anything that reads as a refusal
-  ("authors may not commit") withdraws it. The record is written only from a
+  author. The grant must stand alone: the message may hold only the sentence
+  "authors may commit" (or "… to their own swarm branches"), plus a greeting,
+  thanks, the swarm command with its plan file, or an emoji; anything else in
+  the message and the swarm asks again. If the swarm asks you directly, a bare
+  reply counts: "yes", "yep", "yeah", "yup", "y", "ok", "okay", "sure", "fine",
+  "approved", "agreed", "go ahead", "do it" or "please do", optionally followed
+  by ", please", "thanks", "go for it", "go ahead", "they may" or "do it". "yes,
+  but…" does not count. A refusal ("authors may not commit", "can't", "forget
+  that…") withdraws the grant, and any other added sentence only means the
+  swarm asks again. Quotations never count: text in quotes, after "the rule is",
+  a line that starts with ">", or inside a ``` block. The record is written only from a
   message you type yourself, and agents are blocked from creating or changing
   it. That block reads commands as text, so treat it as a strong seat belt
   rather than a lock.
+- **Bulk deletes are blocked during a run.** `find -delete` is always refused,
+  and so is `find -exec` (or `-execdir`, `-ok`) running `rm` or `mv`. A recursive
+  `rm` (`-r`, `-R`, `--recursive`) is refused when `xargs` or `parallel` takes
+  its files from a pipe with no named target, when it runs once per line
+  (`-I`, `-i`, `--replace`), or when it runs inside `sh -c` or `bash -c`, both
+  under `xargs`/`parallel` and under `find -exec`. The agent is told to `rm`
+  the named files instead.
 
 ## How "done" is decided
 

@@ -4,13 +4,13 @@
 // The evaluation itself lives in scripts/lib/guardctx.mjs, shared with `aieos guard explain`.
 import { adhocAgentFor, bindReservation, loadReservations } from '../../scripts/lib/adhoc.mjs';
 import { applyAutopilot, applyConcernPolicy, applyConfigGate, explainCommand, logGuardPrompt } from '../../scripts/lib/guardctx.mjs';
-import { emit, hookRoot, preToolDecision, runHook } from '../../scripts/lib/hookio.mjs';
+import { emit, hookRoot, preToolDecision, runGuard } from '../../scripts/lib/hookio.mjs';
 import { bindAgent } from '../../scripts/lib/locks.mjs';
 import { actorOf } from '../../scripts/lib/policy.mjs';
 
-runHook('guard-bash', async (input) => {
-  const command = input.tool_input?.command;
-  if (typeof command !== 'string' || !command.trim()) return;
+runGuard('guard-bash', async (input) => {
+  const command = input.tool_input.command;
+  if (!command.trim()) return;
   const root = hookRoot(input);
   const actor = actorOf(input.agent_type, input.agent_id);
   const evaluated = explainCommand(root, command, { actor, toolName: input.tool_name });
@@ -46,4 +46,10 @@ runHook('guard-bash', async (input) => {
   }
   if (result.decision === 'allow') return preToolDecision('allow', `AI-EOS guard: ${result.reasons.join(' ')}`);
   return undefined; // no opinion: Claude Code's own permission rules decide
+}, (ti) => {
+  // A command that is not a string (or a cwd with a NUL byte) is nothing the guard can parse.
+  if (typeof ti.command !== 'string') return 'tool_input.command is not a string';
+  // A NUL byte: the shell and the guard would read the command differently, so it is UNKNOWN.
+  if (ti.command.includes('\0')) return 'tool_input.command contains a NUL byte';
+  return null;
 });

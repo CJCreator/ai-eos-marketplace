@@ -27,7 +27,9 @@ test('stress: 16 processes x 25 updateJson increments lose no update', async () 
   const dir = tempDir();
   dirs.push(dir);
   const file = path.join(dir, 'counter.json').replace(/\\/g, '/');
-  const code = `import { updateJson } from '${ioUrl}'; for (let i = 0; i < 25; i++) updateJson('${file}', { n: 0 }, (d) => { d.n += 1; });`;
+  // 400 updates run one at a time under the lock; on a loaded Windows runner they take 5 to 13 s in all, so a process
+  // that keeps losing the race can wait past withLock's 8 s default. The test is about lost updates, not wait time.
+  const code = `import { updateJson } from '${ioUrl}'; for (let i = 0; i < 25; i++) updateJson('${file}', { n: 0 }, (d) => { d.n += 1; }, { timeoutMs: 60000 });`;
   await Promise.all(Array.from({ length: 16 }, () => runNode(code)));
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).n, 400);
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.lock') || f.includes('.stale.') || f.endsWith('.tmp')), []);

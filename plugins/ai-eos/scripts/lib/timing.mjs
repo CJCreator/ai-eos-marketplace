@@ -20,7 +20,7 @@ export const fmt = (v) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
 };
 
-export const NO_USAGE = 'No usage recorded (the live view writes it while Claude Code runs)';
+const NO_USAGE = 'No usage recorded (the live view writes it while Claude Code runs)';
 
 /** Tokens and cost accumulated by the live view (engineering/.ai-eos/usage.json), or null. */
 export function loadUsage(root) {
@@ -40,7 +40,7 @@ function usageRow(u) {
   return { input_tokens: n('input_tokens'), output_tokens: n('output_tokens'), cache_read_input_tokens: n('cache_read_input_tokens'), cache_creation_input_tokens: n('cache_creation_input_tokens'), cost_usd: Number.isFinite(Number(u.cost_usd)) ? Number(u.cost_usd) : null, turns: n('turns') };
 }
 
-export function promptLog(root) {
+function promptLog(root) {
   const file = `${workspace(root).dot}/prompts.jsonl`;
   if (!fs.existsSync(file)) return [];
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => {
@@ -144,7 +144,7 @@ export function stageConcurrency(history, intervals, now, source = null) {
 }
 
 /** Concurrency per stage for a workflow, from `agent` events or (older workflows) task timestamps. */
-export function buildConcurrency(root, state, now) {
+function buildConcurrency(root, state, now) {
   let events = [];
   try { events = readEvents(root, { types: ['agent'], all: true }); } catch { /* no log */ }
   let intervals = agentIntervals(events, now);
@@ -347,7 +347,7 @@ export function renderTiming(t) {
 // deploy, install or anything a guard asked about (a guard ask is not lifted by an allow rule).
 
 /** Read-only tools a bare allow rule may cover (Read of secrets stays denied by the template's deny rules). */
-export const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
+const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 
 /** Commands whose second word is an argument, not a subcommand: grouped by their first word. */
 const SINGLE_WORD_HEADS = new Set(['cat', 'head', 'tail', 'ls', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'echo', 'tree', 'which', 'pwd', 'stat', 'file', 'du', 'df', 'diff', 'sort', 'uniq', 'jq', 'realpath', 'dirname', 'basename', 'whoami', 'date', 'env', 'printenv', 'type', 'cut', 'column', 'less', 'more', 'find', 'sed', 'awk', 'rm', 'mv', 'cp', 'mkdir', 'touch', 'chmod', 'chown', 'ln', 'curl', 'wget']);
@@ -358,7 +358,7 @@ const SINGLE_WORD_HEADS = new Set(['cat', 'head', 'tail', 'ls', 'grep', 'egrep',
  * push, deploy or install. `find` (-delete/-exec), `sed` (-i), `git branch` (-D) and every
  * test/build runner (they execute project code) are deliberately absent.
  */
-export const READ_ONLY_HEADS = {
+const READ_ONLY_HEADS = {
   'git status': 'git status*', 'git diff': 'git diff*', 'git log': 'git log*', 'git show': 'git show*',
   'git rev-parse': 'git rev-parse*', 'git ls-files': 'git ls-files*', 'git blame': 'git blame*',
   'git remote': 'git remote -v', 'git describe': 'git describe*', 'git shortlog': 'git shortlog*',
@@ -382,7 +382,7 @@ const WRITE_ARGS = /(^|\s)(-i|--in-place|-delete|-exec|-execdir|--output|-o|--wr
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 
 /** Tool from "Claude needs your permission to use Bash" style messages, else null. */
-export function promptTool(message) {
+function promptTool(message) {
   const m = /permission to use ([A-Za-z0-9_:.-]+)/.exec(String(message || ''));
   return m ? m[1] : null;
 }
@@ -433,7 +433,7 @@ export function suggestRule(group) {
 }
 
 /** Allow rules already in the project's Claude Code settings (settings.json and settings.local.json). */
-export function projectAllowRules(root) {
+function projectAllowRules(root) {
   const out = new Set();
   for (const f of ['settings.json', 'settings.local.json']) {
     const s = readJson(`${root}/.claude/${f}`, null);
@@ -454,10 +454,26 @@ const CORRELATE_MS = 15 * 60 * 1000;
 export const GUARD_PAIR_MS = 10 * 1000;
 
 /** A guard line that made Claude Code prompt (a park is a denial, not a prompt). */
-export const isGuardAsk = (p) => Boolean(p) && p.source === 'guard' && p.decision !== 'park';
+const isGuardAsk = (p) => Boolean(p) && p.source === 'guard' && p.decision !== 'park';
 
 /** A Notification-hook line (no command of its own; the tool is named in the message). */
-export const isNotificationLine = (p) => Boolean(p) && p.source !== 'guard' && typeof p.command !== 'string' && typeof p.tool !== 'string';
+const isNotificationLine = (p) => Boolean(p) && p.source !== 'guard' && typeof p.command !== 'string' && typeof p.tool !== 'string';
+
+/**
+ * The id of a guard ask: the key the Notification hook claims it under (prompts-paired.json) and the report pairs by.
+ * It is derived from the guard line itself, so both sides compute the same id from the same line.
+ */
+export const guardPairId = (g) => `${g.at}|${g.tool}|${g.command ?? ''}`;
+
+/** The claimed guard ask ids in a workspace's prompts-paired.json (none when it is missing or unreadable). */
+export function pairClaims(root) {
+  try {
+    const data = JSON.parse(fs.readFileSync(`${workspace(root).dot}/prompts-paired.json`, 'utf8'));
+    return Array.isArray(data?.paired) ? data.paired.map((p) => p.id).filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Could this Notification line be the prompt of this guard ask? Same tool, at most GUARD_PAIR_MS apart,
@@ -473,14 +489,22 @@ export function pairsWithGuard(guard, note, { tool = null } = {}) {
 }
 
 /**
- * Drop the Notification lines that duplicate a guard ask: each guard ask is paired with the nearest unpaired
- * Notification line it pairs with. Returns { prompts, duplicates } (prompts in their original order).
+ * Drop the Notification lines that duplicate a guard ask. `claims` are the guard-ask ids the Notification hook already
+ * paired (prompts-paired.json). A claimed guard ask is paired: its own Notification line was never logged, so it takes
+ * no further line, and an unrelated prompt after it (3 s later, same tool) is kept. An unclaimed guard ask keeps the
+ * legacy pairing: the nearest unpaired Notification line it pairs with.
+ * Returns { prompts, duplicates, paired } (prompts in their original order; `paired` the guard ids this pass paired).
+ * Claiming `paired` and de-duplicating again drops nothing more.
  */
-export function dedupePrompts(log) {
+export function dedupePrompts(log, claims = []) {
+  const claimed = new Set(claims);
   const dropped = new Set();
+  const paired = [];
   const notes = log.map((p, i) => ({ p, i })).filter(({ p }) => isNotificationLine(p));
   for (const g of log) {
     if (!isGuardAsk(g)) continue;
+    const id = guardPairId(g);
+    if (claimed.has(id)) continue;
     const t = Date.parse(g.at);
     let best = null;
     for (const n of notes) {
@@ -488,9 +512,12 @@ export function dedupePrompts(log) {
       const d = Math.abs(Date.parse(n.p.at) - t);
       if (!best || d < best.d) best = { i: n.i, d };
     }
-    if (best) dropped.add(best.i);
+    if (best) {
+      dropped.add(best.i);
+      paired.push(id);
+    }
   }
-  return { prompts: log.filter((_, i) => !dropped.has(i)), duplicates: dropped.size };
+  return { prompts: log.filter((_, i) => !dropped.has(i)), duplicates: dropped.size, paired };
 }
 
 /**
@@ -499,8 +526,8 @@ export function dedupePrompts(log) {
  * { count, duplicates, groups: [{ key, tool, head, tag, count, last_seen, actors, samples, rule, reason, already_allowed }], suggested: [rule] }
  * A Notification line that duplicates a guard ask (dedupePrompts) is not counted: `duplicates` says how many.
  */
-export function buildPromptsReport(root, { prompts = null, events = null, allowed = null } = {}) {
-  const { prompts: log, duplicates } = dedupePrompts(prompts ?? promptLog(root));
+export function buildPromptsReport(root, { prompts = null, events = null, allowed = null, claims = null } = {}) {
+  const { prompts: log, duplicates } = dedupePrompts(prompts ?? promptLog(root), claims ?? pairClaims(root));
   let tools = events;
   if (tools === null) {
     try { tools = readEvents(root, { types: ['tool'] }); } catch { tools = []; }
@@ -564,8 +591,8 @@ export function renderPromptsReport(r) {
 //   idle                  the same gap is IDLE_GAP_MS or longer, or it follows a `stall` event (Stop hook)
 // The window runs from the first history entry to COMPLETED (or to now).
 
-export const WAIT_BUCKETS = ['agents', 'orchestrator', 'waiting_for_developer', 'idle', 'dead_agent'];
-export const IDLE_GAP_MS = 5 * 60 * 1000;
+const WAIT_BUCKETS = ['agents', 'orchestrator', 'waiting_for_developer', 'idle', 'dead_agent'];
+const IDLE_GAP_MS = 5 * 60 * 1000;
 const WAITING_RUN_BUCKETS = new Set(['waiting_for_developer', 'idle', 'dead_agent']);
 const WAIT_STATES = new Set(['AWAITING_APPROVAL', 'BLOCKED']);
 const BLOCKING_KINDS = new Set(['plan', 'unblock', 'budget', 'recovery']);

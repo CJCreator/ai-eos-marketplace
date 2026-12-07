@@ -4,6 +4,17 @@ All notable changes to the AI-EOS plugin. Format: [Keep a Changelog](https://kee
 versions follow [Semantic Versioning](https://semver.org/). Bump `version` in **both**
 `plugins/ai-eos/.claude-plugin/plugin.json` and the marketplace entry. Installed copies update only when it changes.
 
+## [2.2.1] - 2026-12-07
+
+Internal cleanup. Nothing an installed plugin does changes.
+
+### Changed
+
+- **Dead code removed.** Exports nothing imported, unused helpers and parameters, branches that could not run (a
+  fallback for Node versions below the supported 20, a check for a guard helper that always exists, a defensive
+  import of a module that always ships with the plugin) and local copies of shared helpers (`sha256File`,
+  `pluginVersion`). eslint reports no problems; the test suite is unchanged.
+
 ## [2.2.0] - 2026-12-05
 
 A fail-safe Bash guard, fail-closed guard hooks, fixes for the defects the invariant and property checks found

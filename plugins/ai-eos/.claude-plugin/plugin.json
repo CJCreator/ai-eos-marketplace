@@ -1,7 +1,7 @@
 {
   "name": "ai-eos",
   "displayName": "AI-EOS",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "AI Engineering Operating System: requirement-to-release workflow with specialized agents, deterministic quality gates, traceable evidence, human approval gates and guardrail hooks",
   "author": {
     "name": "Techgramam Engineering",

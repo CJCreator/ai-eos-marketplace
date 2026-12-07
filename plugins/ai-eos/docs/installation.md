@@ -80,10 +80,10 @@ Third-party marketplaces do not auto-update by default. Enable it per marketplac
 Pin the marketplace to a release tag (`#ref`):
 
 ```bash
-claude plugin marketplace add CJCreator/ai-eos-marketplace#v2.2.0
+claude plugin marketplace add CJCreator/ai-eos-marketplace#v2.2.1
 ```
 
-or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v2.2.0" }`. The
+or in settings: `"source": { "source": "github", "repo": "CJCreator/ai-eos-marketplace", "ref": "v2.2.1" }`. The
 settings template pins the current release.
 Removing a marketplace uninstalls its plugins. To re-pin: `marketplace remove` → `marketplace add …#vX` → `install`.
 

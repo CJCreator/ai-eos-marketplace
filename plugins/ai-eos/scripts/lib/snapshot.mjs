@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendEvent } from './events.mjs';
 import { matchAny } from './glob.mjs';
-import { nowIso, readJson, updateJson } from './io.mjs';
+import { nowIso, readJson, sha256File, updateJson } from './io.mjs';
 import { workspace } from './paths.mjs';
 
 const ANCHORED = { anchored: true };
@@ -106,12 +106,8 @@ export function ownedFiles(root, globs, { isGit = gitBase(root).git } = {}) {
     .sort();
 }
 
-export function sha256(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-}
-
 const hashOrNull = (abs) => {
-  try { return fs.existsSync(abs) ? sha256(abs) : null; } catch { return null; }
+  try { return fs.existsSync(abs) ? sha256File(abs) : null; } catch { return null; }
 };
 
 /**
@@ -171,7 +167,7 @@ export function recordTaskSnapshot(root, task, { kind = 'task', now = nowIso() }
         copiedBytes += size;
       }
     }
-    return { path: f, sha256: sha256(abs), source };
+    return { path: f, sha256: sha256File(abs), source };
   });
   const entry = {
     id, task_id: task.task_id, kind, files_owned: [...(task.files_owned || [])], taken_at: now,

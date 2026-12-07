@@ -5,10 +5,11 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWrite, lockStaleReason, nowIso, readJson, withLock } from '../lib/io.mjs';
+import { atomicWrite, lockStaleReason, nowIso, withLock } from '../lib/io.mjs';
+import { pluginVersion } from '../lib/cli.mjs';
 import { addMissingIgnoreEntries, missingIgnoreEntries } from '../lib/gitignore.mjs';
 import { checkVersion } from '../lib/migrate.mjs';
-import { pluginRoot, toPosix, workspace } from '../lib/paths.mjs';
+import { toPosix, workspace } from '../lib/paths.mjs';
 import { validateWith } from '../lib/schema.mjs';
 import { deadBatches, repairDeadBatches } from '../lib/settle-batch.mjs';
 
@@ -41,14 +42,6 @@ function ageMs(p) {
     return Date.now() - fs.statSync(p).mtimeMs;
   } catch {
     return 0;
-  }
-}
-
-function pluginVersion() {
-  try {
-    return readJson(path.join(pluginRoot(), '.claude-plugin', 'plugin.json'), {}).version ?? 'unknown';
-  } catch {
-    return 'unknown';
   }
 }
 

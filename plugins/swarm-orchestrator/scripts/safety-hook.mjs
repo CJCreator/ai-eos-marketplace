@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findRoot, load, owns, runGate, MERGE_TURN_MARK, CONSENT_FILE } from './ledger.mjs';
+import { ensureSwarmDir, findRoot, load, owns, runGate, MERGE_TURN_MARK, CONSENT_FILE } from './ledger.mjs';
 
 const RUNNING = ['active', 'waiting_user'];
 // The ledger, the git data, and the workers' working copies (or the whole .claude folder that holds them).
@@ -485,12 +485,6 @@ function stamp(input, command, cwd) {
 }
 
 // Creates the .swarm folder and, when it is new, a .gitignore that keeps the whole folder out of git.
-function ensureSwarmDir(base) {
-  fs.mkdirSync(path.join(base, '.swarm'), { recursive: true });
-  const ignore = path.join(base, '.swarm', '.gitignore');
-  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n', 'utf8');
-}
-
 // ---------------------------------------------------------------- the user's standing approvals
 
 // The record of that approval is protected at all times, not only during a run: no agent may write it.

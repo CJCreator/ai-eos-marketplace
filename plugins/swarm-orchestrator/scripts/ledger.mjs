@@ -59,11 +59,15 @@ export function load(root) {
   return JSON.parse(fs.readFileSync(ledgerPath(root), 'utf8'));
 }
 
+/** Create <base>/.swarm and its `*` .gitignore (keeps .swarm/ out of git). */
+export function ensureSwarmDir(base) {
+  fs.mkdirSync(path.join(base, '.swarm'), { recursive: true });
+  const ignore = path.join(base, '.swarm', '.gitignore');
+  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n', 'utf8');
+}
+
 export function save(root, L) {
-  const dir = path.join(root, '.swarm');
-  fs.mkdirSync(dir, { recursive: true });
-  const ignore = path.join(dir, '.gitignore');
-  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n', 'utf8'); // keeps .swarm/ out of git
+  ensureSwarmDir(root);
   L.run.updated_at = now();
   const tmp = ledgerPath(root) + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(L, null, 2), 'utf8');

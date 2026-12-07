@@ -5,6 +5,7 @@ import { loadConfig } from '../lib/config.mjs';
 import { RuleError, UsageError } from '../lib/errors.mjs';
 import { appendEvent } from '../lib/events.mjs';
 import { freeBlockedTasks, loadInbox, parkedTasks, REFUSALS } from '../lib/inbox.mjs';
+import { recordIntegrationBase } from '../lib/integration.mjs';
 import { addLock, annotateLocks, loadLocks, removeLock } from '../lib/locks.mjs';
 import { modelCaps, recoveryLevel, resolveModel } from '../lib/models.mjs';
 import { loadPlan, taskById } from '../lib/plan.mjs';
@@ -16,9 +17,6 @@ import { dropSnapshot, latestSnapshot, noteAndLogPartial, partialWorkNote, recor
 import { cancelSpeculativeTask, reconcileSpeculative, recordSpeculative, runningSpeculative, supersedeSpeculative } from '../lib/speculative.mjs';
 import { loadState, setTaskState, setWorkflowState, taskState } from '../lib/state.mjs';
 
-// recordIntegrationBase (lib/integration.mjs, the integration gate): the tree at the first dispatch. Imported defensively:
-// the module may not exist in an older install; a failure there never blocks a dispatch.
-const recordIntegrationBase = await import('../lib/integration.mjs').then((m) => (typeof m.recordIntegrationBase === 'function' ? m.recordIntegrationBase : null)).catch(() => null);
 
 const RUNNABLE_WORKFLOW = ['READY', 'IN_PROGRESS', 'INTEGRATING', 'VERIFYING', 'RECOVERING'];
 const LOCKABLE_TASK = ['PENDING', 'READY', 'FAILED', 'REPORTED', 'VERIFIED'];
@@ -325,7 +323,7 @@ export function acquireLock(root, task, { config = loadConfig(root).config, mode
   if (unmet.length) throw new RuleError(`Cannot start ${taskId}`, unmet);
   if (resuming) {
     if (!latestSnapshot(root, taskId, ['running'])) recordTaskSnapshot(root, task, { kind: held.speculative ? 'speculative' : 'task' });
-    try { recordIntegrationBase?.(root, { taskId }); } catch { /* the integration base is best effort */ }
+    try { recordIntegrationBase(root, { taskId }); } catch { /* the integration base is best effort */ }
     setTaskState(root, taskId, 'IN_PROGRESS', { actor: 'orchestrator', reason: 'lock acquisition completed (re-run after an interruption)' });
     if (state.state === 'READY') setWorkflowState(root, 'IN_PROGRESS', { actor: 'orchestrator', reason: `${taskId} dispatched` });
     return { ...held, resumed: true };
@@ -336,7 +334,7 @@ export function acquireLock(root, task, { config = loadConfig(root).config, mode
   const snapshot = recordTaskSnapshot(root, task, { kind: speculative ? 'speculative' : 'task' });
   if (speculative) recordSpeculative(root, task, speculative, { snapshot });
   else if (runningSpeculative(root, taskId)) supersedeSpeculative(root, taskId);
-  try { recordIntegrationBase?.(root, { taskId }); } catch { /* the integration base is best effort */ }
+  try { recordIntegrationBase(root, { taskId }); } catch { /* the integration base is best effort */ }
   let family = model === undefined ? null : familyOf(model);
   if (model === undefined) {
     try {

@@ -4,7 +4,7 @@ import os from 'node:os';
 
 export function cpuCount() {
   try {
-    const n = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+    const n = os.availableParallelism();
     return Number.isFinite(n) && n > 0 ? n : 1;
   } catch {
     return 1;

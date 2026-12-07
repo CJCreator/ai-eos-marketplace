@@ -56,7 +56,7 @@ process.stdout.write(`AI-EOS self-tests: ${suites.join(', ')} (${files.length} f
 // Test files run in parallel, one node process each. This is safe because every file builds its own
 // fixtures with fs.mkdtemp under the OS temp dir (tests/helpers/env.mjs), servers listen on port 0, and
 // HOME/CLAUDE_CONFIG_DIR overrides are per child process. Override with AIEOS_TEST_CONCURRENCY=1 to serialize.
-const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+const cores = os.availableParallelism();
 const requested = Number(process.env.AIEOS_TEST_CONCURRENCY);
 // One and a half files per core: a test file spends much of its time waiting for its own child processes (version
 // control, check commands, background workers), so one file per core leaves cores idle. Not on Windows, where starting

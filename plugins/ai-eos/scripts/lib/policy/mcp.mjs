@@ -72,7 +72,7 @@ function findProtectedReference(toolInput, { relToRoot = null, extraSecret = [] 
     const s = normalize(raw);
     if (ENGINE_REF.test(s)) return { kind: 'engine', value: raw };
     if (relToRoot && /[\\/]/.test(s) && s.length < 1024 && !/\s/.test(s.trim())) {
-      let rel = null;
+      let rel;
       try { rel = relToRoot(s); } catch { rel = null; }
       if (rel !== null && rel !== undefined && rel !== '' && targetTouchesEngine(rel)) return { kind: 'engine', value: raw };
       if (rel !== null && rel !== undefined && rel !== '' && isSecretPath(rel, extraSecret)) return { kind: 'secret', value: raw };

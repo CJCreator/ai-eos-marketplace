@@ -14,7 +14,6 @@ const task = (id, agent, extra) => ({
   depends_on: [], acceptance_criteria: ['It works as specified'], validation: [unit], expected_outputs: ['code and tests'], complexity: 'S', status: 'PENDING', ...extra,
 });
 const BE = { agent_type: 'ai-eos:backend-engineer', agent_id: 'be-1' };
-const FE = { agent_type: 'ai-eos:frontend-engineer', agent_id: 'fe-1' };
 
 describe('unattended workflow on node-web (approval not required)', () => {
   const dir = tempProject('node-web');

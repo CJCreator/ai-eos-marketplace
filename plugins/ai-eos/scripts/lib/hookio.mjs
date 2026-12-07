@@ -62,7 +62,7 @@ export async function runHook(name, fn) {
  * The actor a guard input names: 'main', 'agent', or null when it cannot be determined (agent_type or agent_id present but
  * not a string, or an input that is not an object). Only well-formed identities are trusted.
  */
-export function guardActorKind(input) {
+function guardActorKind(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const { agent_type: type, agent_id: id } = input;
   // A non-string identity field: nobody can tell whether this call comes from an agent.

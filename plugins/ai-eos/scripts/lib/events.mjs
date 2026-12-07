@@ -40,7 +40,7 @@ import fs from 'node:fs';
 import { nowIso, withLock } from './io.mjs';
 import { workspace } from './paths.mjs';
 
-export const EVENTS_FILE = 'events.jsonl';
+const EVENTS_FILE = 'events.jsonl';
 const ROTATE_BYTES = 5 * 1024 * 1024;
 const MAX_ROTATED = 10;
 const SUMMARY_MAX = 160;

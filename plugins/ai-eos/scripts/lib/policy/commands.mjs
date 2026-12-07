@@ -428,7 +428,7 @@ const deployScript = (x) => SCRIPT_DEPLOY.test(x) && !SCRIPT_EXEMPT.test(x);
 // An rsync/scp operand that names another machine (user@host:path, host:path, rsync://...), not a Windows drive letter.
 const isRemoteArg = (x) => !x.startsWith('-') && (/^(rsync|scp|sftp|ssh):\/\//i.test(x) || (/^(?:[^@/\s:]+@)?[^@/\s:]+:/.test(x) && !/^[A-Za-z]:/.test(x)));
 
-function deployClass(head, args, raw) {
+function deployClass(head, args) {
   const v = verbArgs(args);
   const [sub = '', sub2 = ''] = v;
   const a = args.join(' ');
@@ -2024,7 +2024,7 @@ function evaluateCommandOnce(command, ctx) {
 
     // Deployments and production changes (P3): gated by human release approval.
     const configuredDeploy = deployConfigured.some((c) => raw === c || raw.startsWith(`${c} `));
-    const deploy = deployClass(head, args, raw) || (deployExtra.some((re) => re.test(raw)) ? 'project-defined deploy command' : null) || (configuredDeploy ? 'configured deploy command' : null);
+    const deploy = deployClass(head, args) || (deployExtra.some((re) => re.test(raw)) ? 'project-defined deploy command' : null) || (configuredDeploy ? 'configured deploy command' : null);
     if (deploy) {
       const ddash = args.indexOf('--');
       const ownArgs = ddash === -1 ? args : args.slice(0, ddash);

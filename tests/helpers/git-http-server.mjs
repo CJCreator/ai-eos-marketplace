@@ -3,7 +3,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 
-export function startGitServer(projectRoot, port = 0) {
+function startGitServer(projectRoot, port = 0) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const child = spawn('git', ['http-backend'], {

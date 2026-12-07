@@ -19,7 +19,6 @@
 //   Arbitraries. An arbitrary is { generate(rnd) -> tree } where a tree is { value, shrinks() -> iterable of trees }
 //   (a lazy rose tree: shrinking follows the structure the value was built from, so map() shrinks for free).
 //     int(min, max)                    an integer in [min, max]; shrinks toward 0 (or the bound nearest to 0).
-//     nat(max)                         int(0, max).
 //     bool()                           shrinks to false.
 //     constant(v)                      always v.
 //     pick(values)                     one of `values` (an array); shrinks toward values[0].
@@ -40,7 +39,7 @@
 //                                      shrink candidates that fail pred.
 //     chain(arb, fn)                   dependent generation: fn(value) returns the arbitrary to draw from next.
 //                                      Shrinks the inner value only (the outer one is kept).
-//   Alphabets: CHARS (the default above), LOWER, ALNUM, SEPARATORS ('/' and '\\').
+//   Alphabets: CHARS (the default above), ALNUM (ASCII letters and digits).
 //   sample(arb, n = 10, seed = DEFAULT_SEED) -> [values]   for looking at what an arbitrary produces.
 //   mulberry32(seed) is the PRNG (re-exported from explore.mjs). rnd() returns a float in [0, 1).
 //
@@ -58,9 +57,8 @@ import { mulberry32 } from './explore.mjs';
 export { mulberry32 };
 
 export const DEFAULT_SEED = 20261205;
-export const LOWER = 'abcdefghijklmnopqrstuvwxyz';
+const LOWER = 'abcdefghijklmnopqrstuvwxyz';
 export const ALNUM = `${LOWER}ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`;
-export const SEPARATORS = ['/', '\\'];
 export const CHARS = [...'abcxyzABZ019', ' ', '\t', '\n', '\r', '/', '\\', '\0', '.', '-', '_', 'é', 'ß', '中', '😀', 'é'];
 
 const MAX_SHRINK_STEPS = 2000;
@@ -132,7 +130,6 @@ export function int(min, max) {
   return arbitrary((rnd) => intTree(min + Math.floor(rnd() * (max - min + 1)), target, min, max));
 }
 
-export const nat = (max) => int(0, max);
 
 export function bool() {
   return arbitrary((rnd) => {

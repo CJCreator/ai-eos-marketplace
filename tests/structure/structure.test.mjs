@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { loadSchema, validate } from '../../plugins/ai-eos/scripts/lib/schema.mjs';
 import { frontmatter, PLUGIN, REPO } from '../helpers/env.mjs';

@@ -78,7 +78,7 @@ export function budgetStatus(root, config, { usage = undefined, enforced = undef
 }
 
 /** One line about the budget for `tasks ready|dispatch`, or null when there is nothing to say. */
-export function budgetText(s) {
+function budgetText(s) {
   if (!s || s.level === 'off' || s.level === 'ok') return null;
   if (s.level === 'no_data') return `Budget ${usd(s.limit)}: no usage recorded yet (usage.json is written by the live view), so the cap only warns`;
   const pct = Math.round(s.share * 100);

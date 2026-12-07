@@ -32,7 +32,7 @@ export const fmtTokens = (n) => {
   if (!Number.isFinite(n)) return '—';
   return n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(2)}M`;
 };
-export const fmtCost = (v) => (Number.isFinite(v) ? `$${v.toFixed(2)}` : '—');
+const fmtCost = (v) => (Number.isFinite(v) ? `$${v.toFixed(2)}` : '—');
 
 function usageRow(u) {
   if (!u) return null;
@@ -451,7 +451,7 @@ const CORRELATE_MS = 15 * 60 * 1000;
 // the report pairs older logs the same way, and the guard line wins.
 
 /** How far apart a guard ask and the Notification line for the same prompt may be. */
-export const GUARD_PAIR_MS = 10 * 1000;
+const GUARD_PAIR_MS = 10 * 1000;
 
 /** A guard line that made Claude Code prompt (a park is a denial, not a prompt). */
 const isGuardAsk = (p) => Boolean(p) && p.source === 'guard' && p.decision !== 'park';
@@ -466,7 +466,7 @@ const isNotificationLine = (p) => Boolean(p) && p.source !== 'guard' && typeof p
 export const guardPairId = (g) => `${g.at}|${g.tool}|${g.command ?? ''}`;
 
 /** The claimed guard ask ids in a workspace's prompts-paired.json (none when it is missing or unreadable). */
-export function pairClaims(root) {
+function pairClaims(root) {
   try {
     const data = JSON.parse(fs.readFileSync(`${workspace(root).dot}/prompts-paired.json`, 'utf8'));
     return Array.isArray(data?.paired) ? data.paired.map((p) => p.id).filter((id) => typeof id === 'string') : [];

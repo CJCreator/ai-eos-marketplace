@@ -14,7 +14,7 @@ import { workspace } from './paths.mjs';
 import { computeWaves } from './plan.mjs';
 import { selectDispatchable } from './schedule.mjs';
 
-export const COMPLEXITIES = ['XS', 'S', 'M', 'L', 'XL'];
+const COMPLEXITIES = ['XS', 'S', 'M', 'L', 'XL'];
 const ESTIMATE_DEFAULTS = Object.freeze({ XS: 5, S: 10, M: 20, L: 35, XL: 60, verify_minutes: 2 });
 const MIN_SAMPLES = 3;
 const MINUTE = 60000;

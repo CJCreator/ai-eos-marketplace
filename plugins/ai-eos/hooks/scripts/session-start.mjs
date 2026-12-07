@@ -20,7 +20,7 @@ import path from 'node:path';
 function runStateLine(root) {
   const run = readRunState(root);
   if (!run || !run.stage) return null;
-  let workflow = null;
+  let workflow;
   try { workflow = loadState(root)?.state ?? null; } catch { workflow = null; }
   if (!workflow || workflow === 'DRAFT' || workflow === 'COMPLETED') return null;
   const command = [run.command ? `/ai-eos:${run.command}` : null, run.args || null].filter(Boolean).join(' ') || '(command not recorded)';

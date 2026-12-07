@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process';
 
 let resolved;
-export function claudeBinary() {
+function claudeBinary() {
   if (resolved !== undefined) return resolved;
   if (process.platform !== 'win32') return (resolved = { file: 'claude', shell: false });
   const where = spawnSync('where.exe', ['claude'], { encoding: 'utf8' });

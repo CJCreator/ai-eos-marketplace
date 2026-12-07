@@ -65,7 +65,7 @@ function safeStatus(root) {
  * step: 'no_policy' | 'allow_envelope' | 'never_list' | 'grant_once' | 'grant_feature' | 'would_park', or null when
  * a valid policy has nothing to route (the base decision is not an ask).
  */
-function autopilotStep(root, result, { context, actor, toolName = 'Bash', key, subject, rel = null, command: cmd = null }) {
+function autopilotStep(root, result, { context, toolName = 'Bash', key, subject, rel = null, command: cmd = null }) {
   const base = result?.decision || null;
   const out = { valid: false, step: 'no_policy', category: null, categories: [], grant: null, would_park: null, decision: base, reason: null };
   if (!context?.ws) return { ...out, reason: 'no AI-EOS workspace' };
@@ -153,7 +153,7 @@ export async function run({ root, args, flags, out }) {
     const d = applyConfigGate({ ...(context.writeCheck(rel, abs, false) || { decision: null }), reason: context.writeCheck(rel, abs, false)?.reason ?? '' }, context);
     const decision = d.decision || 'none';
     const key = rel ?? abs;
-    const autopilot = autopilotStep(root, d, { context, actor, toolName: 'Write', key: `write:${key}`, subject: key, rel });
+    const autopilot = autopilotStep(root, d, { context, toolName: 'Write', key: `write:${key}`, subject: key, rel });
     out.print(
       [`Write ${target} as ${note}: ${decision.toUpperCase()}${d.decision ? ` — ${d.reason}` : ' — no guard opinion; Claude Code permissions decide'}${d.tag ? ` [${d.tag}]` : ''}`, autopilotLine(autopilot), ...describe(context)].join('\n'),
       { ok: true, target: rel ?? abs, actor: note, decision: d.decision, reason: d.reason || null, tag: d.tag || null, autopilot, context: describe(context) },
@@ -166,7 +166,7 @@ export async function run({ root, args, flags, out }) {
   const explained = explainCommand(root, command, { actor, toolName });
   const r = { ...applyConfigGate(explained, explained.context), context: explained.context };
   const decision = r.decision || 'none';
-  const autopilot = autopilotStep(root, r, { context: r.context, actor, toolName, key: `command:${command}`, subject: `\`${command.slice(0, 160)}\`` });
+  const autopilot = autopilotStep(root, r, { context: r.context, toolName, key: `command:${command}`, subject: `\`${command.slice(0, 160)}\`` });
   out.print(
     [`${toolName} \`${command}\` as ${note}: ${decision.toUpperCase()}${r.reasons?.length ? ` — ${r.reasons.join(' ')}` : ' — no guard opinion; Claude Code permissions decide'}${r.tags?.length ? ` [${r.tags.join(', ')}]` : ''}`,
       ...(r.claim ? [`claim: ${r.claim}`] : []), autopilotLine(autopilot), ...describe(r.context)].join('\n'),
